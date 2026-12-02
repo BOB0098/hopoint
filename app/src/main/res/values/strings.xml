@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NodePick 节点优选</string>
+    <string name="licenses_title">开源声明</string>
+    <string name="tile_label">NodePick 开关</string>
+</resources>

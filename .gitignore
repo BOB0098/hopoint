@@ -21,3 +21,6 @@ keystore.properties
 .DS_Store
 *.apk
 *.aab
+
+# Core AARs are downloaded, not committed (see app/libs/README.md)
+*.aar

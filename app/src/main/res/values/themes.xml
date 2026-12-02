@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compose Material3 接管界面样式；此处仅给 Activity 一个基础主题壳 -->
+    <style name="Theme.NodePick" parent="android:Theme.Material.NoActionBar" />
+</resources>
