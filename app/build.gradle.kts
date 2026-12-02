@@ -2,6 +2,7 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("com.google.devtools.ksp")
 }
 
 android {
@@ -29,6 +30,13 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
     packaging { resources { excludes += "/META-INF/{AL2.0,LGPL2.1}" } }
+    testOptions { unitTests.isReturnDefaultValues = true }
+}
+
+// Room 导出 schema，供迁移测试与结构审查使用；schema 目录入库
+ksp {
+    arg("room.schemaLocation", "$projectDir/schemas")
+    arg("room.incremental", "true")
 }
 
 dependencies {
@@ -45,13 +53,27 @@ dependencies {
     // 数据与网络（许可证已核，均为 Apache-2.0）
     implementation("androidx.room:room-runtime:2.6.1")
     implementation("androidx.room:room-ktx:2.6.1")
+    ksp("androidx.room:room-compiler:2.6.1")
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.zxing:core:3.5.3")
 
     // 核心 AAR（放 app/libs，不入库；版本锁定见 docs/许可证审计表.md）
     implementation(files("libs/libv2ray.aar"))            // AndroidLibXrayLite v26.11.9 (LGPL-3.0)，含 Xray-core v26.11.9 (MPL-2.0)
-    implementation(files("libs/hev-socks5-tunnel.aar"))   // hev-socks5-tunnel 2.20.0 (MIT)
+
+    // hev-socks5-tunnel 2.20.0 (MIT) —— 默认不启用，原因见下：
+    //   该 AAR 的 AndroidManifest 声明 minSdkVersion=29，与本项目 minSdk=24 冲突，
+    //   processDebugMainManifest 会直接失败（已实测）。
+    //   当前架构走 Xray 原生 TUN（startLoop(config, tunFd)），不需要 hev。
+    //   若将来确需启用 hev，必须满足以下之一，并在 docs 登记：
+    //     a) minSdk 提升到 29（会砍掉 Android 7.0-9 用户）
+    //     b) tools:overrideLibrary="hev.socks5.tunnel" + 接受 API 24-28 运行时崩溃
+    //     c) 拆成独立 flavor/模块，仅在 minSdk>=29 的变体引入
+    // implementation(files("libs/hev-socks5-tunnel.aar"))
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    // 单元测试：评分算法为纯 Kotlin，可在 JVM 上直接验证（不需要设备）
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0")
 }

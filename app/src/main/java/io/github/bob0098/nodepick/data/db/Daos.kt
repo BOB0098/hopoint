@@ -1,0 +1,111 @@
+package io.github.bob0098.nodepick.data.db
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface NodeDao {
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(nodes: List<NodeEntity>)
+
+    @Query("SELECT * FROM nodes WHERE enabled = 1 ORDER BY lastSeenAt DESC")
+    fun observeAll(): Flow<List<NodeEntity>>
+
+    @Query("SELECT * FROM nodes WHERE groupId = :groupId AND enabled = 1 ORDER BY lastSeenAt DESC")
+    fun observeByGroup(groupId: String): Flow<List<NodeEntity>>
+
+    @Query("SELECT * FROM nodes WHERE nodeId = :nodeId LIMIT 1")
+    suspend fun findById(nodeId: String): NodeEntity?
+
+    @Query("SELECT * FROM nodes WHERE anonymousId = :anonymousId LIMIT 1")
+    suspend fun findByAnonymousId(anonymousId: String): NodeEntity?
+
+    @Query("SELECT * FROM nodes WHERE groupId = :groupId")
+    suspend fun listByGroup(groupId: String): List<NodeEntity>
+
+    @Query("UPDATE nodes SET lastSeenAt = :at WHERE nodeId = :nodeId")
+    suspend fun touch(nodeId: String, at: Long)
+
+    @Query("DELETE FROM nodes WHERE groupId = :groupId AND lastSeenAt < :olderThan")
+    suspend fun deleteStaleInGroup(groupId: String, olderThan: Long)
+
+    @Query("SELECT COUNT(*) FROM nodes WHERE enabled = 1")
+    suspend fun countEnabled(): Int
+}
+
+@Dao
+interface ProbeDao {
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(results: List<ProbeResultEntity>)
+
+    /** 最新一条探测结果：仅用于展示"基础检测"状态，不参与任何用户质量分。 */
+    @Query("SELECT * FROM probe_results WHERE nodeId = :nodeId ORDER BY probeTime DESC LIMIT 1")
+    fun observeLatest(nodeId: String): Flow<ProbeResultEntity?>
+
+    @Query("SELECT * FROM probe_results WHERE nodeId = :nodeId ORDER BY probeTime DESC LIMIT 1")
+    suspend fun findLatest(nodeId: String): ProbeResultEntity?
+
+    @Query("SELECT * FROM probe_results WHERE probeTime >= :since ORDER BY probeTime DESC")
+    suspend fun loadSince(since: Long): List<ProbeResultEntity>
+
+    @Query("DELETE FROM probe_results WHERE probeTime < :olderThan")
+    suspend fun prune(olderThan: Long)
+}
+
+@Dao
+interface FeedbackDao {
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insert(sample: FeedbackSampleEntity): Long
+
+    @Query("SELECT * FROM feedback_samples WHERE nodeAnonymousId = :anonymousId ORDER BY testTime DESC")
+    fun observeByNode(anonymousId: String): Flow<List<FeedbackSampleEntity>>
+
+    /** 评分取数：只取时间窗内的样本，过期样本不参与（而非参与后乘 0）。 */
+    @Query(
+        "SELECT * FROM feedback_samples " +
+            "WHERE nodeAnonymousId = :anonymousId AND testTime >= :since " +
+            "ORDER BY testTime DESC"
+    )
+    suspend fun loadForScoring(anonymousId: String, since: Long): List<FeedbackSampleEntity>
+
+    @Query("SELECT * FROM feedback_samples WHERE testTime >= :since ORDER BY testTime DESC")
+    suspend fun loadAllSince(since: Long): List<FeedbackSampleEntity>
+
+    @Query("SELECT * FROM feedback_samples WHERE uploaded = 0 AND dataSource = 'CROWD' LIMIT :limit")
+    suspend fun pendingUpload(limit: Int): List<FeedbackSampleEntity>
+
+    @Query("UPDATE feedback_samples SET uploaded = 1 WHERE anonymousSampleId IN (:ids)")
+    suspend fun markUploaded(ids: List<String>)
+
+    @Query("DELETE FROM feedback_samples WHERE testTime < :olderThan")
+    suspend fun prune(olderThan: Long)
+
+    @Query("SELECT COUNT(*) FROM feedback_samples WHERE nodeAnonymousId = :anonymousId")
+    suspend fun countByNode(anonymousId: String): Int
+}
+
+@Dao
+interface QualityDao {
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(snapshots: List<QualitySnapshotEntity>)
+
+    @Query("SELECT * FROM quality_snapshots WHERE nodeId = :nodeId AND scopeKey = :scopeKey LIMIT 1")
+    suspend fun find(nodeId: String, scopeKey: String): QualitySnapshotEntity?
+
+    @Query("SELECT * FROM quality_snapshots WHERE nodeId = :nodeId")
+    fun observeByNode(nodeId: String): Flow<List<QualitySnapshotEntity>>
+
+    /** 国内排行榜取数：只读 domestic，绝不混入 overseas。 */
+    @Query("SELECT * FROM quality_snapshots WHERE scopeKey = :scopeKey ORDER BY score DESC")
+    fun observeByScope(scopeKey: String): Flow<List<QualitySnapshotEntity>>
+
+    @Query("DELETE FROM quality_snapshots WHERE computedAt < :olderThan")
+    suspend fun prune(olderThan: Long)
+}

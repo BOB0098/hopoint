@@ -1,0 +1,496 @@
+{
+  "formatVersion": 1,
+  "database": {
+    "version": 1,
+    "identityHash": "4284b6d4254b089fe7fa38591f736693",
+    "entities": [
+      {
+        "tableName": "nodes",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`nodeId` TEXT NOT NULL, `anonymousId` TEXT NOT NULL, `name` TEXT NOT NULL, `protocol` TEXT NOT NULL, `address` TEXT NOT NULL, `port` INTEGER NOT NULL, `region` TEXT NOT NULL, `source` TEXT NOT NULL, `groupId` TEXT NOT NULL, `rawUri` TEXT NOT NULL, `firstSeenAt` INTEGER NOT NULL, `lastSeenAt` INTEGER NOT NULL, `enabled` INTEGER NOT NULL, PRIMARY KEY(`nodeId`))",
+        "fields": [
+          {
+            "fieldPath": "nodeId",
+            "columnName": "nodeId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "anonymousId",
+            "columnName": "anonymousId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "name",
+            "columnName": "name",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "protocol",
+            "columnName": "protocol",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "address",
+            "columnName": "address",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "port",
+            "columnName": "port",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "region",
+            "columnName": "region",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "source",
+            "columnName": "source",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "groupId",
+            "columnName": "groupId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "rawUri",
+            "columnName": "rawUri",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "firstSeenAt",
+            "columnName": "firstSeenAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "lastSeenAt",
+            "columnName": "lastSeenAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "enabled",
+            "columnName": "enabled",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "nodeId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_nodes_anonymousId",
+            "unique": true,
+            "columnNames": [
+              "anonymousId"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_nodes_anonymousId` ON `${TABLE_NAME}` (`anonymousId`)"
+          },
+          {
+            "name": "index_nodes_groupId",
+            "unique": false,
+            "columnNames": [
+              "groupId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_nodes_groupId` ON `${TABLE_NAME}` (`groupId`)"
+          },
+          {
+            "name": "index_nodes_protocol",
+            "unique": false,
+            "columnNames": [
+              "protocol"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_nodes_protocol` ON `${TABLE_NAME}` (`protocol`)"
+          },
+          {
+            "name": "index_nodes_lastSeenAt",
+            "unique": false,
+            "columnNames": [
+              "lastSeenAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_nodes_lastSeenAt` ON `${TABLE_NAME}` (`lastSeenAt`)"
+          }
+        ],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "probe_results",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`nodeId` TEXT NOT NULL, `probeRegion` TEXT NOT NULL, `probeTime` INTEGER NOT NULL, `probeMethod` TEXT NOT NULL, `probeLatencyMs` INTEGER, `probeSuccess` INTEGER NOT NULL, `probeFailureReason` TEXT, PRIMARY KEY(`nodeId`, `probeRegion`, `probeTime`))",
+        "fields": [
+          {
+            "fieldPath": "nodeId",
+            "columnName": "nodeId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "probeRegion",
+            "columnName": "probeRegion",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "probeTime",
+            "columnName": "probeTime",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "probeMethod",
+            "columnName": "probeMethod",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "probeLatencyMs",
+            "columnName": "probeLatencyMs",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "probeSuccess",
+            "columnName": "probeSuccess",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "probeFailureReason",
+            "columnName": "probeFailureReason",
+            "affinity": "TEXT",
+            "notNull": false
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "nodeId",
+            "probeRegion",
+            "probeTime"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_probe_results_nodeId",
+            "unique": false,
+            "columnNames": [
+              "nodeId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_probe_results_nodeId` ON `${TABLE_NAME}` (`nodeId`)"
+          },
+          {
+            "name": "index_probe_results_probeTime",
+            "unique": false,
+            "columnNames": [
+              "probeTime"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_probe_results_probeTime` ON `${TABLE_NAME}` (`probeTime`)"
+          }
+        ],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "feedback_samples",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`anonymousSampleId` TEXT NOT NULL, `nodeAnonymousId` TEXT NOT NULL, `userKeyHash` TEXT NOT NULL, `feedbackRegion` TEXT NOT NULL, `networkType` TEXT NOT NULL, `carrier` TEXT, `testTime` INTEGER NOT NULL, `connectionSuccess` INTEGER NOT NULL, `connectionLatencyMs` INTEGER, `proxyLatencyMs` INTEGER, `downloadBytesPerSec` INTEGER, `failureType` TEXT, `dataSource` TEXT NOT NULL, `appVersion` TEXT NOT NULL, `uploaded` INTEGER NOT NULL, PRIMARY KEY(`anonymousSampleId`))",
+        "fields": [
+          {
+            "fieldPath": "anonymousSampleId",
+            "columnName": "anonymousSampleId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "nodeAnonymousId",
+            "columnName": "nodeAnonymousId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "userKeyHash",
+            "columnName": "userKeyHash",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "feedbackRegion",
+            "columnName": "feedbackRegion",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "networkType",
+            "columnName": "networkType",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "carrier",
+            "columnName": "carrier",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "testTime",
+            "columnName": "testTime",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "connectionSuccess",
+            "columnName": "connectionSuccess",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "connectionLatencyMs",
+            "columnName": "connectionLatencyMs",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "proxyLatencyMs",
+            "columnName": "proxyLatencyMs",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "downloadBytesPerSec",
+            "columnName": "downloadBytesPerSec",
+            "affinity": "INTEGER",
+            "notNull": false
+          },
+          {
+            "fieldPath": "failureType",
+            "columnName": "failureType",
+            "affinity": "TEXT",
+            "notNull": false
+          },
+          {
+            "fieldPath": "dataSource",
+            "columnName": "dataSource",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "appVersion",
+            "columnName": "appVersion",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "uploaded",
+            "columnName": "uploaded",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "anonymousSampleId"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_feedback_samples_anonymousSampleId",
+            "unique": true,
+            "columnNames": [
+              "anonymousSampleId"
+            ],
+            "orders": [],
+            "createSql": "CREATE UNIQUE INDEX IF NOT EXISTS `index_feedback_samples_anonymousSampleId` ON `${TABLE_NAME}` (`anonymousSampleId`)"
+          },
+          {
+            "name": "index_feedback_samples_nodeAnonymousId",
+            "unique": false,
+            "columnNames": [
+              "nodeAnonymousId"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_feedback_samples_nodeAnonymousId` ON `${TABLE_NAME}` (`nodeAnonymousId`)"
+          },
+          {
+            "name": "index_feedback_samples_testTime",
+            "unique": false,
+            "columnNames": [
+              "testTime"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_feedback_samples_testTime` ON `${TABLE_NAME}` (`testTime`)"
+          },
+          {
+            "name": "index_feedback_samples_feedbackRegion_testTime",
+            "unique": false,
+            "columnNames": [
+              "feedbackRegion",
+              "testTime"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_feedback_samples_feedbackRegion_testTime` ON `${TABLE_NAME}` (`feedbackRegion`, `testTime`)"
+          },
+          {
+            "name": "index_feedback_samples_uploaded",
+            "unique": false,
+            "columnNames": [
+              "uploaded"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_feedback_samples_uploaded` ON `${TABLE_NAME}` (`uploaded`)"
+          }
+        ],
+        "foreignKeys": []
+      },
+      {
+        "tableName": "quality_snapshots",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`nodeId` TEXT NOT NULL, `scopeKey` TEXT NOT NULL, `score` REAL, `successComponent` REAL, `stabilityComponent` REAL, `latencyComponent` REAL, `speedComponent` REAL, `sampleCount` INTEGER NOT NULL, `uniqueUserCount` INTEGER NOT NULL, `effectiveSampleCount` REAL NOT NULL, `confidence` REAL NOT NULL, `freshness` REAL NOT NULL, `periodCount` INTEGER NOT NULL, `level` TEXT NOT NULL, `computedAt` INTEGER NOT NULL, PRIMARY KEY(`nodeId`, `scopeKey`))",
+        "fields": [
+          {
+            "fieldPath": "nodeId",
+            "columnName": "nodeId",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "scopeKey",
+            "columnName": "scopeKey",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "score",
+            "columnName": "score",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "successComponent",
+            "columnName": "successComponent",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "stabilityComponent",
+            "columnName": "stabilityComponent",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "latencyComponent",
+            "columnName": "latencyComponent",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "speedComponent",
+            "columnName": "speedComponent",
+            "affinity": "REAL",
+            "notNull": false
+          },
+          {
+            "fieldPath": "sampleCount",
+            "columnName": "sampleCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "uniqueUserCount",
+            "columnName": "uniqueUserCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "effectiveSampleCount",
+            "columnName": "effectiveSampleCount",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "confidence",
+            "columnName": "confidence",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "freshness",
+            "columnName": "freshness",
+            "affinity": "REAL",
+            "notNull": true
+          },
+          {
+            "fieldPath": "periodCount",
+            "columnName": "periodCount",
+            "affinity": "INTEGER",
+            "notNull": true
+          },
+          {
+            "fieldPath": "level",
+            "columnName": "level",
+            "affinity": "TEXT",
+            "notNull": true
+          },
+          {
+            "fieldPath": "computedAt",
+            "columnName": "computedAt",
+            "affinity": "INTEGER",
+            "notNull": true
+          }
+        ],
+        "primaryKey": {
+          "autoGenerate": false,
+          "columnNames": [
+            "nodeId",
+            "scopeKey"
+          ]
+        },
+        "indices": [
+          {
+            "name": "index_quality_snapshots_scopeKey_score",
+            "unique": false,
+            "columnNames": [
+              "scopeKey",
+              "score"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_quality_snapshots_scopeKey_score` ON `${TABLE_NAME}` (`scopeKey`, `score`)"
+          },
+          {
+            "name": "index_quality_snapshots_computedAt",
+            "unique": false,
+            "columnNames": [
+              "computedAt"
+            ],
+            "orders": [],
+            "createSql": "CREATE INDEX IF NOT EXISTS `index_quality_snapshots_computedAt` ON `${TABLE_NAME}` (`computedAt`)"
+          }
+        ],
+        "foreignKeys": []
+      }
+    ],
+    "views": [],
+    "setupQueries": [
+      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '4284b6d4254b089fe7fa38591f736693')"
+    ]
+  }
+}
