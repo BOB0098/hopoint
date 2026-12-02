@@ -22,10 +22,11 @@ import io.github.bob0098.nodepick.domain.ranking.RankSection
 import io.github.bob0098.nodepick.speedtest.DelayStatus
 import io.github.bob0098.nodepick.speedtest.DelayTester
 import io.github.bob0098.nodepick.speedtest.LocalSampleContext
+import io.github.bob0098.nodepick.ui.model.DomesticRow
 import io.github.bob0098.nodepick.ui.model.DomesticRowFactory
+import io.github.bob0098.nodepick.ui.model.NodeRow
 import io.github.bob0098.nodepick.ui.model.NodeRowFactory
 import io.github.bob0098.nodepick.ui.model.SectionUi
-import io.github.bob0098.nodepick.ui.model.UiFormat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -51,10 +52,17 @@ data class AppUiState(
     val totalNodes: Int = 0,
     val sections: List<SectionUi> = emptyList(),
     /** 国内口碑榜。当前后端未上线，必然为空——这是事实，不是加载失败。 */
-    val domesticRows: List<io.github.bob0098.nodepick.ui.model.DomesticRow> = emptyList(),
+    val domesticRows: List<DomesticRow> = emptyList(),
     val selectedNodeId: String? = null,
     val selectedNodeName: String? = null,
     val selectedLatencyText: String? = null,
+    /**
+     * 选中节点在列表里的那一行（含来源标签、样本数）。
+     *
+     * 存成字段而不是每次计算：它是 O(n) 遍历，而首页会因为连接计时器每秒重组。
+     * 12,000 条 × 每秒一次的遍历没有必要。
+     */
+    val selectedRow: NodeRow? = null,
     val profile: UserProfile = UserProfile.UNDECLARED,
     val syncing: Boolean = false,
     val syncMessage: String? = null,
@@ -66,12 +74,6 @@ data class AppUiState(
     /** 本机优选数量，用于头部摘要。 */
     val localBestCount: Int
         get() = sections.firstOrNull { it.section == RankSection.LOCAL_BEST }?.total ?: 0
-
-    /** 首页"当前节点"卡片：没有选中时给出 null，由界面显示引导语。 */
-    val selectedRow: io.github.bob0098.nodepick.ui.model.NodeRow?
-        get() = sections.asSequence()
-            .flatMap { it.rows.asSequence() }
-            .firstOrNull { it.nodeId == selectedNodeId }
 }
 
 /**
@@ -103,42 +105,74 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refresh() {
         viewModelScope.launch {
-            val sections = runCatching { catalog.ranking() }.getOrElse {
-                _state.update { s -> s.copy(initializing = false, notice = "读取节点库失败：${it.message}") }
+            val prepared = try {
+                withContext(Dispatchers.IO) { prepare() }
+            } catch (t: Throwable) {
+                _state.update { s ->
+                    s.copy(initializing = false, notice = "读取节点库失败：${t.message ?: "未知错误"}")
+                }
                 return@launch
             }
-            nodesById = sections.asSequence()
-                .flatMap { it.nodes.asSequence() }
-                .associate { it.node.nodeId to it.node }
-
-            val selectedId = NodeSelectionStore.currentId(getApplication())
-            val localScore = sections.asSequence()
-                .flatMap { it.nodes.asSequence() }
-                .firstOrNull { it.node.nodeId == selectedId }
-                ?.localScore
-
-            val profile = profileStore.load()
-
-            // 国内榜：只读 domestic 分区。没有聚合数据时返回空列表（不是异常）。
-            // 这里不能因为"空的不好看"就退化成用海外检测结果填充——那是伪造结论。
-            val domestic = runCatching { catalog.domesticRecommendations() }
-                .getOrDefault(emptyList())
-                .map { DomesticRowFactory.build(it) }
-
+            nodesById = prepared.nodesById
             _state.update { s ->
                 s.copy(
                     initializing = false,
-                    totalNodes = nodesById.size,
-                    sections = sections.map { NodeRowFactory.buildSection(it, selectedId) },
-                    domesticRows = domestic,
-                    selectedNodeId = selectedId,
-                    selectedNodeName = NodeSelectionStore.currentName(getApplication()),
-                    selectedLatencyText = UiFormat.latency(localScore?.meanLatencyMs),
-                    profile = profile
+                    totalNodes = prepared.nodesById.size,
+                    sections = prepared.sections,
+                    domesticRows = prepared.domestic,
+                    selectedNodeId = prepared.selectedId,
+                    selectedNodeName = prepared.selectedName,
+                    selectedLatencyText = prepared.latencyText,
+                    selectedRow = prepared.selectedRow,
+                    profile = prepared.profile
                 )
             }
         }
     }
+
+    /**
+     * 读库 + 排序 + 行构建，全部在 IO 线程完成。
+     *
+     * 为什么不能只把 DAO 调用放后台：Room 的 suspend 查询自己会切线程，但返回之后的
+     * 12,000 条排序、文案构建仍会回到调用方线程（主线程）。同步时还要解析十几万字符的
+     * nodecheck.json。这些放主线程是确定的 ANR，不是"可能有点卡"。
+     */
+    private suspend fun prepare(): Prepared {
+        val rawSections = catalog.ranking()
+        val selectedId = NodeSelectionStore.currentId(getApplication())
+        val sections = rawSections.map { NodeRowFactory.buildSection(it, selectedId) }
+        val selectedRow = sections.asSequence()
+            .flatMap { it.rows.asSequence() }
+            .firstOrNull { it.nodeId == selectedId }
+
+        return Prepared(
+            sections = sections,
+            nodesById = rawSections.asSequence()
+                .flatMap { it.nodes.asSequence() }
+                .associate { it.node.nodeId to it.node },
+            selectedId = selectedId,
+            selectedName = NodeSelectionStore.currentName(getApplication()),
+            latencyText = selectedRow?.latencyText,
+            selectedRow = selectedRow,
+            profile = profileStore.load(),
+            // 国内榜：只读 domestic 分区。没有聚合数据时是空列表，不是异常。
+            // 不能因为"空的不好看"就退化成用海外检测结果填充——那是伪造结论。
+            domestic = runCatching { catalog.domesticRecommendations() }
+                .getOrDefault(emptyList())
+                .map { DomesticRowFactory.build(it) }
+        )
+    }
+
+    private data class Prepared(
+        val sections: List<SectionUi>,
+        val nodesById: Map<String, NodeEntity>,
+        val selectedId: String?,
+        val selectedName: String?,
+        val latencyText: String?,
+        val selectedRow: NodeRow?,
+        val profile: UserProfile,
+        val domestic: List<DomesticRow>
+    )
 
     // —— 节点库更新 ——
 
@@ -147,7 +181,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             _state.update { it.copy(syncing = true, syncMessage = null) }
             val message = try {
-                catalog.syncAll().summary()
+                // 解析 12,000 条节点与十几万字符的探测文件，必须在 IO 线程。
+                withContext(Dispatchers.IO) { catalog.syncAll().summary() }
             } catch (t: Throwable) {
                 "更新失败：${t.message ?: t::class.java.simpleName}"
             }
@@ -172,17 +207,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (node.rawUri.isBlank()) return false
         NodeSelectionStore.select(getApplication(), node.nodeId, node.rawUri, node.name)
         _state.update { s ->
-            val latency = s.sections.asSequence()
+            val sections = s.sections.map { section ->
+                section.copy(rows = section.rows.map { row -> row.copy(selected = row.nodeId == nodeId) })
+            }
+            val row = sections.asSequence()
                 .flatMap { it.rows.asSequence() }
                 .firstOrNull { it.nodeId == nodeId }
-                ?.latencyText
             s.copy(
                 selectedNodeId = nodeId,
                 selectedNodeName = node.name,
-                selectedLatencyText = latency,
-                sections = s.sections.map { section ->
-                    section.copy(rows = section.rows.map { row -> row.copy(selected = row.nodeId == nodeId) })
-                }
+                selectedLatencyText = row?.latencyText,
+                selectedRow = row,
+                sections = sections
             )
         }
         return true
