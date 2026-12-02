@@ -12,4 +12,14 @@ object PoolEndpoints {
 
     /** 全量脱敏索引（12,007 条，只有名称/协议/地区/地址）。当前未使用，留给阶段 4 做"未在订阅中出现的节点"展示。 */
     const val NODES_INDEX = "https://raw.githubusercontent.com/BOB0098/nodes/main/data/nodes.json"
+
+    /**
+     * 地区质量聚合（按 用户地区 × 节点 的统计值，不含逐条样本）。
+     *
+     * **截至本阶段，这个文件尚未发布。** 抓取失败会按"无数据"处理，
+     * 国内分保持 INSUFFICIENT —— 这是当前的真实状态，不是缺陷。
+     * 服务端设计见 docs/反馈后端设计与API契约.md。
+     */
+    const val CROWD_AGGREGATE =
+        "https://raw.githubusercontent.com/BOB0098/nodes/main/data/quality_aggregate.json"
 }

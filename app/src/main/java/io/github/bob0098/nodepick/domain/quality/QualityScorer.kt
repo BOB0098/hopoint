@@ -108,13 +108,36 @@ data class ScoreResult(
 }
 
 /**
+ * 归约后的统计量。**原始样本与分析服务端下发的聚合值是两种输入，一种计算。**
+ *
+ * 为什么要有这一层：如果"客户端逐条算"和"服务端聚合后客户端再算"各写一套公式，
+ * 两边一定会漂移，同一个节点在两台手机上得出不同分数，且无法判断谁对。
+ * 归约到这七个量之后，下游（Wilson / 归一化 / 等级 / 置信度）只有一条代码路径。
+ */
+internal data class ReducedStats(
+    val sampleCount: Int,
+    val successCount: Int,
+    val uniqueUserCount: Int,
+    /** 成功次数（可为小数，时间衰减后仍是实数）。 */
+    val successWeighted: Double,
+    /** 有效样本总数（时间衰减后）。 */
+    val totalWeight: Double,
+    val freshness: Double,
+    val periodCount: Int,
+    val latencyMeanMs: Double? = null,
+    val latencyVarianceMs2: Double? = null,
+    val speedMeanBytesPerSec: Double? = null
+)
+
+/**
  * 三套质量分的统一计算入口。
  *
  * 铁律（任务书 §5、§12 数据测试项）：
- * 1. 海外探测数据**不能**出现在这里的任何输入中 —— 本类只接受 QualitySample（用户样本）。
+ * 1. 海外探测数据**不能**出现在这里的任何输入中 —— 本类只接受用户样本或用户样本的聚合值。
  * 2. Domestic 只吃 MAINLAND 样本；Overseas 只吃指定海外地区样本；两者互不影响。
  * 3. Local 只吃本机样本，结果不得外推为其他用户的结论。
  * 4. 某维度缺失时权重重归一化，绝不以 0 分顶替（否则好节点被冤枉）。
+ * 5. 未声明地区（Region.UNKNOWN）的样本不进任何地区分，也不进地区聚合。
  */
 class QualityScorer(private val config: ScoringConfig = ScoringConfig()) {
 
@@ -125,56 +148,93 @@ class QualityScorer(private val config: ScoringConfig = ScoringConfig()) {
     ): ScoreResult {
         val scoped = samples.filter { matches(it, scope) }
         val deduped = dedupe(scoped)
-
-        if (deduped.isEmpty()) {
-            return ScoreResult(
-                scope = scope,
-                score = null,
-                components = ComponentScores(null, null, null, null),
-                sampleCount = 0,
-                uniqueUserCount = 0,
-                effectiveSampleCount = 0.0,
-                confidence = 0.0,
-                freshness = 0.0,
-                periodCount = 0,
-                level = emptyLevel(scope)
-            )
-        }
+        if (deduped.isEmpty()) return emptyResult(scope)
 
         val halfLifeMillis = (config.halfLifeDays * DAY_MILLIS).toLong()
         val weights = deduped.map { Freshness.weight(nowMillis - it.testTimeMillis, halfLifeMillis) }
 
-        val nEff = weights.sum()
-        val sEff = deduped.indices.sumOf { if (deduped[it].connectionSuccess) weights[it] else 0.0 }
-
-        val success = if (nEff > 0.0) Wilson.lowerBound(sEff, nEff) else null
-
-        // 代理延迟：只认 proxyLatencyMs。绝不用 connectionLatencyMs 顶替（任务书 §4 明文禁止）。
         val latencyPairs = deduped.indices
             .mapNotNull { i -> deduped[i].proxyLatencyMs?.let { it.toDouble() to weights[i] } }
         val meanLatency = weightedMean(latencyPairs)
-        val latency = meanLatency?.let { normalizeLatency(it) }
-
-        // 稳定性：需要至少 2 个代理延迟样本才能算离散度。
-        val stability = if (latencyPairs.size >= 2) {
-            val mean = weightedMean(latencyPairs)
-            if (mean == null || mean <= 0.0) {
-                null
-            } else {
-                val variance = weightedVariance(latencyPairs, mean)
-                val cv = Math.sqrt(variance) / mean
-                1.0 / (1.0 + cv)
-            }
+        // 稳定性需要至少 2 个代理延迟样本才能算离散度。
+        val variance = if (latencyPairs.size >= 2 && meanLatency != null) {
+            weightedVariance(latencyPairs, meanLatency)
         } else null
 
         val speedPairs = deduped.indices
             .mapNotNull { i -> deduped[i].downloadBytesPerSec?.let { it.toDouble() to weights[i] } }
-        val meanSpeed = weightedMean(speedPairs)
-        val speed = meanSpeed?.let { normalizeSpeed(it) }
 
+        val nEff = weights.sum()
+        val stats = ReducedStats(
+            sampleCount = deduped.size,
+            successCount = deduped.count { it.connectionSuccess },
+            uniqueUserCount = deduped.map { it.anonymousUserId }.distinct().size,
+            successWeighted = deduped.indices.sumOf { if (deduped[it].connectionSuccess) weights[it] else 0.0 },
+            totalWeight = nEff,
+            freshness = if (nEff > 0.0) weights.sumOf { it * it } / nEff else 0.0,
+            periodCount = deduped.map { it.testTimeMillis / DAY_MILLIS }.distinct().size,
+            latencyMeanMs = meanLatency,
+            latencyVarianceMs2 = variance,
+            speedMeanBytesPerSec = weightedMean(speedPairs)
+        )
+        return finish(stats, scope)
+    }
+
+    /**
+     * 从服务端聚合值计算分数（国内 / 海外分的主要来源）。
+     *
+     * 与 [evaluate] 走完全相同的下游计算，区别只在"如何归约"：
+     * 这里没有逐条样本，只有服务端已经统计好的 n / ok / users / 方差。
+     *
+     * 时间衰减用 [AggregateStat.lastSampleAtMillis]：聚合值只有一个时间戳，
+     * 无法像逐条样本那样各自衰减。这也意味着"很久没有新样本"的聚合会整体降权，
+     * 这正是我们要的行为——过期的地区统计不该继续支撑"当前推荐"。
+     */
+    fun evaluateAggregate(
+        stat: AggregateStat,
+        scope: ScoreScope,
+        nowMillis: Long
+    ): ScoreResult {
+        val halfLifeMillis = (config.halfLifeDays * DAY_MILLIS).toLong()
+        val weight = Freshness.weight(nowMillis - stat.lastSampleAtMillis, halfLifeMillis)
+
+        val stats = ReducedStats(
+            sampleCount = stat.sampleCount,
+            successCount = stat.successCount,
+            uniqueUserCount = stat.uniqueUsers,
+            successWeighted = stat.successCount * weight,
+            totalWeight = stat.sampleCount * weight,
+            // 聚合值只有一个时间点，平均新鲜度就是它自身的衰减权重
+            freshness = weight,
+            periodCount = stat.periodCount,
+            latencyMeanMs = stat.latencyMeanMs,
+            latencyVarianceMs2 = stat.latencyStdDevMs?.let { it * it },
+            speedMeanBytesPerSec = stat.speedMeanBytesPerSec
+        )
+        return finish(stats, scope)
+    }
+
+    // —— 内部 ——
+
+    private fun finish(stats: ReducedStats, scope: ScoreScope): ScoreResult {
+        val success = if (stats.totalWeight > 0.0) {
+            Wilson.lowerBound(stats.successWeighted, stats.totalWeight)
+        } else null
+
+        val meanLatency = stats.latencyMeanMs
+        val latency = meanLatency?.let { normalizeLatency(it) }
+
+        val stability = if (
+            stats.latencyVarianceMs2 != null && meanLatency != null && meanLatency > 0.0
+        ) {
+            val cv = Math.sqrt(stats.latencyVarianceMs2) / meanLatency
+            1.0 / (1.0 + cv)
+        } else null
+
+        val speed = stats.speedMeanBytesPerSec?.let { normalizeSpeed(it) }
         val components = ComponentScores(success, stability, latency, speed)
 
-        val score = if (deduped.size >= config.minSamplesForScore) {
+        val score = if (stats.sampleCount >= config.minSamplesForScore) {
             val available = listOfNotNull(
                 success?.let { it to config.successWeight },
                 stability?.let { it to config.stabilityWeight },
@@ -186,40 +246,47 @@ class QualityScorer(private val config: ScoringConfig = ScoringConfig()) {
             else available.sumOf { it.first * it.second } / totalWeight
         } else null
 
-        val uniqueUsers = deduped.map { it.anonymousUserId }.distinct().size
-        val freshness = if (nEff > 0.0) weights.sumOf { it * it } / nEff else 0.0
-        val periodCount = deduped.map { it.testTimeMillis / DAY_MILLIS }.distinct().size
-
         val confidence = (
-            0.6 * (nEff / config.referenceSamples).coerceIn(0.0, 1.0) +
-                0.3 * (uniqueUsers.toDouble() / config.referenceUsers).coerceIn(0.0, 1.0) +
-                0.1 * freshness
+            0.6 * (stats.totalWeight / config.referenceSamples).coerceIn(0.0, 1.0) +
+                0.3 * (stats.uniqueUserCount.toDouble() / config.referenceUsers).coerceIn(0.0, 1.0) +
+                0.1 * stats.freshness
             ).coerceIn(0.0, 1.0)
 
         return ScoreResult(
             scope = scope,
             score = score,
             components = components,
-            sampleCount = deduped.size,
-            uniqueUserCount = uniqueUsers,
-            effectiveSampleCount = nEff,
+            sampleCount = stats.sampleCount,
+            uniqueUserCount = stats.uniqueUserCount,
+            effectiveSampleCount = stats.totalWeight,
             confidence = confidence,
-            freshness = freshness,
-            periodCount = periodCount,
+            freshness = stats.freshness,
+            periodCount = stats.periodCount,
             level = QualityLevelResolver.resolve(
                 scope = scope,
-                sampleCount = deduped.size,
-                uniqueUserCount = uniqueUsers,
-                periodCount = periodCount,
-                successCount = deduped.count { it.connectionSuccess },
+                sampleCount = stats.sampleCount,
+                uniqueUserCount = stats.uniqueUserCount,
+                periodCount = stats.periodCount,
+                successCount = stats.successCount,
                 config = config
             ),
             meanLatencyMs = meanLatency,
-            meanSpeedBytesPerSec = meanSpeed
+            meanSpeedBytesPerSec = stats.speedMeanBytesPerSec
         )
     }
 
-    // —— 内部 ——
+    private fun emptyResult(scope: ScoreScope): ScoreResult = ScoreResult(
+        scope = scope,
+        score = null,
+        components = ComponentScores(null, null, null, null),
+        sampleCount = 0,
+        uniqueUserCount = 0,
+        effectiveSampleCount = 0.0,
+        confidence = 0.0,
+        freshness = 0.0,
+        periodCount = 0,
+        level = emptyLevel(scope)
+    )
 
     private fun matches(sample: QualitySample, scope: ScoreScope): Boolean = when (scope) {
         is ScoreScope.Domestic ->
@@ -227,6 +294,7 @@ class QualityScorer(private val config: ScoringConfig = ScoringConfig()) {
 
         is ScoreScope.Overseas ->
             sample.source == SampleSource.CROWD &&
+                sample.region.isDeclared &&
                 !sample.region.isDomestic &&
                 sample.region == scope.region
 

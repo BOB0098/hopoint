@@ -11,17 +11,33 @@ enum class Region(val group: RegionGroup) {
     ASIA_OTHER(RegionGroup.OVERSEAS),
     NORTH_AMERICA(RegionGroup.OVERSEAS),
     EUROPE(RegionGroup.OVERSEAS),
-    OTHER(RegionGroup.OVERSEAS);
+    OTHER(RegionGroup.OVERSEAS),
+
+    /**
+     * 用户未声明所在地区。
+     *
+     * 单独成组而不是塞进 OTHER，是因为两者语义不同：
+     * - OTHER  = 用户明确说了"我在其他地区"，可以作为海外数据参与统计
+     * - UNKNOWN = 用户没说，**不得计入任何地区分**（国内、海外都不行）
+     *
+     * 若把未声明当成 MAINLAND，等于凭空伪造国内样本；若当成 OTHER，
+     * 又会把来源不明的数据混进海外统计。两种情况都必须避免。
+     */
+    UNKNOWN(RegionGroup.UNDECLARED);
 
     val isDomestic: Boolean get() = group == RegionGroup.DOMESTIC
 
+    /** 是否可用于地区统计。未声明地区一律为 false。 */
+    val isDeclared: Boolean get() = group != RegionGroup.UNDECLARED
+
     companion object {
+        /** 存库字符串 → 枚举。无法识别的值降级为 UNKNOWN（不猜、不当成 MAINLAND）。 */
         fun fromStorage(raw: String?): Region =
-            entries.firstOrNull { it.name == raw } ?: OTHER
+            entries.firstOrNull { it.name == raw } ?: UNKNOWN
     }
 }
 
-enum class RegionGroup { DOMESTIC, OVERSEAS }
+enum class RegionGroup { DOMESTIC, OVERSEAS, UNDECLARED }
 
 /** 网络接入类型。 */
 enum class NetworkType {

@@ -13,6 +13,7 @@ import io.github.bob0098.nodepick.domain.model.QualitySample
 import io.github.bob0098.nodepick.domain.model.Region
 import io.github.bob0098.nodepick.domain.model.SampleSource
 import io.github.bob0098.nodepick.domain.model.ScoreScope
+import io.github.bob0098.nodepick.domain.model.UserProfile
 import io.github.bob0098.nodepick.domain.privacy.AnonymousIds
 import io.github.bob0098.nodepick.domain.quality.QualityScorer
 import io.github.bob0098.nodepick.domain.quality.ScoreResult
@@ -28,7 +29,24 @@ data class LocalSampleContext(
     val carrier: Carrier?,
     val userKeyHash: String,
     val appVersion: String
-)
+) {
+    companion object {
+        /**
+         * 从用户自述信息构造。
+         *
+         * 用户没声明地区时记为 [Region.UNKNOWN]，**绝不默认 MAINLAND** ——
+         * 否则国内统计里会混进一堆来源不明的样本，比没有数据更糟。
+         */
+        fun of(profile: UserProfile, networkType: NetworkType, userKeyHash: String, appVersion: String) =
+            LocalSampleContext(
+                region = profile.region ?: Region.UNKNOWN,
+                networkType = networkType,
+                carrier = profile.carrier?.takeIf { it != Carrier.UNKNOWN },
+                userKeyHash = userKeyHash,
+                appVersion = appVersion
+            )
+    }
+}
 
 /**
  * 本机测速 → 样本 → 本机质量分。

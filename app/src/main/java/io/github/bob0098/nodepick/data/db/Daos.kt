@@ -139,6 +139,20 @@ interface QualityDao {
     @Query("SELECT * FROM quality_snapshots WHERE scopeKey = :scopeKey")
     suspend fun loadByScope(scopeKey: String): List<QualitySnapshotEntity>
 
+    /**
+     * 只读取"最近算过"的快照。
+     *
+     * 地区分（domestic / overseas）用它：聚合文件里某个节点消失后，
+     * 旧快照不会立刻被删除（删除意味着"某次同步失败就丢掉全部地区数据"），
+     * 而是靠 computedAt 窗口自然失效。窗口外的条目视为过期，不参与排序与展示。
+     */
+    @Query("SELECT * FROM quality_snapshots WHERE scopeKey = :scopeKey AND computedAt >= :since")
+    suspend fun loadFreshByScope(scopeKey: String, since: Long): List<QualitySnapshotEntity>
+
+    /** 只保留某一套分数（通常是 local），用于"清除地区数据"这一显式操作。 */
+    @Query("DELETE FROM quality_snapshots WHERE scopeKey != :keepScopeKey")
+    suspend fun deleteAllExceptScope(keepScopeKey: String)
+
     @Query("DELETE FROM quality_snapshots WHERE computedAt < :olderThan")
     suspend fun prune(olderThan: Long)
 }

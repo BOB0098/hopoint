@@ -4,6 +4,7 @@ import android.content.Context
 import io.github.bob0098.nodepick.data.NodeCatalog
 import io.github.bob0098.nodepick.data.NodeRepository
 import io.github.bob0098.nodepick.data.PrivacySalt
+import io.github.bob0098.nodepick.data.UserProfileStore
 import io.github.bob0098.nodepick.data.db.NodePickDatabase
 import io.github.bob0098.nodepick.domain.privacy.AnonymousIds
 import io.github.bob0098.nodepick.speedtest.LocalQualityRecorder
@@ -38,6 +39,8 @@ object AppGraph {
         catalogRef ?: synchronized(this) {
             catalogRef ?: buildCatalog(context.applicationContext).also { catalogRef = it }
         }
+
+    fun profile(context: Context): UserProfileStore = UserProfileStore.get(context)
 
     fun recorder(context: Context): LocalQualityRecorder =
         recorderRef ?: synchronized(this) {

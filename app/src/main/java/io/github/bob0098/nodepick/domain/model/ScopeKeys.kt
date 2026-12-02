@@ -11,7 +11,11 @@ object ScopeKeys {
     const val LOCAL = "local"
     const val DOMESTIC = "domestic"
 
-    fun overseas(region: Region): String = "overseas:${region.name}"
+    /** 未声明地区不允许生成地区键：它没有对应的统计口径。 */
+    fun overseas(region: Region): String {
+        require(region.isDeclared) { "cannot build an overseas scope for undeclared region $region" }
+        return "overseas:${region.name}"
+    }
 
     fun of(scope: ScoreScope): String = when (scope) {
         is ScoreScope.Local -> LOCAL
