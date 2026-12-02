@@ -112,6 +112,15 @@ interface FeedbackDao {
 
     @Query("SELECT COUNT(*) FROM feedback_samples WHERE nodeAnonymousId = :anonymousId")
     suspend fun countByNode(anonymousId: String): Int
+
+    /**
+     * 删除全部本机样本（"删除我的数据"）。
+     *
+     * 这是唯一一处无条件全删，因此只能由用户在设置页显式触发，
+     * 不允许被任何自动清理逻辑复用——自动清理走 [prune]。
+     */
+    @Query("DELETE FROM feedback_samples")
+    suspend fun clearAll()
 }
 
 @Dao
@@ -155,4 +164,8 @@ interface QualityDao {
 
     @Query("DELETE FROM quality_snapshots WHERE computedAt < :olderThan")
     suspend fun prune(olderThan: Long)
+
+    /** 删除全部质量快照（"删除我的数据"）。节点表不动：节点是公开数据。 */
+    @Query("DELETE FROM quality_snapshots")
+    suspend fun deleteAll()
 }

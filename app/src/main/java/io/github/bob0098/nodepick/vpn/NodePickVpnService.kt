@@ -14,7 +14,10 @@ import io.github.bob0098.nodepick.R
 import io.github.bob0098.nodepick.core.ConfigConverter
 import io.github.bob0098.nodepick.core.CoreBridge
 import io.github.bob0098.nodepick.core.NodeUriParser
+import io.github.bob0098.nodepick.data.NodeSelectionStore
 import io.github.bob0098.nodepick.data.ProxyNode
+import io.github.bob0098.nodepick.ui.state.VpnState
+import io.github.bob0098.nodepick.ui.state.VpnStateStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -28,6 +31,9 @@ import kotlinx.coroutines.launch
  *
  * Android 上必须给 tun inbound 指定物理网卡名（[ConfigConverter.Options.interfaceName]），
  * 否则 Xray 自己的出站会绕回 TUN 形成死循环——这是 Xray 官方文档明确写的约束。
+ *
+ * 状态同步：每次状态变化都写入 [VpnStateStore]，界面读的是服务的真实状态，
+ * 而不是"用户点过按钮"这个记忆。
  */
 class NodePickVpnService : VpnService() {
 
@@ -41,13 +47,31 @@ class NodePickVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> stopVpn()
-            else -> startVpn(intent?.getStringExtra(EXTRA_NODE_URI))
+
+            ACTION_RESTART -> {
+                // 换节点：先拆掉旧隧道，再用新 URI 重建。不能只改字段，
+                // 因为旧核心实例还在跑着旧配置。
+                teardown()
+                startVpn(intent.getStringExtra(EXTRA_NODE_URI))
+            }
+
+            else -> {
+                // START_STICKY 重启时 intent 为 null：用上次选中的节点恢复。
+                // 直接报"未选择节点"会让系统重启后永远连不上。
+                val uri = intent?.getStringExtra(EXTRA_NODE_URI) ?: NodeSelectionStore.currentUri(this)
+                startVpn(uri)
+            }
         }
         return START_STICKY
     }
 
     private fun startVpn(nodeUri: String?) {
         if (tunFd != null) return // 已在运行
+
+        // 必须尽早 startForeground：Android 8+ 要求 startForegroundService 后 5 秒内
+        // 进入前台，否则抛 ANR/RemoteServiceException。核心初始化可能超过 5 秒。
+        startForeground(NOTIFICATION_ID, buildNotification("正在连接…"))
+        VpnStateStore.set(VpnState.Connecting(NodeSelectionStore.currentName(this)))
 
         if (nodeUri.isNullOrBlank()) {
             fail("尚未选择节点，请先在节点页选择节点")
@@ -65,7 +89,7 @@ class NodePickVpnService : VpnService() {
             protocol = parsed.protocol,
             address = parsed.address,
             port = parsed.port,
-            rawUri = nodeUri.orEmpty(),
+            rawUri = nodeUri,
             groupId = "current"
         )
 
@@ -74,7 +98,6 @@ class NodePickVpnService : VpnService() {
             return
         }
 
-        startForeground(NOTIFICATION_ID, buildNotification("正在连接…"))
         val interfaceName = activeInterfaceName()
 
         val config = try {
@@ -107,11 +130,13 @@ class NodePickVpnService : VpnService() {
 
         if (!CoreBridge.startCore(config, fd.fd)) {
             cleanupTun()
+            currentNode = null
             fail("核心启动失败")
             return
         }
 
         updateNotification("已连接：${node.name}")
+        VpnStateStore.set(VpnState.Connected(node.name, System.currentTimeMillis()))
         registerNetworkMonitor()
     }
 
@@ -159,7 +184,16 @@ class NodePickVpnService : VpnService() {
         }
     }
 
+    /** 主动停止：拆隧道 + 退前台 + 结束服务 + 状态归零。 */
     private fun stopVpn() {
+        teardown()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        VpnStateStore.idle()
+    }
+
+    /** 只拆资源，不结束服务。换节点 / 网络重连时复用。 */
+    private fun teardown() {
         networkCallback?.let { cb ->
             try {
                 getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
@@ -171,8 +205,7 @@ class NodePickVpnService : VpnService() {
         CoreBridge.stopCore()
         cleanupTun()
         currentNode = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+        lastInterface = null
     }
 
     private fun cleanupTun() {
@@ -186,12 +219,17 @@ class NodePickVpnService : VpnService() {
 
     private fun fail(message: String) {
         updateNotification(message)
+        VpnStateStore.set(VpnState.Failed(message))
+        teardown()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
 
     override fun onRevoke() {
+        // 用户在系统里撤销 VPN 授权：必须明确告诉界面"被撤销了"，
+        // 而不是静默变成未连接，否则用户会以为是自己点错了。
         stopVpn()
+        VpnStateStore.set(VpnState.Failed("VPN 授权已被系统撤销"))
         super.onRevoke()
     }
 
@@ -233,24 +271,45 @@ class NodePickVpnService : VpnService() {
         private const val NOTIFICATION_ID = 1
         private const val MTU = 1500
         const val ACTION_STOP = "io.github.bob0098.nodepick.STOP"
+        const val ACTION_RESTART = "io.github.bob0098.nodepick.RESTART"
         const val EXTRA_NODE_URI = "io.github.bob0098.nodepick.NODE_URI"
 
         fun start(context: Context, nodeUri: String) {
-            context.startService(
-                Intent(context, NodePickVpnService::class.java)
-                    .putExtra(EXTRA_NODE_URI, nodeUri)
-            )
+            dispatch(context, Intent(context, NodePickVpnService::class.java).putExtra(EXTRA_NODE_URI, nodeUri))
         }
 
         /** 使用上次选中的节点启动；没有选中节点时进入服务后给出明确提示，而不是静默失败。 */
         fun start(context: Context) {
-            start(context, io.github.bob0098.nodepick.data.NodeSelectionStore.current(context).orEmpty())
+            start(context, NodeSelectionStore.currentUri(context).orEmpty())
+        }
+
+        /** 换节点：服务内部拆旧隧道再用新 URI 重建，避免 stop 与 start 的竞态。 */
+        fun restart(context: Context, nodeUri: String) {
+            dispatch(
+                context,
+                Intent(context, NodePickVpnService::class.java)
+                    .setAction(ACTION_RESTART)
+                    .putExtra(EXTRA_NODE_URI, nodeUri)
+            )
         }
 
         fun stop(context: Context) {
-            context.startService(
+            dispatch(
+                context,
                 Intent(context, NodePickVpnService::class.java).setAction(ACTION_STOP)
             )
+        }
+
+        /**
+         * Android 8+ 必须用 startForegroundService，否则服务内 startForeground 会抛异常。
+         * 这里不做版本分支的"兼容写法"，而是直接按版本分流——两者语义不同，不能混用。
+         */
+        private fun dispatch(context: Context, intent: Intent) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
         }
     }
 }

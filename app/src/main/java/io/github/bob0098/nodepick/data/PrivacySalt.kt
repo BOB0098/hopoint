@@ -41,6 +41,22 @@ object PrivacySalt {
         }
     }
 
+    /**
+     * 丢弃当前盐，下次 [get] 会生成新盐。
+     *
+     * 只由设置页的"删除我的数据"调用。重置后，本机此前派生出的匿名节点 ID、
+     * 用户去重键全部失效——这正是用户按"删除我的数据"时预期的效果。
+     */
+    fun reset(context: Context) {
+        synchronized(this) {
+            context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_SALT)
+                .apply()
+            cached = null
+        }
+    }
+
     private fun newSalt(): String {
         val bytes = ByteArray(32)
         SecureRandom().nextBytes(bytes)
