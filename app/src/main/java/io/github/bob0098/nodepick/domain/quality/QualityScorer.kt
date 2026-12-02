@@ -93,7 +93,16 @@ data class ScoreResult(
     val freshness: Double,
     /** 覆盖的不同日期数（用于判定"多个时间段"）。 */
     val periodCount: Int,
-    val level: QualityLevel
+    val level: QualityLevel,
+    /**
+     * 加权平均代理延迟（ms）。null = 没有代理延迟样本。
+     *
+     * 排序要用它，而不是 [score]：样本不足 5 条时 score 为 null，
+     * 但"本机测过一次、延迟 80ms"依然是有效的排序依据。
+     */
+    val meanLatencyMs: Double? = null,
+    /** 加权平均下载速度（字节/秒）。null = 没有测速样本。 */
+    val meanSpeedBytesPerSec: Double? = null
 ) {
     val hasEnoughData: Boolean get() = score != null
 }
@@ -160,7 +169,8 @@ class QualityScorer(private val config: ScoringConfig = ScoringConfig()) {
 
         val speedPairs = deduped.indices
             .mapNotNull { i -> deduped[i].downloadBytesPerSec?.let { it.toDouble() to weights[i] } }
-        val speed = weightedMean(speedPairs)?.let { normalizeSpeed(it) }
+        val meanSpeed = weightedMean(speedPairs)
+        val speed = meanSpeed?.let { normalizeSpeed(it) }
 
         val components = ComponentScores(success, stability, latency, speed)
 
@@ -203,7 +213,9 @@ class QualityScorer(private val config: ScoringConfig = ScoringConfig()) {
                 periodCount = periodCount,
                 successCount = deduped.count { it.connectionSuccess },
                 config = config
-            )
+            ),
+            meanLatencyMs = meanLatency,
+            meanSpeedBytesPerSec = meanSpeed
         )
     }
 

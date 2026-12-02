@@ -140,5 +140,14 @@ data class QualitySnapshotEntity(
     val periodCount: Int,
     /** QualityLevel.name */
     val level: String,
-    val computedAt: Long
+    val computedAt: Long,
+    /**
+     * 加权平均代理延迟（ms）。null = 无代理延迟样本。
+     *
+     * 必须落库：本机排序按延迟升序，若每次排序都回表重算，
+     * 12,000 个节点会把主线程拖死；而样本不足 5 条时 score 是 null，
+     * 光靠 score 又排不出顺序。
+     */
+    val meanLatencyMs: Double? = null,
+    val meanSpeedBytesPerSec: Double? = null
 )

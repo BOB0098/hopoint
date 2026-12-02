@@ -57,6 +57,9 @@ dependencies {
     implementation("androidx.datastore:datastore-preferences:1.1.1")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("com.google.zxing:core:3.5.3")
+    // JSON（Apache-2.0，JetBrains 官方）：只需 JsonElement API，不引入 @Serializable 代码生成插件。
+    // 用于解析节点池的 nodecheck.json —— 那是 17 万字符的嵌套结构，手写解析器不值得冒这个险。
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
 
     // 核心 AAR（放 app/libs，不入库；版本锁定见 docs/许可证审计表.md）
     implementation(files("libs/libv2ray.aar"))            // AndroidLibXrayLite v26.11.9 (LGPL-3.0)，含 Xray-core v26.11.9 (MPL-2.0)

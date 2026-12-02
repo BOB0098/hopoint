@@ -5,6 +5,7 @@ import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [
@@ -32,12 +33,22 @@ abstract class NodePickDatabase : RoomDatabase() {
          * 3. 在 docs/节点质量数据模型设计.md 的"变更记录"里登记
          * 4. 补一条迁移测试
          *
-         * 当前为初始版本，尚无历史结构，故迁移列表为空。
+         * v1 → v2：quality_snapshots 增加 meanLatencyMs / meanSpeedBytesPerSec。
+         * 原因：本机排序要按实测延迟升序，而 score 在样本 < 5 条时为 null，
+         * 排序不能只靠 score；每次排序回表重算又撑不住 12,000 节点。
+         * 两列都可为空，旧数据迁移后为 NULL，语义是"没有该维度数据"，不是 0。
          */
-        const val VERSION = 1
+        const val VERSION = 2
         const val NAME = "nodepick.db"
 
-        private val MIGRATIONS: Array<Migration> = emptyArray()
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE quality_snapshots ADD COLUMN meanLatencyMs REAL")
+                db.execSQL("ALTER TABLE quality_snapshots ADD COLUMN meanSpeedBytesPerSec REAL")
+            }
+        }
+
+        private val MIGRATIONS: Array<Migration> = arrayOf(MIGRATION_1_2)
 
         @Volatile
         private var instance: NodePickDatabase? = null

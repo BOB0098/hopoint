@@ -6,11 +6,18 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import kotlinx.coroutines.flow.Flow
 
+/** 轻量投影：同步时只需要知道"哪些节点已存在、第一次见是什么时候"。 */
+data class NodeSeenRow(val nodeId: String, val firstSeenAt: Long)
+
 @Dao
 interface NodeDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertAll(nodes: List<NodeEntity>)
+
+    /** 全库 nodeId + firstSeenAt（不加载 rawUri，避免一次同步把 12,000 条凭据读进内存）。 */
+    @Query("SELECT nodeId, firstSeenAt FROM nodes")
+    suspend fun loadSeen(): List<NodeSeenRow>
 
     @Query("SELECT * FROM nodes WHERE enabled = 1 ORDER BY lastSeenAt DESC")
     fun observeAll(): Flow<List<NodeEntity>>
@@ -26,6 +33,10 @@ interface NodeDao {
 
     @Query("SELECT * FROM nodes WHERE groupId = :groupId")
     suspend fun listByGroup(groupId: String): List<NodeEntity>
+
+    /** 一次性读取全部启用节点（排序用，不持续监听）。 */
+    @Query("SELECT * FROM nodes WHERE enabled = 1")
+    suspend fun listEnabled(): List<NodeEntity>
 
     @Query("UPDATE nodes SET lastSeenAt = :at WHERE nodeId = :nodeId")
     suspend fun touch(nodeId: String, at: Long)
@@ -52,6 +63,19 @@ interface ProbeDao {
 
     @Query("SELECT * FROM probe_results WHERE probeTime >= :since ORDER BY probeTime DESC")
     suspend fun loadSince(since: Long): List<ProbeResultEntity>
+
+    /**
+     * 每个节点最新的一条探测结果。
+     *
+     * 主键是 (nodeId, probeRegion, probeTime)，同一时刻可能有多个探测点的记录，
+     * 因此这里取 MAX(probeTime) 后仍可能多行；调用方只用"是否通过"，取任意一行一致。
+     */
+    @Query(
+        "SELECT p.* FROM probe_results p " +
+            "JOIN (SELECT nodeId, MAX(probeTime) AS t FROM probe_results GROUP BY nodeId) m " +
+            "ON p.nodeId = m.nodeId AND p.probeTime = m.t"
+    )
+    suspend fun latestPerNode(): List<ProbeResultEntity>
 
     @Query("DELETE FROM probe_results WHERE probeTime < :olderThan")
     suspend fun prune(olderThan: Long)
@@ -105,6 +129,15 @@ interface QualityDao {
     /** 国内排行榜取数：只读 domestic，绝不混入 overseas。 */
     @Query("SELECT * FROM quality_snapshots WHERE scopeKey = :scopeKey ORDER BY score DESC")
     fun observeByScope(scopeKey: String): Flow<List<QualitySnapshotEntity>>
+
+    /**
+     * 一次性读取某一套分数的全部快照（排序用）。
+     *
+     * 这是 suspend 而不是 Flow：调用方是"导入结束后重排一次"，不是持续监听；
+     * 用 Flow 会让 12,000 行的表持续触发重组，得不偿失。
+     */
+    @Query("SELECT * FROM quality_snapshots WHERE scopeKey = :scopeKey")
+    suspend fun loadByScope(scopeKey: String): List<QualitySnapshotEntity>
 
     @Query("DELETE FROM quality_snapshots WHERE computedAt < :olderThan")
     suspend fun prune(olderThan: Long)
