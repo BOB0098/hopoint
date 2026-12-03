@@ -1,6 +1,6 @@
 # 更新日志
 
-落点 / Hopoint 的完整更新记录。安装包见 [GitHub Releases](https://github.com/BOB0098/nodepick/releases)。
+落点 / Hopoint 的完整更新记录。安装包见 [GitHub Releases](https://github.com/BOB0098/hopoint/releases)。
 
 0.9.x 及更早的条目属于前身 PurpleBear，保留原样。
 

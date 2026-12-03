@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/BOB0098/nodepick/releases/latest"><b>下载最新版</b></a> ·
+  <a href="https://github.com/BOB0098/hopoint/releases/latest"><b>下载最新版</b></a> ·
   <a href="CHANGELOG.md">更新日志</a> ·
   <a href="privacy-policy.html">隐私政策</a>
 </p>
@@ -57,7 +57,7 @@
 
 ## 下载
 
-从 [Releases](https://github.com/BOB0098/nodepick/releases/latest) 取
+从 [Releases](https://github.com/BOB0098/hopoint/releases/latest) 取
 `Hopoint-x.y.z-arm64.apk`，校验值见同页 `SHA256SUMS.txt`。
 
 只提供 `arm64-v8a`，Android 8.0 及以上。

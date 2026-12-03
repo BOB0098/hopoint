@@ -93,7 +93,7 @@ MCP token、证书固定、Tailscale 节点身份、日志、已下载的规则�
 - [ ] APK 里没有 `libmihomo.so`
 - [ ] GitHub Release 说明里写明 `versionCode`，tag 形如 `v1.0.0`
 - [ ] Release 资产名形如 `Hopoint-1.0.0-arm64.apk`（`AppUpdateManager` 取第一个 `.apk` 资产）
-- [ ] 更新源指向 `bob0098/nodepick`，不是上游仓库
+- [ ] 更新源指向 `bob0098/hopoint`，不是上游仓库
 
 ## 已知限制
 
