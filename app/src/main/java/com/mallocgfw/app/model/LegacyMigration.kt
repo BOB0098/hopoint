@@ -15,20 +15,26 @@ import android.content.pm.PackageManager
  */
 object LegacyMigration {
     /**
-     * 0.9.x installed as `com.mallocgfw.app`; test builds carried `.debug`. Both
-     * are worth offering to open, because most users of the old build ran the
-     * debug one from a release download.
+     * Packages that hold a previous Hopoint install. 0.9.x shipped as
+     * `com.mallocgfw.app`; test builds of 1.0 use the debug application id, which
+     * is also a separate app to Android and has its own sandbox. All of them read
+     * the same backup file, so all of them are worth offering.
      */
-    val LEGACY_PACKAGES = listOf("com.mallocgfw.app", "com.mallocgfw.app.debug")
+    val OTHER_PACKAGES = listOf(
+        "com.mallocgfw.app",
+        "com.mallocgfw.app.debug",
+        "io.github.bob0098.nodepick.debug",
+        "io.github.bob0098.nodepick.slimdebug",
+    )
 
     private const val PREFS = "legacy_migration"
     private const val KEY_PROMPTED = "prompted"
 
     data class LegacyApp(val packageName: String, val versionName: String)
 
-    /** The old app on this phone, or null. Requires `<queries>` in the manifest to see it. */
+    /** The other install on this phone, or null. Requires `<queries>` in the manifest to see it. */
     @Suppress("DEPRECATION")
-    fun findInstalled(context: Context, packages: List<String> = LEGACY_PACKAGES): LegacyApp? =
+    fun findInstalled(context: Context, packages: List<String> = OTHER_PACKAGES): LegacyApp? =
         packages.firstNotNullOfOrNull { name ->
             runCatching {
                 val info = context.packageManager.getPackageInfo(name, 0)
@@ -53,8 +59,8 @@ object LegacyMigration {
     }
 
     /**
-     * Whether to offer the migration on launch. Only while this build is still
-     * empty: once the user has nodes, importing a backup would replace them.
+     * Whether to offer the move on launch. Only while this build is still empty:
+     * once the user has nodes, importing a backup would replace them.
      */
     fun shouldPrompt(legacy: LegacyApp?, hasNodes: Boolean, alreadyPrompted: Boolean): Boolean =
         legacy != null && !hasNodes && !alreadyPrompted

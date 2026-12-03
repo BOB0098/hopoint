@@ -29,8 +29,16 @@ class LegacyMigrationTest {
     }
 
     @Test
-    fun `looks for both the release and the debug package of the old app`() {
-        assertEquals(listOf("com.mallocgfw.app", "com.mallocgfw.app.debug"), LegacyMigration.LEGACY_PACKAGES)
+    fun `looks for every package a previous install could have used`() {
+        assertEquals(
+            listOf(
+                "com.mallocgfw.app",
+                "com.mallocgfw.app.debug",
+                "io.github.bob0098.nodepick.debug",
+                "io.github.bob0098.nodepick.slimdebug",
+            ),
+            LegacyMigration.OTHER_PACKAGES,
+        )
     }
 
     @Test

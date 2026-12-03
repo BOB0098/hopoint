@@ -54,6 +54,13 @@ android {
                 storePassword = keystoreProperties.getProperty("storePassword")
                 keyAlias = keystoreProperties.getProperty("keyAlias")
                 keyPassword = keystoreProperties.getProperty("keyPassword")
+                // All three schemes on purpose: v2 covers Android 7+, v3 adds key
+                // rotation and is what Play checks for new uploads, and v1 stays on
+                // for the odd third-party installer that still only reads JAR
+                // signatures. The cost is a few kilobytes.
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }

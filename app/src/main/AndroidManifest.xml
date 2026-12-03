@@ -27,10 +27,14 @@
     <!-- Per-app proxy presets (FakeRepository.protectedApps): lets Android 11+ show
          whether they are installed and add them to the VPN. Keep the two lists in sync. -->
     <queries>
-        <!-- The pre-1.0 build (LegacyMigration): found so the user can open it and
-             export a backup. Without this, PackageManager reports it as missing. -->
+        <!-- Previous installs (LegacyMigration): found so the user can open one and
+             export a backup. Without these, PackageManager reports them as missing.
+             The debug ids are here because a test build signed with the debug key is
+             a different app too, and its data also has to be carried over by hand. -->
         <package android:name="com.mallocgfw.app" />
         <package android:name="com.mallocgfw.app.debug" />
+        <package android:name="io.github.bob0098.nodepick.debug" />
+        <package android:name="io.github.bob0098.nodepick.slimdebug" />
         <package android:name="com.openai.chatgpt" />
         <package android:name="com.anthropic.claude" />
         <package android:name="com.google.android.apps.bard" />
