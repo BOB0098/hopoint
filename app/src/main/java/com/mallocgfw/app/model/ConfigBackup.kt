@@ -53,9 +53,9 @@ object ConfigBackup {
         return restored.copy(settings = restored.settings.copy(resumeConnectionOnLaunch = false))
     }
 
-    /** A file name such as purplebear-backup-20261124.json. */
+    /** A file name such as hopoint-backup-20261124.json. */
     fun fileName(nowMs: Long): String {
         val date = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date(nowMs))
-        return "purplebear-backup-$date.json"
+        return "hopoint-backup-$date.json"
     }
 }

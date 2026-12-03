@@ -16,5 +16,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "PurpleBear"
+rootProject.name = "Hopoint"
 include(":app")

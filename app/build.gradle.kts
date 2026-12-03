@@ -24,11 +24,15 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.mallocgfw.app"
+        // The install identity, fixed by the task book. `namespace` stays
+        // com.mallocgfw.app: it only names the R and BuildConfig classes, and
+        // changing it would rewrite the package of every source file for nothing
+        // the user or the store can see.
+        applicationId = "io.github.bob0098.nodepick"
         minSdk = 26
         targetSdk = 35
-        versionCode = 360
-        versionName = "0.9.5.10"
+        versionCode = 10000
+        versionName = "1.0.0"
 
         ndk {
             abiFilters += "arm64-v8a"

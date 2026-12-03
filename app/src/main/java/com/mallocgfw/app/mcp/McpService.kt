@@ -159,7 +159,7 @@ class McpService : Service() {
         config = cfg
         val auth = McpAuth(token = { config?.token.orEmpty() })
         protocol = McpProtocol(
-            serverName = "purplebear",
+            serverName = "hopoint",
             serverVersion = BuildConfig.VERSION_NAME,
             instructions = INSTRUCTIONS,
             auth = auth,

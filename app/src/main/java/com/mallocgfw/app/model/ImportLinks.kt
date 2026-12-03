@@ -20,7 +20,8 @@ object ImportLinks {
         "v2rayng", "v2rayn",
         "sing-box", "sfa", "hiddify", "karing",
         "shadowrocket",
-        "purplebear",
+        // "purplebear" is what pre-1.0 links carry; "hopoint" is the current name.
+        "purplebear", "hopoint",
     )
 
     fun parse(uri: Uri?): Request? = uri?.toString()?.let(::parse)

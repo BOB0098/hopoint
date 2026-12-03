@@ -59,7 +59,7 @@ data class AppUpdateInfo(
 }
 
 object AppUpdateManager {
-    private const val PREFS_NAME = "purplebear_updates"
+    private const val PREFS_NAME = "hopoint_updates"
     private const val LAST_AUTO_CHECK_DATE_KEY = "last_auto_check_date"
     private const val LATEST_RELEASE_URL = "https://api.github.com/repos/bob0098/nodepick/releases/latest"
     private const val CONNECT_TIMEOUT_MS = 10_000

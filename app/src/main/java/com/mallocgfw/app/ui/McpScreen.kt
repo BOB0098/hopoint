@@ -126,8 +126,8 @@ internal fun McpScreen(
 
     val host = status.host ?: "<${uiText("手机地址", "phone-address", "адрес-телефона")}>"
     val url = "http://$host:${config.port}/mcp"
-    val codexCommand = "export PURPLEBEAR_MCP_TOKEN=${config.token}\ncodex mcp add purplebear --url $url --bearer-token-env-var PURPLEBEAR_MCP_TOKEN"
-    val claudeCommand = "claude mcp add --transport http purplebear $url --header \"Authorization: Bearer ${config.token}\""
+    val codexCommand = "export HOPOINT_MCP_TOKEN=${config.token}\ncodex mcp add hopoint --url $url --bearer-token-env-var HOPOINT_MCP_TOKEN"
+    val claudeCommand = "claude mcp add --transport http hopoint $url --header \"Authorization: Bearer ${config.token}\""
 
     LazyColumn(
         modifier = Modifier
@@ -478,7 +478,7 @@ private fun CommandBlock(label: String, command: String, onCopy: () -> Unit) {
         ) {
             // The token stays masked on screen; Copy puts the real command on the clipboard.
             Text(
-                text = command.replace(Regex("""(PURPLEBEAR_MCP_TOKEN=|Bearer )[A-Za-z0-9_-]{8,}"""), "$1••••••"),
+                text = command.replace(Regex("""(HOPOINT_MCP_TOKEN=|Bearer )[A-Za-z0-9_-]{8,}"""), "$1••••••"),
                 color = TextSecondary,
                 fontFamily = FontFamily.Monospace,
                 fontSize = TypeScale.Meta,

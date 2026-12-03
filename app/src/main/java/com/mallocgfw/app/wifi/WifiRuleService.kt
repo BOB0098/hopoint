@@ -23,6 +23,7 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
+import com.mallocgfw.app.BuildConfig
 import com.mallocgfw.app.MainActivity
 import com.mallocgfw.app.R
 import com.mallocgfw.app.core.AppController
@@ -355,12 +356,15 @@ class WifiRuleService : Service() {
 
     companion object {
         internal const val TAG = "WIFI"
-        private const val CHANNEL_ID = "mallocgfw_wifi_rule"
+        private const val CHANNEL_ID = "hopoint_wifi_rule"
         private const val NOTIFICATION_ID = 7203
         private const val SETTLE_MS = 3_000L
-        const val ACTION_START = "com.mallocgfw.app.action.WIFI_RULE_START"
-        const val ACTION_STOP = "com.mallocgfw.app.action.WIFI_RULE_STOP"
-        const val ACTION_TURN_OFF = "com.mallocgfw.app.action.WIFI_RULE_TURN_OFF"
+        // Built from the application id so the actions follow a rename instead of
+        // going stale. The debug build has its own id and must not clash with the
+        // release one installed side by side.
+        val ACTION_START = BuildConfig.APPLICATION_ID + ".action.WIFI_RULE_START"
+        val ACTION_STOP = BuildConfig.APPLICATION_ID + ".action.WIFI_RULE_STOP"
+        val ACTION_TURN_OFF = BuildConfig.APPLICATION_ID + ".action.WIFI_RULE_TURN_OFF"
     }
 }
 

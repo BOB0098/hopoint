@@ -27,6 +27,10 @@
     <!-- Per-app proxy presets (FakeRepository.protectedApps): lets Android 11+ show
          whether they are installed and add them to the VPN. Keep the two lists in sync. -->
     <queries>
+        <!-- The pre-1.0 build (LegacyMigration): found so the user can open it and
+             export a backup. Without this, PackageManager reports it as missing. -->
+        <package android:name="com.mallocgfw.app" />
+        <package android:name="com.mallocgfw.app.debug" />
         <package android:name="com.openai.chatgpt" />
         <package android:name="com.anthropic.claude" />
         <package android:name="com.google.android.apps.bard" />
@@ -178,7 +182,10 @@
                 <data android:scheme="hiddify" />
                 <data android:scheme="karing" />
                 <data android:scheme="shadowrocket" />
+                <!-- Kept from the pre-1.0 builds: links already printed on subscription
+                     pages keep working. "hopoint" is the name from 1.0 on. -->
                 <data android:scheme="purplebear" />
+                <data android:scheme="hopoint" />
             </intent-filter>
         </activity>
 

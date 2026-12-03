@@ -476,6 +476,9 @@ internal fun SettingsScreen(
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
     onSpeedTestOptionsChange: (Int, String) -> Unit = { _, _ -> },
+    /** The pre-1.0 app's version when it is still installed; null hides the offer. */
+    legacyVersion: String? = null,
+    onOpenLegacyMigration: () -> Unit = {},
 ) {
     var showAlwaysOnDialog by remember { mutableStateOf(false) }
     var showSpeedTestDialog by remember { mutableStateOf(false) }
@@ -641,6 +644,19 @@ internal fun SettingsScreen(
                     secondaryActionText = uiText("恢复", "Restore", "Восстановить"),
                     onSecondaryAction = onImportBackup,
                 )
+                if (legacyVersion != null) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    SettingActionRow(
+                        title = uiText("从旧版迁移", "Migrate from the old app", "Перенос из старого приложения"),
+                        subtitle = uiText(
+                            "检测到旧版 $legacyVersion，可把它的节点、订阅和设置搬过来。",
+                            "Old app $legacyVersion found: bring its nodes, subscriptions and settings over.",
+                            "Найдено старое приложение $legacyVersion: перенесите его узлы, подписки и настройки.",
+                        ),
+                        actionText = uiText("开始", "Start", "Начать"),
+                        onAction = onOpenLegacyMigration,
+                    )
+                }
             }
         }
         item {
