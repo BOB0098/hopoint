@@ -1,6 +1,8 @@
 package com.mallocgfw.app.ui
 
 import com.mallocgfw.app.core.AppController
+import com.mallocgfw.app.core.api.CoreApiProvider
+import com.mallocgfw.app.core.api.androidCoreConfig
 import com.mallocgfw.app.core.StateOps
 import android.Manifest
 import android.app.Activity
@@ -2031,9 +2033,13 @@ fun MallocGfwApp(
 
     LaunchedEffect(Unit) {
         VpnRuntimeStore.initialize(context)
-        runCatching { XrayCoreManager.initialize(context) }
+        // Everything below the UI talks to the core through this one seam; see
+        // docs/CORE_API_SPEC.md. Installed here because the app has no custom
+        // Application class to do it at process start.
+        val core = CoreApiProvider.installDefault(context)
+        runCatching { core.initialize(androidCoreConfig(context)) }
             .onSuccess {
-                runtimeMessage = XrayCoreManager.snapshot.value.message
+                runtimeMessage = it.message ?: XrayCoreManager.snapshot.value.message
             }
             .onFailure {
                 runtimeMessage = it.message ?: "无法加载 Xray 内核。"

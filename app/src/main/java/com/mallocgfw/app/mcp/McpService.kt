@@ -20,6 +20,7 @@ import com.mallocgfw.app.BuildConfig
 import com.mallocgfw.app.MainActivity
 import com.mallocgfw.app.R
 import com.mallocgfw.app.core.AppController
+import com.mallocgfw.app.core.api.CoreApiProvider
 import com.mallocgfw.app.model.AppTextLanguage
 import com.mallocgfw.app.model.tr
 import com.mallocgfw.app.xray.AppLogManager
@@ -100,6 +101,9 @@ class McpService : Service() {
         AppController.init(this)
         AppTextLanguage.apply(AppController.current().settings.language)
         ApprovalBroker.init(this)
+        // The UI may never have opened: MCP requests must still reach the core
+        // through the same seam, so the single instance is installed here too.
+        CoreApiProvider.installDefault(this)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

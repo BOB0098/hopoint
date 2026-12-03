@@ -6,6 +6,7 @@ import com.mallocgfw.app.model.RuleUrlPresets
 import com.mallocgfw.app.model.RuleTargetPolicy
 import android.net.VpnService
 import com.mallocgfw.app.core.AppController
+import com.mallocgfw.app.core.api.CoreApiProvider
 import com.mallocgfw.app.core.RuleAnalysisCollector
 import com.mallocgfw.app.core.StateOps
 import com.mallocgfw.app.model.AppDnsMode
@@ -347,7 +348,7 @@ object McpTools {
             val node = s.servers.firstOrNull { it.id == id } ?: throw ToolError("Node $id not found.")
             if (!ManualNodeFactory.isRunnable(node)) throw ToolError("Node $id can't run: ${unavailableReason(node) ?: "unsupported"}.")
             PreparedCall(tr("连接到 ${Redactor.name(node.name)}", "Connect to ${Redactor.name(node.name)} ($id)", "Подключиться к ${Redactor.name(node.name)}")) {
-                AppController.connect(id).getOrElse { throw ToolError(it.message ?: "Couldn't connect.") }
+                CoreApiProvider.current.start(id).getOrElse { throw ToolError(it.message ?: "Couldn't connect.") }
                 val status = awaitVpn(ConnectionStatus.Connected, 20_000)
                 ToolResult(
                     JSONObject().put("node_id", id).put("connection", status.name.lowercase()),
@@ -360,7 +361,7 @@ object McpTools {
             "disconnect", "Disconnect", ToolLevel.Control, "Stops the VPN.", schema(),
         ) {
             PreparedCall(tr("断开 VPN", "Disconnect", "Отключить VPN")) {
-                if (!AppController.disconnect()) throw ToolError(Redactor.text(VpnServiceController.lockdownDisconnectMessage()))
+                CoreApiProvider.current.stop().getOrElse { throw ToolError(Redactor.text(it.message ?: "Couldn't disconnect.")) }
                 val status = awaitVpn(ConnectionStatus.Disconnected, 10_000)
                 ToolResult(JSONObject().put("connection", status.name.lowercase()), "VPN ${status.name.lowercase()}.")
             }
@@ -376,7 +377,7 @@ object McpTools {
             if (!ManualNodeFactory.isRunnable(node)) throw ToolError("Node $id can't run: ${unavailableReason(node) ?: "unsupported"}.")
             PreparedCall(tr("切换到 ${Redactor.name(node.name)}", "Switch to ${Redactor.name(node.name)} ($id)", "Переключиться на ${Redactor.name(node.name)}")) {
                 if (AppController.vpnBusy()) {
-                    AppController.connect(id).getOrElse { throw ToolError(it.message ?: "Couldn't switch.") }
+                    CoreApiProvider.current.switchNode(id).getOrElse { throw ToolError(it.message ?: "Couldn't switch.") }
                     val status = awaitVpn(ConnectionStatus.Connected, 20_000, requireNode = id)
                     ToolResult(JSONObject().put("node_id", id).put("connection", status.name.lowercase()), "Switched to ${Redactor.name(node.name)}.")
                 } else {
