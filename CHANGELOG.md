@@ -1,6 +1,30 @@
 # 更新日志
 
-PurpleBear 各版本的完整更新记录。安装包见 [GitHub Releases](https://github.com/mallocfeng/PurpleBear/releases)。
+落点 / Hopoint 的完整更新记录。安装包见 [GitHub Releases](https://github.com/BOB0098/nodepick/releases)。
+
+0.9.x 及更早的条目属于前身 PurpleBear，保留原样。
+
+## 1.0.0
+
+第一个以「落点 / Hopoint」发布、使用自有包名的版本。
+
+### 变更
+
+1. **包名改为 `io.github.bob0098.nodepick`**。Android 视为另一个应用，旧数据需要导出备份后再导入；首次启动会主动提示，设置里也有「从旧版迁移」入口。
+2. **移除 mihomo 副内核**。mihomo 是 GPL-3.0，与宿主构成单一作品，分发即触发传染。现在只保留 Xray 单内核，APK 从 87.5 MB 降到 32 MB。
+3. **名称与图标**：PurpleBear → 落点 / Hopoint，新图标与青绿色主题。
+4. **协议覆盖**：VLESS、VMess、Trojan、Shadowsocks（含 2022）、SOCKS、HTTP、Hysteria2、WireGuard，覆盖 tcp / ws / grpc / http2 / httpupgrade / xhttp / kcp 与 none / tls / reality。
+
+### 修复
+
+1. **整组测速不再卡死**：418 个节点同时探测会把列表刷到无响应，现在 6 并发、刷新节流，等待有超时，状态必定清理。
+2. **探测进程异常不再拖住后续节点**：连续 3 次失败后跳过 30 秒。
+
+### 已知限制
+
+- 只提供 `arm64-v8a`
+- SSR 原生格式（非 SS2022 外壳）不再支持，导入时会说明原因
+- 迁移弹窗、跳转旧版、文件选择器三处尚未在真机上验证
 
 ## 0.9.5.10
 
