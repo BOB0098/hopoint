@@ -32,10 +32,10 @@ class LegacyMigrationTest {
     fun `looks for every package a previous install could have used`() {
         assertEquals(
             listOf(
-                "com.mallocgfw.app",
-                "com.mallocgfw.app.debug",
                 "io.github.bob0098.nodepick.debug",
                 "io.github.bob0098.nodepick.slimdebug",
+                "com.mallocgfw.app",
+                "com.mallocgfw.app.debug",
             ),
             LegacyMigration.OTHER_PACKAGES,
         )

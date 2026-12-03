@@ -21,10 +21,12 @@ object LegacyMigration {
      * the same backup file, so all of them are worth offering.
      */
     val OTHER_PACKAGES = listOf(
-        "com.mallocgfw.app",
-        "com.mallocgfw.app.debug",
+        // Newest first: when a phone has both a 1.0 test build and 0.9.x, the
+        // test build is the one holding the data the user last used.
         "io.github.bob0098.nodepick.debug",
         "io.github.bob0098.nodepick.slimdebug",
+        "com.mallocgfw.app",
+        "com.mallocgfw.app.debug",
     )
 
     private const val PREFS = "legacy_migration"
