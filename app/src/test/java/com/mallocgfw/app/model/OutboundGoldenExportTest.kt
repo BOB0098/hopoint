@@ -38,6 +38,7 @@ class OutboundGoldenExportTest {
         val socks = base(LocalNodeProtocol.SOCKS)
         val http = base(LocalNodeProtocol.HTTP)
         val hysteria = base(LocalNodeProtocol.HYSTERIA)
+        val wireguard = base(LocalNodeProtocol.WIREGUARD)
         return listOf(
             "vless-tcp-none" to vless.copy(transport = LocalNodeTransport.TCP, security = LocalNodeSecurity.NONE),
             "vless-tcp-flow" to vless.copy(
@@ -205,6 +206,29 @@ class OutboundGoldenExportTest {
                 pinnedPeerCertSha256 = pin,
                 fingerprint = "chrome",
             ),
+            "wireguard-basic" to wireguard.copy(
+                transport = LocalNodeTransport.TCP,
+                security = LocalNodeSecurity.NONE,
+                wireGuardSecretKey = "OPz6V1bHKn76OwInVErwGmrq02dNVXMdoqiGI+xMznE=",
+                wireGuardPublicKey = "dISu35KfHMytnTSzpdc9Wm86l+oJQS+zh6QsiAJ8hHc=",
+                wireGuardLocalAddresses = "10.66.0.2",
+                wireGuardAllowedIps = "0.0.0.0/0",
+            ),
+            "wireguard-full" to wireguard.copy(
+                transport = LocalNodeTransport.TCP,
+                security = LocalNodeSecurity.NONE,
+                wireGuardSecretKey = "OPz6V1bHKn76OwInVErwGmrq02dNVXMdoqiGI+xMznE=",
+                wireGuardPublicKey = "dISu35KfHMytnTSzpdc9Wm86l+oJQS+zh6QsiAJ8hHc=",
+                wireGuardPreSharedKey = "c2VjcmV0LXByZS1zaGFyZWQta2V5LTAwMDAwMDAwMDA=",
+                wireGuardLocalAddresses = "10.66.0.2, fd00::2",
+                wireGuardAllowedIps = "0.0.0.0/0, ::/0",
+                wireGuardReserved = "1,2,3",
+                wireGuardMtu = "1280",
+                wireGuardWorkers = "4",
+                wireGuardKeepAlive = "25",
+                wireGuardDomainStrategy = LocalNodeWireGuardDomainStrategy.FORCE_IPV4,
+                wireGuardNoKernelTun = true,
+            ),
         )
     }
 
@@ -239,6 +263,17 @@ class OutboundGoldenExportTest {
         put("hysteriaAuth", draft.hysteriaAuth)
         put("hysteriaUdpIdleTimeout", draft.hysteriaUdpIdleTimeout)
         put("hysteriaObfsPassword", draft.hysteriaObfsPassword)
+        put("wireGuardSecretKey", draft.wireGuardSecretKey)
+        put("wireGuardPublicKey", draft.wireGuardPublicKey)
+        put("wireGuardPreSharedKey", draft.wireGuardPreSharedKey)
+        put("wireGuardLocalAddresses", draft.wireGuardLocalAddresses)
+        put("wireGuardAllowedIps", draft.wireGuardAllowedIps)
+        put("wireGuardReserved", draft.wireGuardReserved)
+        put("wireGuardMtu", draft.wireGuardMtu)
+        put("wireGuardWorkers", draft.wireGuardWorkers)
+        put("wireGuardKeepAlive", draft.wireGuardKeepAlive)
+        put("wireGuardDomainStrategy", draft.wireGuardDomainStrategy.wireValue)
+        put("wireGuardNoKernelTun", draft.wireGuardNoKernelTun)
     }
 
     @Test

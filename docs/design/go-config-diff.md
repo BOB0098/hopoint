@@ -90,14 +90,14 @@ vless-grpc-tls: streamSettings.grpcSettings.user_agent: want Shadowrocket/2.2.62
 
 ### 测试本身有效吗
 
-做了反向验证：把 `"protocol": "vless"` 改成 `"vless-mutated"`，29 个用例里
+做了反向验证：把 `"protocol": "vless"` 改成 `"vless-mutated"`，31 个用例里
 所有 VLESS 的都失败；改回来全绿。说明夹具确实被读取、比较确实在逐字段做。
 
 ---
 
 ## 5. 当前覆盖
 
-29 个夹具，覆盖 7 种协议：
+31 个夹具，覆盖 8 种协议（除 SSR——Xray 没有它的出站）：
 
 | 协议 | 用例 |
 |---|---|
@@ -108,6 +108,7 @@ vless-grpc-tls: streamSettings.grpcSettings.user_agent: want Shadowrocket/2.2.62
 | SOCKS | 明文、TLS |
 | HTTP | 明文、TLS + 自定义 headers |
 | Hysteria2 | 基础、Salamander 混淆、证书固定、无 udpIdleTimeout |
+| WireGuard | 基础、双栈本地地址 + reserved + mtu/workers/keepAlive/domainStrategy/preSharedKey |
 
 已对齐的行为细节：
 
@@ -120,7 +121,6 @@ vless-grpc-tls: streamSettings.grpcSettings.user_agent: want Shadowrocket/2.2.62
 
 未覆盖：
 
-- **WireGuard**：字段多（peers 数组、reserved、domainStrategy），订阅里占比很低，留到第二批
 - **SSR**：Xray 本身不支持，Kotlin 侧直接报错，没有可比对的产物
 - **路由 / DNS / 规则 / 预代理链**：仍在 Kotlin，属下一阶段
 
@@ -130,7 +130,7 @@ vless-grpc-tls: streamSettings.grpcSettings.user_agent: want Shadowrocket/2.2.62
 
 按 `CORE_API_SPEC.md` 的约定，只有下面全部满足才会把默认路径切到 Go：
 
-1. 29 个夹具全绿，且补上 WireGuard 后仍然全绿
+1. 31 个夹具全绿
 2. 预代理链（`dialerProxy`）与 tag 命名也在 Go 侧对齐
 3. 真机跑通至少 20 个真实节点（含 Hysteria2、REALITY、SS2022）
 4. 明确批准

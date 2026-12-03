@@ -1,0 +1,75 @@
+{
+  "node": {
+    "hysteriaUdpIdleTimeout": "60",
+    "pinnedPeerCertSha256": "",
+    "alpn": "",
+    "wireGuardWorkers": "4",
+    "serverName": "",
+    "wireGuardAllowedIps": "0.0.0.0/0, ::/0",
+    "httpHeaders": "",
+    "wireGuardNoKernelTun": true,
+    "vlessFlow": "",
+    "wireGuardPreSharedKey": "c2VjcmV0LXByZS1zaGFyZWQta2V5LTAwMDAwMDAwMDA=",
+    "path": "",
+    "protocol": "WIREGUARD",
+    "password": "pa55word",
+    "security": "NONE",
+    "wireGuardLocalAddresses": "10.66.0.2, fd00::2",
+    "wireGuardMtu": "1280",
+    "verifyPeerCertByName": "",
+    "wireGuardSecretKey": "OPz6V1bHKn76OwInVErwGmrq02dNVXMdoqiGI+xMznE=",
+    "wireGuardKeepAlive": "25",
+    "kcpSeed": "",
+    "host": "",
+    "fingerprint": "",
+    "hysteriaObfsPassword": "",
+    "wireGuardPublicKey": "dISu35KfHMytnTSzpdc9Wm86l+oJQS+zh6QsiAJ8hHc=",
+    "allowInsecure": false,
+    "wireGuardDomainStrategy": "ForceIPv4",
+    "address": "example.com",
+    "vmessSecurity": "auto",
+    "realitySpiderX": "",
+    "vlessEncryption": "none",
+    "kcpHeaderType": "none",
+    "shadowsocksMethod": "chacha20-poly1305",
+    "transport": "TCP",
+    "serviceName": "",
+    "userId": "0b4f8e8c-4c8a-4c34-9d36-0d2a5c1d7a11",
+    "port": 443,
+    "realityShortId": "",
+    "realityPublicKey": "",
+    "hysteriaAuth": "",
+    "wireGuardReserved": "1,2,3",
+    "username": "alice"
+  },
+  "expected": {
+    "settings": {
+      "noKernelTun": true,
+      "address": [
+        "10.66.0.2/32",
+        "fd00::2/128"
+      ],
+      "secretKey": "OPz6V1bHKn76OwInVErwGmrq02dNVXMdoqiGI+xMznE=",
+      "reserved": [
+        1,
+        2,
+        3
+      ],
+      "peers": [{
+        "preSharedKey": "c2VjcmV0LXByZS1zaGFyZWQta2V5LTAwMDAwMDAwMDA=",
+        "endpoint": "example.com:443",
+        "keepAlive": 25,
+        "allowedIPs": [
+          "0.0.0.0/0",
+          "::/0"
+        ],
+        "publicKey": "dISu35KfHMytnTSzpdc9Wm86l+oJQS+zh6QsiAJ8hHc="
+      }],
+      "domainStrategy": "ForceIPv4",
+      "workers": 4,
+      "mtu": 1280
+    },
+    "protocol": "wireguard"
+  },
+  "name": "wireguard-full"
+}

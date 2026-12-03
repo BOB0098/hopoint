@@ -1,0 +1,61 @@
+{
+  "node": {
+    "hysteriaUdpIdleTimeout": "60",
+    "pinnedPeerCertSha256": "",
+    "alpn": "",
+    "wireGuardWorkers": "",
+    "serverName": "",
+    "wireGuardAllowedIps": "0.0.0.0/0",
+    "httpHeaders": "",
+    "wireGuardNoKernelTun": false,
+    "vlessFlow": "",
+    "wireGuardPreSharedKey": "",
+    "path": "",
+    "protocol": "WIREGUARD",
+    "password": "pa55word",
+    "security": "NONE",
+    "wireGuardLocalAddresses": "10.66.0.2",
+    "wireGuardMtu": "1420",
+    "verifyPeerCertByName": "",
+    "wireGuardSecretKey": "OPz6V1bHKn76OwInVErwGmrq02dNVXMdoqiGI+xMznE=",
+    "wireGuardKeepAlive": "",
+    "kcpSeed": "",
+    "host": "",
+    "fingerprint": "",
+    "hysteriaObfsPassword": "",
+    "wireGuardPublicKey": "dISu35KfHMytnTSzpdc9Wm86l+oJQS+zh6QsiAJ8hHc=",
+    "allowInsecure": false,
+    "wireGuardDomainStrategy": "ForceIP",
+    "address": "example.com",
+    "vmessSecurity": "auto",
+    "realitySpiderX": "",
+    "vlessEncryption": "none",
+    "kcpHeaderType": "none",
+    "shadowsocksMethod": "chacha20-poly1305",
+    "transport": "TCP",
+    "serviceName": "",
+    "userId": "0b4f8e8c-4c8a-4c34-9d36-0d2a5c1d7a11",
+    "port": 443,
+    "realityShortId": "",
+    "realityPublicKey": "",
+    "hysteriaAuth": "",
+    "wireGuardReserved": "",
+    "username": "alice"
+  },
+  "expected": {
+    "settings": {
+      "noKernelTun": false,
+      "address": ["10.66.0.2/32"],
+      "secretKey": "OPz6V1bHKn76OwInVErwGmrq02dNVXMdoqiGI+xMznE=",
+      "peers": [{
+        "endpoint": "example.com:443",
+        "allowedIPs": ["0.0.0.0/0"],
+        "publicKey": "dISu35KfHMytnTSzpdc9Wm86l+oJQS+zh6QsiAJ8hHc="
+      }],
+      "domainStrategy": "ForceIP",
+      "mtu": 1420
+    },
+    "protocol": "wireguard"
+  },
+  "name": "wireguard-basic"
+}

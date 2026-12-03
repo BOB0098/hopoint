@@ -43,6 +43,18 @@ type NodeSpec struct {
 	HysteriaAuth           string `json:"hysteriaAuth"`
 	HysteriaUdpIdleTimeout string `json:"hysteriaUdpIdleTimeout"`
 	HysteriaObfsPassword   string `json:"hysteriaObfsPassword"`
+
+	WireGuardSecretKey      string `json:"wireGuardSecretKey"`
+	WireGuardPublicKey      string `json:"wireGuardPublicKey"`
+	WireGuardPreSharedKey   string `json:"wireGuardPreSharedKey"`
+	WireGuardLocalAddresses string `json:"wireGuardLocalAddresses"`
+	WireGuardAllowedIps     string `json:"wireGuardAllowedIps"`
+	WireGuardReserved       string `json:"wireGuardReserved"`
+	WireGuardMtu            string `json:"wireGuardMtu"`
+	WireGuardWorkers        string `json:"wireGuardWorkers"`
+	WireGuardKeepAlive      string `json:"wireGuardKeepAlive"`
+	WireGuardDomainStrategy string `json:"wireGuardDomainStrategy"`
+	WireGuardNoKernelTun    bool   `json:"wireGuardNoKernelTun"`
 }
 
 // Golden is one fixture file: the node, and the outbound the Kotlin

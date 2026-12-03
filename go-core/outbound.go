@@ -35,6 +35,8 @@ func BuildOutbound(n NodeSpec) (map[string]any, error) {
 		return buildHTTP(n)
 	case "HYSTERIA":
 		return buildHysteria(n)
+	case "WIREGUARD":
+		return buildWireGuard(n)
 	default:
 		return nil, fmt.Errorf("unsupported protocol %q", n.Protocol)
 	}
@@ -139,6 +141,117 @@ func buildHTTP(n NodeSpec) (map[string]any, error) {
 	out := map[string]any{"protocol": "http", "settings": settings}
 	if n.Security == "TLS" {
 		out["streamSettings"] = buildPlainTLS(n)
+	}
+	return out, nil
+}
+
+// buildWireGuard mirrors buildWireGuardOutbound. Xray takes the endpoint as
+// one "host:port" string, and local addresses without a prefix get /32 or
+// /128, exactly as the Kotlin helper does.
+func buildWireGuard(n NodeSpec) (map[string]any, error) {
+	secretKey := strings.TrimSpace(n.WireGuardSecretKey)
+	publicKey := strings.TrimSpace(n.WireGuardPublicKey)
+	if secretKey == "" {
+		return nil, errors.New("WireGuard needs the client private key")
+	}
+	if publicKey == "" {
+		return nil, errors.New("WireGuard needs the peer public key")
+	}
+	settings := map[string]any{"secretKey": secretKey}
+	if addresses := splitList(hostPrefixed(n.WireGuardLocalAddresses)); len(addresses) > 0 {
+		settings["address"] = toAny(addresses)
+	}
+	peer := map[string]any{
+		"endpoint":  fmt.Sprintf("%s:%d", n.Address, n.Port),
+		"publicKey": publicKey,
+	}
+	putIf(peer, "preSharedKey", n.WireGuardPreSharedKey)
+	if keepAlive, err := parseNonNegativeInt(n.WireGuardKeepAlive); err == nil {
+		peer["keepAlive"] = keepAlive
+	}
+	if allowed := splitList(n.WireGuardAllowedIps); len(allowed) > 0 {
+		peer["allowedIPs"] = toAny(allowed)
+	}
+	settings["peers"] = []any{peer}
+	settings["noKernelTun"] = n.WireGuardNoKernelTun
+	if mtu, err := parsePositiveInt(n.WireGuardMtu); err == nil {
+		settings["mtu"] = mtu
+	}
+	reserved, err := parseReserved(n.WireGuardReserved)
+	if err != nil {
+		return nil, err
+	}
+	if len(reserved) > 0 {
+		values := make([]any, len(reserved))
+		for i, v := range reserved {
+			values[i] = v
+		}
+		settings["reserved"] = values
+	}
+	if workers, err := parsePositiveInt(n.WireGuardWorkers); err == nil {
+		settings["workers"] = workers
+	}
+	strategy := strings.TrimSpace(n.WireGuardDomainStrategy)
+	if strategy == "" {
+		strategy = "ForceIP"
+	}
+	settings["domainStrategy"] = strategy
+	return map[string]any{"protocol": "wireguard", "settings": settings}, nil
+}
+
+// hostPrefixed turns "10.0.0.2, fd00::2" into "10.0.0.2/32, fd00::2/128";
+// entries that already carry a prefix are left alone.
+func hostPrefixed(raw string) string {
+	entries := splitList(raw)
+	for i, entry := range entries {
+		switch {
+		case strings.Contains(entry, "/"):
+		case strings.Contains(entry, ":"):
+			entries[i] = entry + "/128"
+		default:
+			entries[i] = entry + "/32"
+		}
+	}
+	return strings.Join(entries, ", ")
+}
+
+func splitList(raw string) []string {
+	var out []string
+	for _, part := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == '\n' }) {
+		if v := strings.TrimSpace(part); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func parseNonNegativeInt(raw string) (int, error) {
+	value, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil {
+		return 0, err
+	}
+	if value < 0 {
+		return 0, errors.New("negative")
+	}
+	return value, nil
+}
+
+// parseReserved: blank means none; otherwise exactly three values in 0..255.
+func parseReserved(raw string) ([]int, error) {
+	if strings.TrimSpace(raw) == "" {
+		return nil, nil
+	}
+	values := splitList(raw)
+	if len(values) != 3 {
+		return nil, errors.New("WireGuard reserved must be exactly three numbers, e.g. 1,2,3")
+	}
+	out := make([]int, 3)
+	for i, v := range values {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 || n > 255 {
+			return nil, errors.New("WireGuard reserved must be three numbers from 0 to 255, e.g. 1,2,3")
+		}
+		out[i] = n
 	}
 	return out, nil
 }
