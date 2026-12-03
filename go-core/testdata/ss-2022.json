@@ -1,0 +1,48 @@
+{
+  "node": {
+    "hysteriaUdpIdleTimeout": "60",
+    "pinnedPeerCertSha256": "",
+    "alpn": "",
+    "serverName": "",
+    "httpHeaders": "",
+    "vlessFlow": "",
+    "path": "",
+    "protocol": "SHADOWSOCKS",
+    "password": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+    "security": "NONE",
+    "verifyPeerCertByName": "",
+    "kcpSeed": "",
+    "host": "",
+    "fingerprint": "",
+    "hysteriaObfsPassword": "",
+    "allowInsecure": false,
+    "address": "example.com",
+    "vmessSecurity": "auto",
+    "realitySpiderX": "",
+    "vlessEncryption": "none",
+    "kcpHeaderType": "none",
+    "shadowsocksMethod": "2022-blake3-aes-256-gcm",
+    "transport": "TCP",
+    "serviceName": "",
+    "userId": "0b4f8e8c-4c8a-4c34-9d36-0d2a5c1d7a11",
+    "port": 443,
+    "realityShortId": "",
+    "realityPublicKey": "",
+    "hysteriaAuth": "",
+    "username": "alice"
+  },
+  "expected": {
+    "settings": {
+      "password": "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f",
+      "address": "example.com",
+      "method": "2022-blake3-aes-256-gcm",
+      "port": 443
+    },
+    "protocol": "shadowsocks",
+    "streamSettings": {
+      "security": "none",
+      "network": "tcp"
+    }
+  },
+  "name": "ss-2022"
+}

@@ -1,0 +1,55 @@
+{
+  "node": {
+    "hysteriaUdpIdleTimeout": "60",
+    "pinnedPeerCertSha256": "",
+    "alpn": "",
+    "serverName": "www.microsoft.com",
+    "httpHeaders": "",
+    "vlessFlow": "",
+    "path": "",
+    "protocol": "VLESS",
+    "password": "pa55word",
+    "security": "REALITY",
+    "verifyPeerCertByName": "",
+    "kcpSeed": "",
+    "host": "",
+    "fingerprint": "chrome",
+    "hysteriaObfsPassword": "",
+    "allowInsecure": false,
+    "address": "example.com",
+    "vmessSecurity": "auto",
+    "realitySpiderX": "/",
+    "vlessEncryption": "none",
+    "kcpHeaderType": "none",
+    "shadowsocksMethod": "chacha20-poly1305",
+    "transport": "TCP",
+    "serviceName": "",
+    "userId": "0b4f8e8c-4c8a-4c34-9d36-0d2a5c1d7a11",
+    "port": 443,
+    "realityShortId": "0123abcd",
+    "realityPublicKey": "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0",
+    "hysteriaAuth": "",
+    "username": "alice"
+  },
+  "expected": {
+    "settings": {
+      "address": "example.com",
+      "encryption": "none",
+      "port": 443,
+      "id": "0b4f8e8c-4c8a-4c34-9d36-0d2a5c1d7a11"
+    },
+    "protocol": "vless",
+    "streamSettings": {
+      "security": "reality",
+      "realitySettings": {
+        "shortId": "0123abcd",
+        "spiderX": "/",
+        "fingerprint": "chrome",
+        "serverName": "www.microsoft.com",
+        "publicKey": "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0"
+      },
+      "network": "tcp"
+    }
+  },
+  "name": "vless-reality-tcp"
+}

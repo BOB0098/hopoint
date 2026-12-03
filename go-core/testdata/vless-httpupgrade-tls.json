@@ -1,0 +1,53 @@
+{
+  "node": {
+    "hysteriaUdpIdleTimeout": "60",
+    "pinnedPeerCertSha256": "",
+    "alpn": "",
+    "serverName": "cdn.example.com",
+    "httpHeaders": "",
+    "vlessFlow": "",
+    "path": "/hu",
+    "protocol": "VLESS",
+    "password": "pa55word",
+    "security": "TLS",
+    "verifyPeerCertByName": "",
+    "kcpSeed": "",
+    "host": "cdn.example.com",
+    "fingerprint": "",
+    "hysteriaObfsPassword": "",
+    "allowInsecure": false,
+    "address": "example.com",
+    "vmessSecurity": "auto",
+    "realitySpiderX": "",
+    "vlessEncryption": "none",
+    "kcpHeaderType": "none",
+    "shadowsocksMethod": "chacha20-poly1305",
+    "transport": "HTTP_UPGRADE",
+    "serviceName": "",
+    "userId": "0b4f8e8c-4c8a-4c34-9d36-0d2a5c1d7a11",
+    "port": 443,
+    "realityShortId": "",
+    "realityPublicKey": "",
+    "hysteriaAuth": "",
+    "username": "alice"
+  },
+  "expected": {
+    "settings": {
+      "address": "example.com",
+      "encryption": "none",
+      "port": 443,
+      "id": "0b4f8e8c-4c8a-4c34-9d36-0d2a5c1d7a11"
+    },
+    "protocol": "vless",
+    "streamSettings": {
+      "security": "tls",
+      "httpupgradeSettings": {
+        "path": "/hu",
+        "host": "cdn.example.com"
+      },
+      "tlsSettings": {"serverName": "cdn.example.com"},
+      "network": "httpupgrade"
+    }
+  },
+  "name": "vless-httpupgrade-tls"
+}

@@ -1,0 +1,52 @@
+{
+  "node": {
+    "hysteriaUdpIdleTimeout": "60",
+    "pinnedPeerCertSha256": "",
+    "alpn": "",
+    "serverName": "cdn.example.com",
+    "httpHeaders": "",
+    "vlessFlow": "",
+    "path": "/tj",
+    "protocol": "TROJAN",
+    "password": "pa55word",
+    "security": "TLS",
+    "verifyPeerCertByName": "",
+    "kcpSeed": "",
+    "host": "cdn.example.com",
+    "fingerprint": "",
+    "hysteriaObfsPassword": "",
+    "allowInsecure": false,
+    "address": "example.com",
+    "vmessSecurity": "auto",
+    "realitySpiderX": "",
+    "vlessEncryption": "none",
+    "kcpHeaderType": "none",
+    "shadowsocksMethod": "chacha20-poly1305",
+    "transport": "WS",
+    "serviceName": "",
+    "userId": "0b4f8e8c-4c8a-4c34-9d36-0d2a5c1d7a11",
+    "port": 443,
+    "realityShortId": "",
+    "realityPublicKey": "",
+    "hysteriaAuth": "",
+    "username": "alice"
+  },
+  "expected": {
+    "settings": {
+      "password": "pa55word",
+      "address": "example.com",
+      "port": 443
+    },
+    "protocol": "trojan",
+    "streamSettings": {
+      "wsSettings": {
+        "path": "/tj",
+        "host": "cdn.example.com"
+      },
+      "security": "tls",
+      "tlsSettings": {"serverName": "cdn.example.com"},
+      "network": "ws"
+    }
+  },
+  "name": "trojan-ws-tls"
+}

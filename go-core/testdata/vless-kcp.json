@@ -1,0 +1,52 @@
+{
+  "node": {
+    "hysteriaUdpIdleTimeout": "60",
+    "pinnedPeerCertSha256": "",
+    "alpn": "",
+    "serverName": "",
+    "httpHeaders": "",
+    "vlessFlow": "",
+    "path": "",
+    "protocol": "VLESS",
+    "password": "pa55word",
+    "security": "NONE",
+    "verifyPeerCertByName": "",
+    "kcpSeed": "seed-value",
+    "host": "",
+    "fingerprint": "",
+    "hysteriaObfsPassword": "",
+    "allowInsecure": false,
+    "address": "example.com",
+    "vmessSecurity": "auto",
+    "realitySpiderX": "",
+    "vlessEncryption": "none",
+    "kcpHeaderType": "srtp",
+    "shadowsocksMethod": "chacha20-poly1305",
+    "transport": "KCP",
+    "serviceName": "",
+    "userId": "0b4f8e8c-4c8a-4c34-9d36-0d2a5c1d7a11",
+    "port": 443,
+    "realityShortId": "",
+    "realityPublicKey": "",
+    "hysteriaAuth": "",
+    "username": "alice"
+  },
+  "expected": {
+    "settings": {
+      "address": "example.com",
+      "encryption": "none",
+      "port": 443,
+      "id": "0b4f8e8c-4c8a-4c34-9d36-0d2a5c1d7a11"
+    },
+    "protocol": "vless",
+    "streamSettings": {
+      "kcpSettings": {
+        "seed": "seed-value",
+        "header": {"type": "srtp"}
+      },
+      "security": "none",
+      "network": "kcp"
+    }
+  },
+  "name": "vless-kcp"
+}

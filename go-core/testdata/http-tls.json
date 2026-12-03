@@ -1,0 +1,53 @@
+{
+  "node": {
+    "hysteriaUdpIdleTimeout": "60",
+    "pinnedPeerCertSha256": "",
+    "alpn": "",
+    "serverName": "cdn.example.com",
+    "httpHeaders": "X-Test: 1\nX-Other: two",
+    "vlessFlow": "",
+    "path": "",
+    "protocol": "HTTP",
+    "password": "pa55word",
+    "security": "TLS",
+    "verifyPeerCertByName": "",
+    "kcpSeed": "",
+    "host": "",
+    "fingerprint": "",
+    "hysteriaObfsPassword": "",
+    "allowInsecure": false,
+    "address": "example.com",
+    "vmessSecurity": "auto",
+    "realitySpiderX": "",
+    "vlessEncryption": "none",
+    "kcpHeaderType": "none",
+    "shadowsocksMethod": "chacha20-poly1305",
+    "transport": "TCP",
+    "serviceName": "",
+    "userId": "0b4f8e8c-4c8a-4c34-9d36-0d2a5c1d7a11",
+    "port": 443,
+    "realityShortId": "",
+    "realityPublicKey": "",
+    "hysteriaAuth": "",
+    "username": "alice"
+  },
+  "expected": {
+    "settings": {
+      "headers": {
+        "X-Other": "two",
+        "X-Test": "1"
+      },
+      "address": "example.com",
+      "port": 443,
+      "pass": "pa55word",
+      "user": "alice"
+    },
+    "protocol": "http",
+    "streamSettings": {
+      "security": "tls",
+      "tlsSettings": {"serverName": "cdn.example.com"},
+      "network": "tcp"
+    }
+  },
+  "name": "http-tls"
+}

@@ -476,7 +476,12 @@ object ManualNodeFactory {
         }.getOrNull()
     }
 
-    private fun buildOutboundConfig(
+    /**
+     * The outbound for one node. `internal` so the golden export test can
+     * capture what the app hands to Xray, for the Go port's diff test
+     * (docs/design/go-config-DIFF.md).
+     */
+    internal fun buildOutboundConfig(
         draft: LocalNodeDraft,
         address: String,
         port: Int,

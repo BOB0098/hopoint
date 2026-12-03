@@ -1,0 +1,60 @@
+{
+  "node": {
+    "hysteriaUdpIdleTimeout": "60",
+    "pinnedPeerCertSha256": "",
+    "alpn": "",
+    "serverName": "cdn.example.com",
+    "httpHeaders": "",
+    "vlessFlow": "",
+    "path": "",
+    "protocol": "VMESS",
+    "password": "pa55word",
+    "security": "TLS",
+    "verifyPeerCertByName": "",
+    "kcpSeed": "",
+    "host": "",
+    "fingerprint": "",
+    "hysteriaObfsPassword": "",
+    "allowInsecure": false,
+    "address": "example.com",
+    "vmessSecurity": "auto",
+    "realitySpiderX": "",
+    "vlessEncryption": "none",
+    "kcpHeaderType": "none",
+    "shadowsocksMethod": "chacha20-poly1305",
+    "transport": "GRPC",
+    "serviceName": "vmgrpc",
+    "userId": "0b4f8e8c-4c8a-4c34-9d36-0d2a5c1d7a11",
+    "port": 443,
+    "realityShortId": "",
+    "realityPublicKey": "",
+    "hysteriaAuth": "",
+    "username": "alice"
+  },
+  "expected": {
+    "settings": {
+      "security": "auto",
+      "address": "example.com",
+      "port": 443,
+      "id": "0b4f8e8c-4c8a-4c34-9d36-0d2a5c1d7a11"
+    },
+    "protocol": "vmess",
+    "streamSettings": {
+      "security": "tls",
+      "grpcSettings": {
+        "authority": "cdn.example.com",
+        "serviceName": "vmgrpc",
+        "user_agent": "Shadowrocket/2.2.62"
+      },
+      "tlsSettings": {
+        "alpn": [
+          "h2",
+          "http/1.1"
+        ],
+        "serverName": "cdn.example.com"
+      },
+      "network": "grpc"
+    }
+  },
+  "name": "vmess-grpc-tls"
+}
