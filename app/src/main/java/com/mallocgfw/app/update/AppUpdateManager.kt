@@ -61,12 +61,12 @@ data class AppUpdateInfo(
 object AppUpdateManager {
     private const val PREFS_NAME = "purplebear_updates"
     private const val LAST_AUTO_CHECK_DATE_KEY = "last_auto_check_date"
-    private const val LATEST_RELEASE_URL = "https://api.github.com/repos/mallocfeng/PurpleBear/releases/latest"
+    private const val LATEST_RELEASE_URL = "https://api.github.com/repos/bob0098/nodepick/releases/latest"
     private const val CONNECT_TIMEOUT_MS = 10_000
     private const val READ_TIMEOUT_MS = 20_000
     private const val DOWNLOAD_READ_TIMEOUT_MS = 30_000
     private const val MAX_REDIRECTS = 6
-    private const val USER_AGENT = "PurpleBear-Updater/1.0"
+    private const val USER_AGENT = "Hopoint-Updater/1.0"
 
     fun shouldRunAutoCheckToday(context: Context): Boolean {
         val today = LocalDate.now().toString()
@@ -110,7 +110,7 @@ object AppUpdateManager {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(settingsIntent)
-            return "请先允许 PurpleBear 安装未知来源应用，然后返回继续安装。"
+            return "请先允许落点安装未知来源应用，然后返回继续安装。"
         }
 
         val uri = FileProvider.getUriForFile(

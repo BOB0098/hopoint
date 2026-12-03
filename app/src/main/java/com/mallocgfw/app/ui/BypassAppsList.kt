@@ -39,7 +39,7 @@ internal data class LaunchableApp(val packageName: String, val label: String)
 
 /**
  * The apps on the phone that show in the launcher (visible through the
- * MAIN/LAUNCHER query in the manifest), without PurpleBear itself, by name.
+ * MAIN/LAUNCHER query in the manifest), without the app itself, by name.
  */
 internal fun loadLaunchableApps(context: Context): List<LaunchableApp> {
     val pm = context.packageManager

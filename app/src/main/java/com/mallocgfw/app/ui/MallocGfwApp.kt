@@ -2462,8 +2462,8 @@ fun MallocGfwApp(
                 text = {
                     Text(
                         uiText(
-                            "PurpleBear ${info?.versionName.orEmpty()} 已发布，是否查看更新说明？",
-                            "PurpleBear ${info?.versionName.orEmpty()} is available. View release notes?", "Вышла версия PurpleBear ${info?.versionName.orEmpty()}. Посмотреть список изменений?",
+                            "落点 ${info?.versionName.orEmpty()} 已发布，是否查看更新说明？",
+                            "Hopoint ${info?.versionName.orEmpty()} is available. View release notes?", "Вышла версия Hopoint ${info?.versionName.orEmpty()}. Посмотреть список изменений?",
                         ),
                     )
                 },
@@ -2492,8 +2492,8 @@ fun MallocGfwApp(
                 text = {
                     Text(
                         uiText(
-                            "当前安装的 PurpleBear ${AppUpdateManager.currentVersionName(context)} 已是最新版。",
-                            "PurpleBear ${AppUpdateManager.currentVersionName(context)} is already up to date.", "Установленная версия PurpleBear ${AppUpdateManager.currentVersionName(context)} последняя.",
+                            "当前安装的落点 ${AppUpdateManager.currentVersionName(context)} 已是最新版。",
+                            "Hopoint ${AppUpdateManager.currentVersionName(context)} is already up to date.", "Установленная версия Hopoint ${AppUpdateManager.currentVersionName(context)} последняя.",
                         ),
                     )
                 },

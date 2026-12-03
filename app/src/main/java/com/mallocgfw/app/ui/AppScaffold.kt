@@ -68,6 +68,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -273,10 +274,6 @@ internal fun MainTopBar(
     onOpenImport: () -> Unit,
     onBack: () -> Unit = {},
 ) {
-    val context = LocalContext.current
-    val brandLogo = remember(context) {
-        BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher_foreground)?.asImageBitmap()
-    }
     val title = when (screen) {
         AppScreen.Home -> APP_BRAND_NAME
         AppScreen.Servers -> uiText("节点", "Nodes")
@@ -299,22 +296,18 @@ internal fun MainTopBar(
             IconButtonCard(icon = Icons.AutoMirrored.Rounded.ArrowBack, onClick = onBack)
             Spacer(modifier = Modifier.width(12.dp))
         }
-        if (screen == AppScreen.Home && brandLogo != null) {
-            Box(
+        if (screen == AppScreen.Home) {
+            Image(
+                painter = painterResource(R.drawable.ic_launcher_foreground),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                // The vector keeps the adaptive-icon safe margin; zoom past it so
+                // the mark fills the 30dp slot.
                 modifier = Modifier
                     .size(30.dp)
-                    .clip(RoundedCornerShape(9.dp)),
-            ) {
-                Image(
-                    bitmap = brandLogo,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .scale(1.9f),
-                )
-            }
-            Spacer(modifier = Modifier.width(10.dp))
+                    .scale(1.4f),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
         }
         Text(
             title,

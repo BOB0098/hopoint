@@ -6,7 +6,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * A node as text another client (or another PurpleBear) can import:
+ * A node as text another client can import:
  * - its share link: the one it was imported from, or one written from its
  *   settings (VLESS, VMess, Trojan, Shadowsocks, Hysteria2);
  * - else a Clash `proxies:` entry, for nodes the compatibility core runs;

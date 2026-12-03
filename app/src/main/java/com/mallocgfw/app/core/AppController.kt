@@ -322,9 +322,9 @@ object AppController {
             return Result.failure(
                 IllegalStateException(
                     tr(
-                        "尚未授予 VPN 权限，请先在手机上打开 PurpleBear 连接一次。",
-                        "VPN permission hasn't been granted. Open PurpleBear on the phone and connect once first.",
-                        "Разрешение VPN не выдано. Откройте PurpleBear на телефоне и подключитесь один раз.",
+                        "尚未授予 VPN 权限，请先在手机上打开落点连接一次。",
+                        "VPN permission hasn't been granted. Open Hopoint on the phone and connect once first.",
+                        "Разрешение VPN не выдано. Откройте Hopoint на телефоне и подключитесь один раз.",
                     ),
                 ),
             )

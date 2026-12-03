@@ -16,6 +16,8 @@ import org.json.JSONObject
  */
 object ConfigBackup {
     const val FORMAT = 1
+    // The backup file's format marker, not the product name. Old files carry
+    // "PurpleBear" and must keep loading after the rename, so this stays.
     private const val APP = "PurpleBear"
 
     fun export(state: PersistedAppState, appVersion: String, nowMs: Long): String = JSONObject()
@@ -29,18 +31,18 @@ object ConfigBackup {
     /** The state in a backup file. Throws with a message for the user when [text] isn't one. */
     fun parse(text: String): PersistedAppState {
         val root = runCatching { JSONObject(text) }.getOrNull()
-            ?: error(tr("这不是 PurpleBear 的备份文件。", "This isn't a PurpleBear backup file.", "Это не файл резервной копии PurpleBear."))
+            ?: error(tr("这不是有效的备份文件。", "This isn't a valid backup file.", "Это не файл резервной копии."))
         val state = root.optJSONObject("state")
         if (root.optString("app") != APP || state == null) {
-            error(tr("这不是 PurpleBear 的备份文件。", "This isn't a PurpleBear backup file.", "Это не файл резервной копии PurpleBear."))
+            error(tr("这不是有效的备份文件。", "This isn't a valid backup file.", "Это не файл резервной копии."))
         }
         val format = root.optInt("format", 0)
         if (format > FORMAT) {
             error(
                 tr(
-                    "这份备份来自更新版本的 PurpleBear，请先升级应用再恢复。",
-                    "This backup is from a newer PurpleBear. Update the app, then restore.",
-                    "Эта копия создана более новой версией PurpleBear. Обновите приложение и повторите.",
+                    "这份备份来自更新版本的应用，请先升级应用再恢复。",
+                    "This backup is from a newer version of the app. Update the app, then restore.",
+                    "Эта копия создана более новой версией приложения. Обновите приложение и повторите.",
                 ),
             )
         }

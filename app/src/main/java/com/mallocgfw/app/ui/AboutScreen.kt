@@ -79,9 +79,9 @@ internal fun AboutScreen(
                 )
                 Text(
                     text = uiText(
-                        "开源的 Android 代理客户端",
-                        "An open-source proxy client for Android",
-                        "Прокси-клиент для Android с открытым кодом",
+                        "Android 节点优选客户端",
+                        "Node picking for Android",
+                        "Выбор узлов для Android",
                     ),
                     color = TextSecondary,
                     fontSize = TypeScale.Meta,
@@ -101,7 +101,7 @@ internal fun AboutScreen(
                 )
                 GroupDivider(startIndent = 58.dp)
                 ListRow(
-                    title = uiText("项目主页", "Project page", "Страница проекта"),
+                    title = uiText("上游项目", "Upstream project", "Исходный проект"),
                     value = "GitHub",
                     icon = Icons.Rounded.Code,
                     onClick = { open(PROJECT_URL) },
@@ -128,7 +128,7 @@ internal fun AboutScreen(
                     append(" · ")
                     append(systemVersion)
                     append('\n')
-                    append(uiText("以 MIT 许可证开源", "Open source under the MIT License", "Открытый код по лицензии MIT"))
+                    append(uiText("基于 PurpleBear（MIT 许可证）二次开发", "Built on PurpleBear (MIT Licence)", "На основе PurpleBear (лицензия MIT)"))
                 },
                 color = TextSecondary,
                 fontSize = TypeScale.Tiny,

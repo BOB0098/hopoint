@@ -128,7 +128,7 @@ object ApprovalBroker : Approver {
                 if (request.dangerous) {
                     tr("AI 请求高风险操作", "AI asks for a risky change", "ИИ просит рискованное действие")
                 } else {
-                    tr("AI 请求操作 PurpleBear", "AI asks to change PurpleBear", "ИИ просит изменить PurpleBear")
+                    tr("AI 请求操作落点", "AI asks to change Hopoint", "ИИ просит изменить Hopoint")
                 },
             )
             .setContentText(request.summary)

@@ -437,9 +437,9 @@ internal fun AlwaysOnVpnDialog(
         icon = Icons.Rounded.ToggleOn,
         title = uiText("开机自动连接", "Connect on boot", "Подключение при загрузке"),
         subtitle = uiText(
-            "由 Android 的“始终开启的 VPN”完成：开机、应用更新后，系统会自动启动 PurpleBear 并连接上次的节点。",
-            "Done by Android's Always-on VPN: after the phone starts or the app updates, the system starts PurpleBear and connects to the last node.",
-            "Это делает «Постоянная VPN» Android: после загрузки телефона или обновления приложения система запускает PurpleBear и подключает последний узел.",
+            "由 Android 的“始终开启的 VPN”完成：开机、应用更新后，系统会自动启动落点并连接上次的节点。",
+            "Done by Android's Always-on VPN: after the phone starts or the app updates, the system starts Hopoint and connects to the last node.",
+            "Это делает «Постоянная VPN» Android: после загрузки телефона или обновления приложения система запускает Hopoint и подключает последний узел.",
         ),
         note = uiText(
             "同一页的“屏蔽未使用 VPN 的连接”请按需打开：打开后不能在 App 里手动断开；分应用模式下，没选中的应用会完全断网。",
@@ -453,9 +453,9 @@ internal fun AlwaysOnVpnDialog(
     ) {
         Text(
             text = uiText(
-                "1. 在系统 VPN 列表里点 PurpleBear 右边的齿轮。\n2. 打开“始终开启的 VPN”。\n\n需要先在 PurpleBear 里成功连接过一次。",
-                "1. In the system VPN list, tap the gear next to PurpleBear.\n2. Turn on \"Always-on VPN\".\n\nConnect once in PurpleBear first.",
-                "1. В списке VPN нажмите шестерёнку рядом с PurpleBear.\n2. Включите «Постоянная VPN».\n\nСначала один раз подключитесь в PurpleBear.",
+                "1. 在系统 VPN 列表里点落点右边的齿轮。\n2. 打开“始终开启的 VPN”。\n\n需要先在落点里成功连接过一次。",
+                "1. In the system VPN list, tap the gear next to Hopoint.\n2. Turn on \"Always-on VPN\".\n\nConnect once in Hopoint first.",
+                "1. В списке VPN нажмите шестерёнку рядом с Hopoint.\n2. Включите «Постоянная VPN».\n\nСначала один раз подключитесь в Hopoint.",
             ),
             color = TextPrimary,
             fontSize = TypeScale.Body,
@@ -515,7 +515,7 @@ internal fun QuickTileDialog(
             listOf(
                 uiText("从屏幕顶部向下滑两次，展开快捷设置。", "Swipe down twice from the top of the screen to open Quick Settings.", "Дважды проведите вниз от верха экрана, чтобы открыть быстрые настройки."),
                 uiText("点“编辑”（铅笔图标）。", "Tap Edit (the pencil icon).", "Нажмите «Изменить» (значок карандаша)."),
-                uiText("找到“PurpleBear VPN”，按住拖到上方。", "Find \"PurpleBear VPN\" and drag it up.", "Найдите «PurpleBear VPN» и перетащите наверх."),
+                uiText("找到“落点 VPN”，按住拖到上方。", "Find \"Hopoint VPN\" and drag it up.", "Найдите «Hopoint VPN» и перетащите наверх."),
             )
         }
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

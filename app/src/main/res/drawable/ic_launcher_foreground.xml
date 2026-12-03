@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Launcher foreground: nodes along one rising path — hollow (a candidate), a
+  small filled one (on the way), a white one (the node picked). Three levels of
+  emphasis instead of three identical dots, so the shape still reads at 48dp.
+
+  Geometry stays inside the 66dp safe circle: the outermost corner is 32.4dp
+  from the centre, under the 33dp a circular mask keeps.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- The path, drawn first so the nodes sit on its ends. -->
+    <path
+        android:pathData="M38.6,69.4 L69.4,38.6"
+        android:strokeColor="#3DDC97"
+        android:strokeWidth="4.5"
+        android:strokeLineCap="round" />
+
+    <!-- Candidate: outline only. -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:strokeColor="#3DDC97"
+        android:strokeWidth="3.8"
+        android:pathData="M35.3,61.9 H41.9 A4.2,4.2 0 0 1,46.1 66.1 V72.7 A4.2,4.2 0 0 1,41.9 76.9 H35.3 A4.2,4.2 0 0 1,31.1 72.7 V66.1 A4.2,4.2 0 0 1,35.3 61.9 Z" />
+
+    <!-- On the way. -->
+    <path
+        android:fillColor="#3DDC97"
+        android:pathData="M52,49 H56 A3,3 0 0 1,59 52 V56 A3,3 0 0 1,56 59 H52 A3,3 0 0 1,49 56 V52 A3,3 0 0 1,52 49 Z" />
+
+    <!-- Picked. -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M66.1,31.1 H72.7 A4.2,4.2 0 0 1,76.9 35.3 V41.9 A4.2,4.2 0 0 1,72.7 46.1 H66.1 A4.2,4.2 0 0 1,61.9 41.9 V35.3 A4.2,4.2 0 0 1,66.1 31.1 Z" />
+</vector>

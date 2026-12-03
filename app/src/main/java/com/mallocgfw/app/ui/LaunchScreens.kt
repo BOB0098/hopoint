@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import com.mallocgfw.app.R
 import com.mallocgfw.app.ui.theme.Error
@@ -127,7 +128,7 @@ internal fun LaunchScreen(onSkip: () -> Unit) {
                 color = TextPrimary,
             )
             Text(
-                text = uiText("安全、稳定、私密的 Xray 代理"),
+                text = uiText("挑一个快的节点，一键连接", "Pick a fast node. One tap.", "Выберите быстрый узел — одно касание."),
                 color = TextSecondary,
                 fontSize = TypeScale.Body,
                 lineHeight = TypeScale.BodyLine,
@@ -168,30 +169,27 @@ internal fun LaunchScreen(onSkip: () -> Unit) {
 
 @Composable
 internal fun BrandLogo(size: Dp) {
-    val context = LocalContext.current
-    val logo = remember(context) {
-        BitmapFactory.decodeResource(context.resources, R.mipmap.ic_launcher_foreground)?.asImageBitmap()
-    }
     Box(
         modifier = Modifier
             .size(size)
             .shadow(18.dp, RoundedCornerShape(size * 0.28f), ambientColor = Primary, spotColor = Primary)
             .clip(RoundedCornerShape(size * 0.28f))
-            .background(Brush.linearGradient(listOf(Primary, PrimaryStrong))),
+            // Same near-black green the launcher icon sits on, so the mark reads
+            // the same in-app as it does on the home screen.
+            .background(Brush.linearGradient(listOf(Color(0xFF17251F), Color(0xFF0E1A16))))
+            .border(1.dp, Primary.copy(alpha = 0.18f), RoundedCornerShape(size * 0.28f)),
         contentAlignment = Alignment.Center,
     ) {
-        if (logo != null) {
-            Image(
-                bitmap = logo,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .scale(1.9f),
-            )
-        } else {
-            Icon(Icons.Rounded.Security, contentDescription = null, tint = Color.White, modifier = Modifier.size(size * 0.5f))
-        }
+        Image(
+            painter = painterResource(R.drawable.ic_launcher_foreground),
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            // The vector keeps the adaptive-icon safe margin; zoom past it so the
+            // mark fills the badge.
+            modifier = Modifier
+                .fillMaxSize()
+                .scale(1.55f),
+        )
     }
 }
 

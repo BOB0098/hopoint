@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalCoroutinesApi::class)
 object AppLogManager {
-    private const val LOGCAT_TAG = "PurpleBear"
+    private const val LOGCAT_TAG = "Hopoint"
     private const val LOG_DIR = "logs"
     private const val APP_LOG = "app.log"
     private const val XRAY_ERROR_LOG = "xray-error.log"

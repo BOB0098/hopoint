@@ -257,9 +257,9 @@ class XrayVpnService : VpnService() {
                 val serverId = alwaysOnServerId()
                 if (serverId == null) {
                     val message = tr(
-                        "系统要求启动 Always-on VPN，但没有可用节点，请先在 PurpleBear 中导入并选择节点。",
-                        "The system started the Always-on VPN, but there's no usable node. Import and select one in PurpleBear.",
-                        "Система запустила постоянный VPN, но подходящего узла нет. Импортируйте и выберите узел в PurpleBear.",
+                        "系统要求启动 Always-on VPN，但没有可用节点，请先在落点中导入并选择节点。",
+                        "The system started the Always-on VPN, but there's no usable node. Import and select one in Hopoint.",
+                        "Система запустила постоянный VPN, но подходящего узла нет. Импортируйте и выберите узел в Hopoint.",
                     )
                     AppLogManager.append(applicationContext, TAG, message)
                     VpnRuntimeStore.reset(applicationContext, status = ConnectionStatus.Disconnected, activeServerId = null, message = message)
@@ -467,7 +467,7 @@ class XrayVpnService : VpnService() {
             )
         }
         val builder = Builder()
-            .setSession("PurpleBear")
+            .setSession("Hopoint")
             .setMtu(vpnMtu)
             .addAddress("172.19.0.1", 30)
             .addAddress("fd00:1:fd00:1::1", 126)
@@ -1790,9 +1790,9 @@ class XrayVpnService : VpnService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         return Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
-            .setContentTitle("PurpleBear")
+            .setContentTitle(getString(com.mallocgfw.app.R.string.app_name))
             .setContentText(contentText)
-            .setSmallIcon(android.R.drawable.sym_def_app_icon)
+            .setSmallIcon(com.mallocgfw.app.R.drawable.ic_vpn_tile)
             .setOngoing(true)
             .setContentIntent(pendingIntent)
             .build()
@@ -1804,7 +1804,7 @@ class XrayVpnService : VpnService() {
         manager.createNotificationChannel(
             NotificationChannel(
                 NOTIFICATION_CHANNEL_ID,
-                "PurpleBear VPN",
+                getString(com.mallocgfw.app.R.string.qs_tile_label),
                 NotificationManager.IMPORTANCE_LOW,
             ),
         )

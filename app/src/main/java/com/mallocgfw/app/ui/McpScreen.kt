@@ -303,9 +303,9 @@ internal fun McpScreen(
                 SettingActionRow(
                     title = uiText("息屏后保持可连", "Stay reachable with the screen off", "Доступность при выключенном экране"),
                     subtitle = uiText(
-                        "部分系统息屏后会限制 Wi-Fi。把 PurpleBear 设为不受电池优化限制更稳定。",
-                        "Some phones limit Wi-Fi with the screen off. Exempting PurpleBear from battery optimization helps.",
-                        "Некоторые телефоны ограничивают Wi-Fi при выключенном экране. Помогает исключение PurpleBear из оптимизации батареи.",
+                        "部分系统息屏后会限制 Wi-Fi。把落点设为不受电池优化限制更稳定。",
+                        "Some phones limit Wi-Fi with the screen off. Exempting Hopoint from battery optimization helps.",
+                        "Некоторые телефоны ограничивают Wi-Fi при выключенном экране. Помогает исключение Hopoint из оптимизации батареи.",
                     ),
                     actionText = uiText("设置", "Settings", "Настройки"),
                     onAction = {
@@ -429,7 +429,7 @@ internal fun McpApprovalDialogHost() {
                 if (request.dangerous) {
                     uiText("AI 请求高风险操作", "AI asks for a risky change", "ИИ просит рискованное действие")
                 } else {
-                    uiText("AI 请求操作 PurpleBear", "AI asks to change PurpleBear", "ИИ просит изменить PurpleBear")
+                    uiText("AI 请求操作落点", "AI asks to change Hopoint", "ИИ просит изменить Hopoint")
                 },
                 fontWeight = FontWeight.ExtraBold,
             )
@@ -553,7 +553,7 @@ private fun McpTextDialog(
 
 internal fun copyToClipboard(context: Context, text: String, sensitive: Boolean) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    val clip = ClipData.newPlainText("PurpleBear MCP", text)
+    val clip = ClipData.newPlainText("Hopoint MCP", text)
     if (sensitive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
     }

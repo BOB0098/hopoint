@@ -271,7 +271,7 @@ class WifiRuleService : Service() {
         val context = applicationContext
         val state = AppController.load(context)
         if (!AppController.vpnPermissionGranted()) {
-            event(tr("离开家里的 Wi-Fi，但还没有 VPN 权限：请打开 PurpleBear 连接一次", "Left home Wi-Fi, but the VPN permission is missing: open PurpleBear and connect once", "Вне домашней сети, но нет разрешения VPN: откройте PurpleBear и подключитесь"))
+            event(tr("离开家里的 Wi-Fi，但还没有 VPN 权限：请打开落点连接一次", "Left home Wi-Fi, but the VPN permission is missing: open Hopoint and connect once", "Вне домашней сети, но нет разрешения VPN: откройте Hopoint и подключитесь"))
             return
         }
         val serverId = listOf(state.settings.lastConnectedServerId, state.selectedServerId)

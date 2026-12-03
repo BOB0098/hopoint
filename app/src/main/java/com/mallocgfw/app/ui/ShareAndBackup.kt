@@ -91,14 +91,14 @@ internal fun NodeShareDialog(server: ServerNode, onDismiss: () -> Unit) {
             text = when (shared.kind) {
                 NodeShare.Kind.Link -> uiText("分享链接，其他客户端也能导入。", "A share link; other clients can import it too.", "Ссылка: её импортируют и другие клиенты.")
                 NodeShare.Kind.ClashYaml -> uiText(
-                    "这类节点没有通用的分享链接，以 Clash 配置片段分享（PurpleBear 和 Clash Meta 类客户端可以导入）。",
-                    "This kind of node has no common share link; it is shared as a Clash config snippet (PurpleBear and Clash Meta clients can import it).",
-                    "У таких узлов нет общей ссылки: передаётся фрагмент конфигурации Clash (его импортируют PurpleBear и клиенты Clash Meta).",
+                    "这类节点没有通用的分享链接，以 Clash 配置片段分享（落点和 Clash Meta 类客户端可以导入）。",
+                    "This kind of node has no common share link; it is shared as a Clash config snippet (Hopoint and Clash Meta clients can import it).",
+                    "У таких узлов нет общей ссылки: передаётся фрагмент конфигурации Clash (его импортируют Hopoint и клиенты Clash Meta).",
                 )
                 NodeShare.Kind.XrayJson -> uiText(
-                    "这个节点的参数无法完整写成分享链接，以 Xray 配置分享（PurpleBear 和 v2rayN 类客户端可以导入）。",
-                    "This node's settings don't fit a share link completely; it is shared as an Xray config (PurpleBear and v2rayN-style clients can import it).",
-                    "Параметры узла не помещаются в ссылку полностью: передаётся конфигурация Xray (её импортируют PurpleBear и клиенты вроде v2rayN).",
+                    "这个节点的参数无法完整写成分享链接，以 Xray 配置分享（落点和 v2rayN 类客户端可以导入）。",
+                    "This node's settings don't fit a share link completely; it is shared as an Xray config (Hopoint and v2rayN-style clients can import it).",
+                    "Параметры узла не помещаются в ссылку полностью: передаётся конфигурация Xray (её импортируют Hopoint и клиенты вроде v2rayN).",
                 )
             } + if (qrMatrix == null) {
                 uiText(" 内容较长，不生成二维码。", " It is too long for a QR code.", " Слишком длинно для QR-кода.")
@@ -237,7 +237,7 @@ private fun QrImage(matrix: BitMatrix) {
 /** Marked sensitive, so Android 13+ doesn't show it in the clipboard preview. */
 private fun copySensitiveText(context: Context, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    val clip = ClipData.newPlainText("PurpleBear", text)
+    val clip = ClipData.newPlainText("Hopoint", text)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
         clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
     }

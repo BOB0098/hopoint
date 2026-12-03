@@ -828,7 +828,7 @@ internal fun OpenSourceLicensesScreen(
         item {
             ScreenHeader(
                 title = "第三方组件",
-                subtitle = "PurpleBear 是开源软件；第三方组件保留各自许可证。",
+                subtitle = "落点使用了多个开源组件；各组件保留自己的许可证与版权声明。",
             )
         }
         item {
@@ -838,7 +838,7 @@ internal fun OpenSourceLicensesScreen(
                         text = """
                             Project: XTLS/Xray-core
                             Source: https://github.com/XTLS/Xray-core
-                            PurpleBear 使用 Xray 作为主要代理核心。请查看上游项目获取源码和许可证详情。
+                            落点使用 Xray 作为代理核心。请查看上游项目获取源码和许可证详情。
                         """.trimIndent(),
                         color = TextSecondary,
                         fontSize = TypeScale.Body,
@@ -856,7 +856,7 @@ internal fun OpenSourceLicensesScreen(
                             Version: v1.104.7
                             License: BSD 3-Clause
                             Source: https://github.com/tailscale/tailscale/tree/v1.104.7
-                            PurpleBear 在进程内运行 Tailscale userspace 节点，
+                            落点在进程内运行 Tailscale userspace 节点，
                             并将其本地 SOCKS5 接口交给 Xray 做 Tailnet 分流。
                             BSD 3-Clause 全文已随 APK 打包在
                             assets/licenses/Tailscale-BSD-3-Clause.txt。
@@ -1129,7 +1129,7 @@ internal fun MediaRoutingScreen(
                 NoteBox(
                     text = uiText(
                         "以下服务的规则下载失败，暂未生效，流量按普通规则走：${unappliedNames.joinToString("、")}。连接后会自动重试一次，也可以点下方“重试下载规则”。",
-                        "These services' rules couldn't be downloaded, so they aren't in effect yet and follow the normal rules: ${unappliedNames.joinToString(", ")}. PurpleBear retries once after connecting; you can also tap Retry below.",
+                        "These services' rules couldn't be downloaded, so they aren't in effect yet and follow the normal rules: ${unappliedNames.joinToString(", ")}. Hopoint retries once after connecting; you can also tap Retry below.",
                         "Правила этих сервисов не загрузились, поэтому пока не действуют и идут по обычным правилам: ${unappliedNames.joinToString(", ")}. После подключения будет одна повторная попытка; можно также нажать «Повторить» ниже.",
                     ),
                 )

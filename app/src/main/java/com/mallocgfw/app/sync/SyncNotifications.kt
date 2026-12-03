@@ -30,7 +30,7 @@ object SyncNotifications {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = Notification.Builder(context, CHANNEL_ID)
-            .setContentTitle("PurpleBear")
+            .setContentTitle("Hopoint")
             .setContentText(summary)
             // Expandable: the summary can carry what dropped nodes cleared.
             .setStyle(Notification.BigTextStyle().bigText(summary))
@@ -56,7 +56,7 @@ object SyncNotifications {
         manager.createNotificationChannel(
             NotificationChannel(
                 CHANNEL_ID,
-                tr("PurpleBear 更新通知", "PurpleBear update notifications", "Уведомления об обновлениях PurpleBear"),
+                tr("落点的节点源更新", "Hopoint node source updates", "Обновления источников узлов Hopoint"),
                 NotificationManager.IMPORTANCE_DEFAULT,
             ),
         )

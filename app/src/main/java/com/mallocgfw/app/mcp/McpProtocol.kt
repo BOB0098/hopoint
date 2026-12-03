@@ -292,7 +292,7 @@ class McpProtocol(
 
     private fun serverInfo() = JSONObject()
         .put("name", serverName)
-        .put("title", "PurpleBear")
+        .put("title", "Hopoint")
         .put("version", serverVersion)
 
     private fun toolsList(modern: Boolean): JSONObject {
