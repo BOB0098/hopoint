@@ -129,6 +129,8 @@ import com.mallocgfw.app.xray.VpnServiceController
 import com.mallocgfw.app.xray.XrayCoreManager
 import com.mallocgfw.app.xray.XrayCoreStatus
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -278,6 +280,10 @@ fun MallocGfwApp(
     val serversListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val rulesListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val latencyTestInFlight = remember { mutableStateMapOf<String, Boolean>() }
+    // A group test finishes hundreds of nodes; rebuilding every section for
+    // each of them is what made the list stop responding. Twice a second is
+    // plenty for numbers the user is only glancing at.
+    var lastLatencyWarmAtMs by remember { mutableStateOf(0L) }
     val downloadTestInFlight = remember { mutableStateMapOf<String, Boolean>() }
     var downloadGroupJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var downloadGroupId by remember { mutableStateOf<String?>(null) }
@@ -1957,30 +1963,19 @@ fun MallocGfwApp(
         Toast.makeText(context, tr("你手动选了节点，已关闭自动选择", "You picked a node, so auto-select is off", "Узел выбран вручную — автовыбор выключен"), Toast.LENGTH_SHORT).show()
     }
 
-    fun testServerLatency(nodeId: String) {
-        val index = servers.indexOfFirst { it.id == nodeId }
-        if (index < 0) return
-        if (latencyTestInFlight[nodeId] == true) {
-            val server = servers[index]
-            runtimeMessage = tr("节点 ${server.name} 正在检测中，请稍候。", "Node ${server.name} is being tested. Please wait.", "Узел ${server.name} проверяется, подождите.")
+    suspend fun runLatencyTest(nodeId: String, allowTemporaryCore: Boolean, announce: Boolean) {
+        val server = servers.firstOrNull { it.id == nodeId }
+        if (server == null) {
+            latencyTestInFlight.remove(nodeId)
             return
         }
-        val server = servers[index]
-        if (NodeLatencyTester.requiresDisconnectToTest(context, server)) {
-            runtimeMessage = tr("当前已连接 VPN，这类 ${server.protocol} 节点请先断开当前连接后再检测。", "VPN is connected. Disconnect first to test this ${server.protocol} node.", "VPN подключён. Чтобы проверить этот узел ${server.protocol}, сначала отключитесь.")
-            AppLogManager.append(
-                context,
-                "LATENCY",
-                "跳过检测：${server.name} 使用 ${server.protocol}/${server.transport}，当前 VPN 已连接",
-            )
-            return
+        if (announce) {
+            runtimeMessage = tr("正在检测节点 ${server.name}…", "Testing node ${server.name}…", "Проверка узла ${server.name}…")
+            AppLogManager.append(context, "LATENCY", "开始检测节点：${server.name} (${server.address}:${server.port})")
         }
-        latencyTestInFlight[nodeId] = true
-        runtimeMessage = tr("正在检测节点 ${server.name}…", "Testing node ${server.name}…", "Проверка узла ${server.name}…")
-        AppLogManager.append(context, "LATENCY", "开始检测节点：${server.name} (${server.address}:${server.port})")
-        scope.launch {
-            var latencyStateChanged = false
-            runCatching { NodeLatencyTester.measure(context, server) }
+        var latencyStateChanged = false
+        try {
+            runCatching { NodeLatencyTester.measure(context, server, allowTemporaryCore) }
                 .onSuccess { latency ->
                     val before = servers.firstOrNull { it.id == nodeId }
                     AppController.edit { StateOps.setNodeLatency(it, nodeId, latency) }
@@ -2014,14 +2009,74 @@ fun MallocGfwApp(
                         )
                     }
                 }
+        } finally {
+            // Always, or one stuck test keeps its node "testing" for the rest of the session.
             latencyTestInFlight.remove(nodeId)
             if (latencyStateChanged) {
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastLatencyWarmAtMs >= LATENCY_WARM_THROTTLE_MS) {
+                    lastLatencyWarmAtMs = now
+                    warmServerSections()
+                }
+            }
+        }
+    }
+
+    /** Whether [nodeId] can start a test now; marks it as testing when it can. */
+    fun beginLatencyTest(nodeId: String): Boolean {
+        val server = servers.firstOrNull { it.id == nodeId } ?: return false
+        if (latencyTestInFlight[nodeId] == true) {
+            runtimeMessage = tr("节点 ${server.name} 正在检测中，请稍候。", "Node ${server.name} is being tested. Please wait.", "Узел ${server.name} проверяется, подождите.")
+            return false
+        }
+        if (NodeLatencyTester.requiresDisconnectToTest(context, server)) {
+            runtimeMessage = tr("当前已连接 VPN，这类 ${server.protocol} 节点请先断开当前连接后再检测。", "VPN is connected. Disconnect first to test this ${server.protocol} node.", "VPN подключён. Чтобы проверить этот узел ${server.protocol}, сначала отключитесь.")
+            AppLogManager.append(
+                context,
+                "LATENCY",
+                "跳过检测：${server.name} 使用 ${server.protocol}/${server.transport}，当前 VPN 已连接",
+            )
+            return false
+        }
+        latencyTestInFlight[nodeId] = true
+        return true
+    }
+
+    fun testServerLatency(nodeId: String) {
+        if (!beginLatencyTest(nodeId)) return
+        scope.launch { runLatencyTest(nodeId, allowTemporaryCore = true, announce = true) }
+    }
+
+    /**
+     * A whole group. Bounded: hundreds of nodes tested at once only queue
+     * behind each other in the probe process, and a UDP node whose probe
+     * can't run must not start and stop the core once per node.
+     */
+    fun testGroupLatency(nodeIds: List<String>) {
+        val pending = nodeIds.filter { beginLatencyTest(it) }
+        if (pending.isEmpty()) return
+        runtimeMessage = tr("正在检测 ${pending.size} 个节点…", "Testing ${pending.size} nodes…", "Проверка узлов: ${pending.size}…")
+        scope.launch {
+            try {
+                val queue = Channel<String>(Channel.UNLIMITED)
+                pending.forEach { queue.trySend(it) }
+                queue.close()
+                coroutineScope {
+                    repeat(minOf(GROUP_LATENCY_WORKERS, pending.size)) {
+                        launch {
+                            for (id in queue) runLatencyTest(id, allowTemporaryCore = false, announce = false)
+                        }
+                    }
+                }
+            } finally {
+                // One last rebuild so the fastest-node line isn't a second stale.
+                lastLatencyWarmAtMs = 0L
                 warmServerSections()
             }
         }
     }
 
-    LaunchedEffect(Unit) {
+LaunchedEffect(Unit) {
         delay(1200)
         if (screen != AppScreen.Launch) return@LaunchedEffect
         if (appSettings.onboardingCompleted) {
@@ -2679,6 +2734,7 @@ fun MallocGfwApp(
                         },
                         latencyTestingIds = latencyTestInFlight.keys,
                         onTestLatency = ::testServerLatency,
+                        onTestGroupLatency = ::testGroupLatency,
                         onDeleteServer = ::removeServerNode,
                         onDeleteSubscriptionGroup = ::removeSubscriptionGroup,
                         refreshingGroupIds = subscriptionRefreshInFlight.keys,
@@ -3454,3 +3510,13 @@ fun MallocGfwApp(
 /** How long a confirmation notice stays at the top of Settings / Rules. */
 private const val NOTICE_VISIBLE_MS = 4_000L
 private const val BLOCKING_RECONNECT_TIMEOUT_MS = 20_000L
+
+/**
+ * Tests running at once for a whole group. The probe process works through
+ * one batch at a time anyway; more callers only make the queue longer, and
+ * direct TCP probes are already capped inside the tester.
+ */
+private const val GROUP_LATENCY_WORKERS = 6
+
+/** Rebuild the node list at most this often while a group test runs. */
+private const val LATENCY_WARM_THROTTLE_MS = 500L

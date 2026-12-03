@@ -87,6 +87,8 @@ internal fun GroupSectionCard(
     onToggleFavorite: (String) -> Unit,
     latencyTestingIds: Set<String>,
     onTestLatency: (String) -> Unit,
+    /** Tests the whole group at once; the caller bounds how many run together. */
+    onTestGroupLatency: (List<String>) -> Unit = {},
     onDeleteServer: (ServerNode) -> Unit,
     onDeleteGroup: (ServerGroup) -> Unit,
     refreshing: Boolean,
@@ -180,7 +182,12 @@ internal fun GroupSectionCard(
                         if (downloadProgress != null) {
                             append(" · ${uiText("下载测速 $downloadProgress", "Download test $downloadProgress", "Проверка загрузки $downloadProgress")}")
                         } else {
-                            fastestLatency?.let { append(" · ${uiText("最快", "Fastest")} $it ms") }
+                            val testingNow = section.servers.count { it.id in latencyTestingIds }
+                            if (testingNow > 0) {
+                                append(" · ${uiText("测速中 $testingNow", "Testing $testingNow", "Проверка: $testingNow")}")
+                            } else {
+                                fastestLatency?.let { append(" · ${uiText("最快", "Fastest")} $it ms") }
+                            }
                         }
                         if (section.hiddenUnsupportedNodeCount > 0) {
                             append(" · ${uiText("隐藏 ${section.hiddenUnsupportedNodeCount} 个", "${section.hiddenUnsupportedNodeCount} hidden", "скрыто: ${section.hiddenUnsupportedNodeCount}")}")
@@ -198,9 +205,7 @@ internal fun GroupSectionCard(
                 CompactIconAction(
                     icon = Icons.Rounded.Speed,
                     tint = if (groupTesting) Primary else TextSecondary,
-                    onClick = {
-                        section.servers.forEach { server -> onTestLatency(server.id) }
-                    },
+                    onClick = { onTestGroupLatency(section.servers.map { it.id }) },
                     // A collapsed group hides its results, so testing it would
                     // only spend traffic: the icon dims and ignores taps until
                     // the group is expanded.

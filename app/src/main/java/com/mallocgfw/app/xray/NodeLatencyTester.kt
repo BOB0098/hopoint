@@ -36,7 +36,18 @@ object NodeLatencyTester {
 
     /** Plain HTTP: the time is the node's own handshake plus one round trip, with no second TLS handshake inside. */
     private const val PROBE_URL = "http://www.gstatic.com/generate_204"
-    private const val PROBE_TIMEOUT_SECONDS = 6
+    private const val PROBE_TIMEOUT_SECONDS = 4
+
+    /**
+     * A probe request never waits forever: the worker could die between the
+     * queue and the answer (a process that didn't start, an aborted batch),
+     * and a caller blocked on [CompletableDeferred.await] would then keep the
+     * UI's "testing" state for the rest of the session.
+     */
+    private const val PROBE_WAIT_TIMEOUT_MS = (PROBE_TIMEOUT_SECONDS + 12) * 1_000L
+
+    /** See [probeFailureStreak]. */
+    private const val PROBE_COOLDOWN_MS = 30_000L
     private const val PROBE_COALESCE_MS = 40L
     private const val DIRECT_NETWORK_WAIT_MS = 1_500L
     private const val PROXY_PROBE_URL = "https://www.gstatic.com/generate_204"
@@ -68,19 +79,59 @@ object NodeLatencyTester {
      * run, use the older tests: a TCP connection to the server, or a
      * temporary core for UDP-like nodes (which needs the VPN off). Those are
      * queued (see above); the time limit only counts once the probe starts.
+     *
+     * [allowTemporaryCore] is false for a whole group: starting and stopping
+     * the core once per failing UDP node takes ten seconds each and a group
+     * has hundreds of them, so the batch reports "failed" instead of hanging
+     * for an hour.
      */
-    suspend fun measure(context: Context, node: ServerNode): Int = withContext(Dispatchers.IO) {
-        probeConfig(context, node)?.let { config ->
-            try {
-                return@withContext realProbe(context, config)
-            } catch (error: LatencyProbeClient.ProbeUnavailable) {
-                Log.w(TAG, "Real probe unavailable for ${node.name}, using the fallback test", error)
+    suspend fun measure(
+        context: Context,
+        node: ServerNode,
+        allowTemporaryCore: Boolean = true,
+    ): Int = withContext(Dispatchers.IO) {
+        if (!probePipeCoolingDown()) {
+            probeConfig(context, node)?.let { config ->
+                try {
+                    val latency = realProbe(context, config)
+                    probeFailureStreak = 0
+                    return@withContext latency
+                } catch (error: LatencyProbeClient.ProbeUnavailable) {
+                    noteProbePipeFailure()
+                    Log.w(TAG, "Real probe unavailable for ${node.name}, using the fallback test", error)
+                }
             }
         }
         if (requiresCoreProbe(node)) {
+            if (!allowTemporaryCore) {
+                throw IllegalStateException(
+                    tr("临时内核探测已跳过（批量测速）", "The temporary-core probe was skipped (batch test)", "Проверка временным ядром пропущена (пакетная проверка)"),
+                )
+            }
             temporaryCoreMutex.withLock { withTimeout(TOTAL_TIMEOUT_MS) { measureViaTemporaryXray(context, node) } }
         } else {
             directProbePermits.withPermit { withTimeout(TOTAL_TIMEOUT_MS) { measureViaDirectPort(context, node) } }
+        }
+    }
+
+    /**
+     * When the probe process itself is broken (it can't start, it died, it
+     * never answers), every node would wait out the bind and batch timeouts
+     * before falling back. Three such failures in a row skip it for a while.
+     */
+    @Volatile
+    private var probeFailureStreak = 0
+
+    @Volatile
+    private var probeCoolDownUntilMs = 0L
+
+    private fun probePipeCoolingDown(): Boolean = System.currentTimeMillis() < probeCoolDownUntilMs
+
+    private fun noteProbePipeFailure() {
+        if (++probeFailureStreak >= 3) {
+            probeFailureStreak = 0
+            probeCoolDownUntilMs = System.currentTimeMillis() + PROBE_COOLDOWN_MS
+            Log.w(TAG, "The probe process failed three times in a row; falling back for ${PROBE_COOLDOWN_MS / 1000}s")
         }
     }
 
@@ -120,54 +171,75 @@ object NodeLatencyTester {
         val request = ProbeRequest(config, CompletableDeferred())
         startProbeWorker(context.applicationContext)
         probeQueue.send(request)
-        return request.result.await()
+        return try {
+            withTimeout(PROBE_WAIT_TIMEOUT_MS) { request.result.await() }
+        } catch (error: kotlinx.coroutines.TimeoutCancellationException) {
+            throw LatencyProbeClient.ProbeUnavailable("the probe didn't answer in time", error)
+        }
     }
 
     private fun startProbeWorker(context: Context) {
         if (!probeWorkerStarted.compareAndSet(false, true)) return
         probeScope.launch {
-            for (first in probeQueue) {
-                // Testing a group asks for all its nodes at once: let them arrive.
-                delay(PROBE_COALESCE_MS)
-                val batch = mutableListOf(first)
-                while (batch.size < LatencyProbeClient.MAX_BATCH) {
-                    batch += probeQueue.tryReceive().getOrNull() ?: break
+            try {
+                for (first in probeQueue) {
+                    // Testing a group asks for all its nodes at once: let them arrive.
+                    delay(PROBE_COALESCE_MS)
+                    val batch = mutableListOf(first)
+                    while (batch.size < LatencyProbeClient.MAX_BATCH) {
+                        batch += probeQueue.tryReceive().getOrNull() ?: break
+                    }
+                    answerBatch(context, batch)
                 }
-                val results = runCatching {
-                    LatencyProbeClient.pingBatch(
-                        context,
-                        batch.map { LatencyProbeClient.Item(it.config) },
-                        PROBE_TIMEOUT_SECONDS,
-                        PROBE_URL,
+            } finally {
+                // One batch that blew up must not take every later test with it:
+                // without this the queue would fill up and no answer ever come.
+                probeWorkerStarted.set(false)
+            }
+        }
+    }
+
+    private suspend fun answerBatch(context: Context, batch: List<ProbeRequest>) {
+        val results = runCatching {
+            LatencyProbeClient.pingBatch(
+                context,
+                batch.map { LatencyProbeClient.Item(it.config) },
+                PROBE_TIMEOUT_SECONDS,
+                PROBE_URL,
+            )
+        }
+        batch.forEachIndexed { index, request ->
+            runCatching {
+                val outcome = results.map { it[index] }
+                val result = outcome.getOrNull()
+                when {
+                    result == null -> request.result.completeExceptionally(
+                        outcome.exceptionOrNull() as? LatencyProbeClient.ProbeUnavailable
+                            ?: LatencyProbeClient.ProbeUnavailable("probe failed", outcome.exceptionOrNull()),
+                    )
+                    result.delayMs != null -> request.result.complete(result.delayMs)
+                    result.timedOut -> request.result.completeExceptionally(
+                        IllegalStateException(tr("节点在 $PROBE_TIMEOUT_SECONDS 秒内没有响应。", "The node didn't answer within $PROBE_TIMEOUT_SECONDS s.", "Узел не ответил за $PROBE_TIMEOUT_SECONDS с.")),
+                    )
+                    // The outbound couldn't even be built in the probe core:
+                    // not a verdict on the node, so the fallback test decides.
+                    isProbeSetupError(result.error) -> request.result.completeExceptionally(
+                        LatencyProbeClient.ProbeUnavailable(result.error.orEmpty()),
+                    )
+                    else -> request.result.completeExceptionally(
+                        IllegalStateException(
+                            tr("经节点访问测试地址失败", "The test request through the node failed", "Тестовый запрос через узел не прошёл") +
+                                // Go puts the request in front: Head "http://…": <the reason>.
+                                result.error?.replace(Regex("^[A-Za-z]+ \"[^\"]*\": "), "")
+                                    ?.takeIf { it.isNotBlank() }?.let { "：${it.take(120)}" }.orEmpty(),
+                        ),
                     )
                 }
-                batch.forEachIndexed { index, request ->
-                    val outcome = results.map { it[index] }
-                    val result = outcome.getOrNull()
-                    when {
-                        result == null -> request.result.completeExceptionally(
-                            outcome.exceptionOrNull() as? LatencyProbeClient.ProbeUnavailable
-                                ?: LatencyProbeClient.ProbeUnavailable("probe failed", outcome.exceptionOrNull()),
-                        )
-                        result.delayMs != null -> request.result.complete(result.delayMs)
-                        result.timedOut -> request.result.completeExceptionally(
-                            IllegalStateException(tr("节点在 $PROBE_TIMEOUT_SECONDS 秒内没有响应。", "The node didn't answer within $PROBE_TIMEOUT_SECONDS s.", "Узел не ответил за $PROBE_TIMEOUT_SECONDS с.")),
-                        )
-                        // The outbound couldn't even be built in the probe core:
-                        // not a verdict on the node, so the fallback test decides.
-                        isProbeSetupError(result.error) -> request.result.completeExceptionally(
-                            LatencyProbeClient.ProbeUnavailable(result.error.orEmpty()),
-                        )
-                        else -> request.result.completeExceptionally(
-                            IllegalStateException(
-                                tr("经节点访问测试地址失败", "The test request through the node failed", "Тестовый запрос через узел не прошёл") +
-                                    // Go puts the request in front: Head "http://…": <the reason>.
-                                    result.error?.replace(Regex("^[A-Za-z]+ \"[^\"]*\": "), "")
-                                        ?.takeIf { it.isNotBlank() }?.let { "：${it.take(120)}" }.orEmpty(),
-                            ),
-                        )
-                    }
-                }
+            }.onFailure { error ->
+                request.result.completeExceptionally(
+                    error as? LatencyProbeClient.ProbeUnavailable
+                        ?: LatencyProbeClient.ProbeUnavailable(error.message ?: "probe failed", error),
+                )
             }
         }
     }
