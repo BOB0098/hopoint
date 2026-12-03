@@ -7,6 +7,7 @@ import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -17,7 +18,7 @@ class SubscriptionCompatibilityTest {
     private val clashTwo = """
         proxies:
           - {name: A, type: trojan, server: a.example.com, port: 443, password: pw}
-          - {name: T, type: tuic, server: t.example.com, port: 443, uuid: $uuid, password: pw}
+          - {name: B, type: trojan, server: b.example.com, port: 443, password: pw}
     """.trimIndent()
 
     /** Serves [default] to ordinary clients and [clash] to Clash Meta clients. */
@@ -43,7 +44,7 @@ class SubscriptionCompatibilityTest {
     @Test
     fun errorForUnknownClientsFallsBackToClashMeta() {
         val preview = panel(403 to "forbidden", 200 to clashTwo) { url -> runBlocking { ImportParser.buildPreview(url) } }
-        assertEquals(listOf("A", "T"), preview.nodes.map { it.name })
+        assertEquals(listOf("A", "B"), preview.nodes.map { it.name })
     }
 
     @Test
@@ -101,33 +102,22 @@ class SubscriptionCompatibilityTest {
     }
 
     @Test
-    fun hysteria2PortHoppingRunsInMihomo() {
-        val links = listOf(
-            "hysteria2://pw@a.example.com:20000-30000?sni=a.example.com#range",
-            "hy2://pw@a.example.com:443?mport=443,20000-30000&sni=a.example.com#mport",
-        )
-        val nodes = ImportParser.buildFilePreview("links.txt", links.joinToString("\n")).nodes
-        assertEquals(listOf("range", "mport"), nodes.map { it.name })
-        val ports = nodes.map { NodeCompatibility.mihomoProxy(it)!!.config }
-        assertEquals("20000-30000", ports[0].getString("ports"))
-        assertEquals(20000, ports[0].getInt("port"))
-        assertEquals("443,20000-30000", ports[1].getString("ports"))
-
-        val clash = ImportParser.buildFilePreview(
-            "c.yaml",
-            "proxies:\n  - {name: c, type: hysteria2, server: a.example.com, port: 443, ports: 20000-30000, password: pw}",
-        ).nodes.single()
-        assertEquals("20000-30000", NodeCompatibility.mihomoProxy(clash)!!.config.getString("ports"))
-
-        val singBox = ImportParser.buildFilePreview(
-            "s.json",
-            """{"outbounds":[{"type":"hysteria2","tag":"s","server":"a.example.com","server_ports":["20000:30000"],"password":"pw","tls":{"enabled":true,"server_name":"a.example.com"}}]}""",
-        ).nodes.single()
-        assertEquals("20000-30000", NodeCompatibility.mihomoProxy(singBox)!!.config.getString("ports"))
+    fun hysteria2PortHoppingIsRefusedNotSilentlyFlattened() {
+        // Port hopping needs a core that picks a port per connection; Xray can't.
+        // Importing it as a single port would connect to the wrong endpoint.
+        val error = runCatching {
+            ImportParser.buildFilePreview(
+                "c.yaml",
+                "proxies:\n  - {name: c, type: hysteria2, server: a.example.com, port: 443, ports: 20000-30000, password: pw}",
+            )
+        }.exceptionOrNull()
+        assertTrue(error?.message.orEmpty(), "端口跳跃" in error?.message.orEmpty())
     }
 
     @Test
-    fun providerOverrideRenamesAndForcesFields() {
+    fun providerOverrideRenamesNodes() {
+        // Renaming is node-level and still applies; the Clash-only override
+        // fields (skip-cert-verify …) have no Xray equivalent and are dropped.
         val node = ImportParser.buildFilePreview(
             "c.yaml",
             """
@@ -140,32 +130,30 @@ class SubscriptionCompatibilityTest {
                   proxy-name:
                     - {pattern: "HK", target: "Hong Kong"}
                 payload:
-                  - {name: HK 01, type: anytls, server: a.example.com, port: 443, password: pw}
+                  - {name: HK 01, type: ss, server: a.example.com, port: 8388, cipher: aes-256-gcm, password: pw}
             """.trimIndent(),
         ).nodes.single()
         assertEquals("[P] Hong Kong 01", node.name)
-        assertTrue(NodeCompatibility.mihomoProxy(node)!!.config.getBoolean("skip-cert-verify"))
+        assertNull(NodeCompatibility.coreIncompatibility(node))
     }
 
     @Test
-    fun clashDialerProxyBecomesAMihomoChain() {
-        val nodes = ImportParser.buildFilePreview(
+    fun clashDialerProxyIsReportedAndTheNodeStillImports() {
+        // A Clash dialer-proxy front lives inside the file, not in the node list,
+        // so it can't become an Xray pre-proxy. The node imports and the summary says so.
+        val preview = ImportParser.buildFilePreview(
             "c.yaml",
             """
             proxies:
               - {name: exit, type: trojan, server: exit.example.com, port: 443, password: pw, dialer-proxy: Relay}
-              - {name: front, type: tuic, server: front.example.com, port: 443, uuid: $uuid, password: pw}
+              - {name: front, type: ss, server: front.example.com, port: 8388, cipher: aes-256-gcm, password: pw}
             proxy-groups:
               - {name: Relay, type: select, proxies: [front]}
             """.trimIndent(),
-        ).nodes.associateBy { it.name }
-        val proxy = NodeCompatibility.mihomoProxy(nodes.getValue("exit"))!!
-        val entries = proxy.yamlLines.map { JSONObject(it.removePrefix("  - ")) }
-        assertEquals(2, entries.size)
-        assertEquals(entries[1].getString("name"), entries[0].getString("dialer-proxy"))
-        assertEquals("exit.example.com", entries[0].getString("server"))
-        assertEquals("front.example.com", entries[1].getString("server"))
-        assertFalse(entries[1].has("dialer-proxy"))
+        )
+        assertTrue("exit" in preview.nodes.map { it.name })
+        assertTrue(preview.summary, "已忽略" in preview.summary)
+        assertTrue(preview.summary, "dialer-proxy" in preview.summary)
     }
 
     @Test
@@ -182,7 +170,7 @@ class SubscriptionCompatibilityTest {
 
     @Test
     fun surgeWireGuardSectionAndShadowTls() {
-        val nodes = ImportParser.buildFilePreview(
+        val preview = ImportParser.buildFilePreview(
             "s.conf",
             """
             [Proxy]
@@ -195,14 +183,12 @@ class SubscriptionCompatibilityTest {
             mtu = 1280
             peer = (public-key = dISu35KfHMytnTSzpdc9Wm86l+oJQS+zh6QsiAJ8hHc=, allowed-ips = "0.0.0.0/0, ::/0", endpoint = wg.example.com:51820, client-id = 1/2/3)
             """.trimIndent(),
-        ).nodes.associateBy { it.name }
+        )
+        val nodes = preview.nodes.associateBy { it.name }
         val wg = ManualNodeFactory.buildOutboundConfig(nodes.getValue("WG"))!!.getJSONObject("settings")
         assertEquals("wg.example.com:51820", wg.getJSONArray("peers").getJSONObject(0).getString("endpoint"))
-        val ss = NodeCompatibility.mihomoProxy(nodes.getValue("SS"))!!.config
-        assertEquals("shadow-tls", ss.getString("plugin"))
-        assertEquals("www.apple.com", ss.getJSONObject("plugin-opts").getString("host"))
-        val snell = NodeCompatibility.mihomoProxy(nodes.getValue("SN"))!!.config
-        assertEquals("shadow-tls", snell.getJSONObject("obfs-opts").getString("mode"))
+        // shadow-tls wrapping and Snell have no Xray equivalent: named in the summary.
+        assertTrue(preview.summary, "协议暂不支持" in preview.summary)
     }
 
     @Test

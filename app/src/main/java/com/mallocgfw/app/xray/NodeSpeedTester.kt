@@ -26,11 +26,11 @@ object NodeSpeedTester {
     private const val HEADER_TIMEOUT_SECONDS = 8
     private val mutex = Mutex()
 
-    /** Nodes run by the compatibility core (mihomo) can't be probed this way. */
+    /** Nodes without an Xray outbound (saved by an older build) can't be probed this way. */
     fun supports(context: Context, node: ServerNode): Boolean = probeConfig(context, node) != null
 
     fun unsupportedMessage(): String = tr(
-        "兼容内核运行的节点（TUIC、AnyTLS、Snell 等）暂不支持下载测速。",
+        "当前版本不支持的协议（TUIC、AnyTLS、Snell 等）无法测速。",
         "Nodes run by the compatibility core (TUIC, AnyTLS, Snell…) can't be download-tested yet.",
         "Узлы ядра совместимости (TUIC, AnyTLS, Snell…) пока нельзя проверить загрузкой.",
     )

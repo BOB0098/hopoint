@@ -48,10 +48,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import com.mallocgfw.app.panel.PanelConfig
-import com.mallocgfw.app.panel.PanelRuntime
-import com.mallocgfw.app.panel.PanelScope
-import com.mallocgfw.app.panel.PanelSettings
 import com.mallocgfw.app.mcp.McpSettings
 import com.mallocgfw.app.stats.ConnectionMonitor
 import com.mallocgfw.app.stats.LabeledConnection
@@ -69,7 +65,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-private enum class StatsTab { Connections, Traffic, Panel }
+private enum class StatsTab { Connections, Traffic }
 
 private enum class TrafficGroup { Apps, Nodes }
 
@@ -121,7 +117,6 @@ internal fun StatsScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ModeChip(text = uiText("连接", "Connections", "Соединения"), selected = tab == StatsTab.Connections) { tab = StatsTab.Connections }
                 ModeChip(text = uiText("流量", "Traffic", "Трафик"), selected = tab == StatsTab.Traffic) { tab = StatsTab.Traffic }
-                ModeChip(text = uiText("远程面板", "Remote panel", "Удалённая панель"), selected = tab == StatsTab.Panel) { tab = StatsTab.Panel }
             }
         }
         when (tab) {
@@ -145,7 +140,6 @@ internal fun StatsScreen(
                 onGroup = { group = it },
                 onClear = { confirmClear = true },
             )
-            StatsTab.Panel -> item { RemotePanelSection() }
         }
     }
 
@@ -517,154 +511,5 @@ private fun DailyBars(daily: List<Pair<String, TrafficCount>>) {
     Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
         Text(daily.first().first.drop(5), color = TextSecondary, fontSize = TypeScale.Tiny, modifier = Modifier.weight(1f))
         Text(daily.last().first.drop(5), color = TextSecondary, fontSize = TypeScale.Tiny)
-    }
-}
-
-// ---- remote panel ---------------------------------------------------------------
-
-@Composable
-private fun RemotePanelSection() {
-    val context = LocalContext.current
-    val status by PanelRuntime.status.collectAsState()
-    var config by remember { mutableStateOf(PanelSettings.load(context)) }
-    var tokenVisible by remember { mutableStateOf(false) }
-    var confirmReset by remember { mutableStateOf(false) }
-
-    fun change(update: (PanelConfig) -> PanelConfig) {
-        config = PanelSettings.update(context, update)
-        PanelRuntime.restartIfRunning(context)
-    }
-
-    // The panel keeps running in the background: its notification is the way to see and stop it.
-    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        PanelRuntime.start(context)
-    }
-
-    fun turnOn() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            PanelRuntime.start(context)
-        }
-    }
-
-    val link = status.url?.let { "$it#token=${config.token}" }
-
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        Text(
-            uiText(
-                "在电脑浏览器里查看这台手机的实时连接和流量统计。只读：面板不能修改任何设置。",
-                "View this phone's live connections and traffic statistics in a browser on your computer. Read-only: the panel can't change any setting.",
-                "Смотрите соединения и статистику трафика телефона в браузере на компьютере. Только чтение: панель ничего не меняет.",
-            ),
-            color = TextSecondary,
-            fontSize = TypeScale.Body,
-            lineHeight = TypeScale.BodyLine,
-            modifier = Modifier.padding(horizontal = 4.dp),
-        )
-        SettingsGroup(title = uiText("服务", "Server", "Сервер")) {
-            SettingToggleRow(
-                title = uiText("开启远程面板", "Turn on the remote panel", "Включить удалённую панель"),
-                subtitle = when {
-                    !status.running -> uiText("未开启", "Off", "Выключено")
-                    status.url != null -> uiText("运行中 · ${status.url}", "Running · ${status.url}", "Работает · ${status.url}")
-                    else -> uiText("运行中 · ${status.message.orEmpty()}", "Running · ${status.message.orEmpty()}", "Работает · ${status.message.orEmpty()}")
-                },
-                checked = status.running,
-                onToggle = { if (status.running) PanelRuntime.stop(context) else turnOn() },
-            )
-            if (link != null) {
-                Spacer(Modifier.height(12.dp))
-                Text(
-                    uiText("在电脑浏览器打开这个地址（已带令牌）：", "Open this address in a browser on your computer (token included):", "Откройте этот адрес в браузере компьютера (токен включён):"),
-                    color = TextSecondary,
-                    fontSize = TypeScale.Meta,
-                    lineHeight = TypeScale.MetaLine,
-                )
-                Spacer(Modifier.height(6.dp))
-                SelectionContainer {
-                    Text(
-                        if (tokenVisible) link else "${status.url}#token=" + "•".repeat(8),
-                        color = TextPrimary,
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = TypeScale.Code,
-                        lineHeight = TypeScale.CodeLine,
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ModeChip(text = uiText("复制地址", "Copy link", "Копировать ссылку"), selected = false) { copyToClipboard(context, link, sensitive = true) }
-                    ModeChip(text = if (tokenVisible) uiText("隐藏令牌", "Hide token", "Скрыть токен") else uiText("显示令牌", "Show token", "Показать токен"), selected = false) {
-                        tokenVisible = !tokenVisible
-                    }
-                }
-            }
-        }
-        SettingsGroup(title = uiText("监听范围", "Where it listens", "Где слушает")) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ModeChip(text = uiText("局域网（Wi-Fi）", "LAN (Wi-Fi)", "Локальная сеть (Wi-Fi)"), selected = config.scope == PanelScope.Lan) {
-                    change { it.copy(scope = PanelScope.Lan) }
-                }
-                ModeChip(text = "Tailnet", selected = config.scope == PanelScope.Tailnet) {
-                    change { it.copy(scope = PanelScope.Tailnet) }
-                }
-            }
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = if (config.scope == PanelScope.Lan) {
-                    uiText(
-                        "只在当前 Wi-Fi 地址上监听，移动数据和 VPN 隧道上不开放。局域网是明文 HTTP，只在家里等可信网络使用；在外面请用 Tailnet。",
-                        "Listens only on the current Wi-Fi address, never on mobile data or the VPN tunnel. The LAN mode is plain HTTP: use it only on trusted networks such as home; use Tailnet elsewhere.",
-                        "Слушает только адрес текущей сети Wi-Fi, не мобильные данные и не туннель VPN. В локальной сети используется HTTP без шифрования: только в доверенной сети, например дома; в остальных случаях — Tailnet.",
-                    )
-                } else {
-                    uiText(
-                        "通过 Tailscale 在本机的 Tailnet 地址上监听，流量经 WireGuard 加密，电脑在任何地方都能查看。需要先开启 Tailscale。",
-                        "Listens on this phone's tailnet address through Tailscale: traffic is WireGuard-encrypted and your computer can look from anywhere. Tailscale must be on.",
-                        "Слушает адрес телефона в tailnet через Tailscale: трафик шифруется WireGuard, компьютер может подключиться откуда угодно. Tailscale должен быть включён.",
-                    )
-                },
-                color = TextSecondary,
-                fontSize = TypeScale.Body,
-                lineHeight = TypeScale.BodyLine,
-            )
-            Spacer(Modifier.height(12.dp))
-            SettingInfoRow(title = uiText("端口", "Port", "Порт"), subtitle = config.port.toString())
-        }
-        SettingsGroup(title = uiText("令牌", "Token", "Токен")) {
-            Text(
-                uiText(
-                    "打开面板需要令牌。地址里已经带上；也可以在面板里手动输入。重置后旧地址立即失效。",
-                    "The panel needs the token. The link above includes it; you can also type it in the panel. Resetting it makes old links stop working at once.",
-                    "Для панели нужен токен. Он уже есть в ссылке; его можно ввести и вручную. После сброса старые ссылки сразу перестают работать.",
-                ),
-                color = TextSecondary,
-                fontSize = TypeScale.Body,
-                lineHeight = TypeScale.BodyLine,
-            )
-            Spacer(Modifier.height(12.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ModeChip(text = uiText("复制令牌", "Copy token", "Копировать токен"), selected = false) { copyToClipboard(context, config.token, sensitive = true) }
-                ModeChip(text = uiText("重置令牌", "Reset token", "Сбросить токен"), selected = false) { confirmReset = true }
-            }
-        }
-    }
-
-    if (confirmReset) {
-        AlertDialog(
-            onDismissRequest = { confirmReset = false },
-            title = { Text(uiText("重置令牌？", "Reset the token?", "Сбросить токен?")) },
-            text = { Text(uiText("已打开的面板和旧地址都会失效，需要用新地址重新打开。", "Open panels and old links stop working; open the panel again with the new link.", "Открытые панели и старые ссылки перестанут работать; откройте панель по новой ссылке.")) },
-            confirmButton = {
-                TextButton(onClick = {
-                    change { it.copy(token = McpSettings.newToken()) }
-                    confirmReset = false
-                }) { Text(uiText("重置", "Reset", "Сбросить")) }
-            },
-            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text(uiText("取消", "Cancel", "Отмена")) } },
-            containerColor = SurfaceHigh,
-        )
     }
 }

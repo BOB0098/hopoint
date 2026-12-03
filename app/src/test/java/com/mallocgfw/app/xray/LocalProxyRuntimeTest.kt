@@ -2,8 +2,6 @@ package com.mallocgfw.app.xray
 
 import com.mallocgfw.app.model.ManualNodeFactory
 import com.mallocgfw.app.model.ServerNode
-import com.mallocgfw.app.model.SsrEndpoint
-import com.mallocgfw.app.model.SsrMihomoConfigFactory
 import java.net.Authenticator
 import java.net.InetAddress
 import java.util.Base64
@@ -27,8 +25,8 @@ class LocalProxyRuntimeTest {
         val first = LocalProxyRuntime.allocate()
         val second = LocalProxyRuntime.allocate()
 
-        val ports = listOf(first.socks.port, first.http.port, first.ssr.port)
-        assertEquals(3, ports.distinct().size)
+        val ports = listOf(first.socks.port, first.http.port)
+        assertEquals(2, ports.distinct().size)
         ports.forEach { assertFalse(it in listOf(10808, 10809, 17891)) }
         assertNotEquals(first.http.password, second.http.password)
         assertNotEquals(first.http.password, first.socks.password)
@@ -117,39 +115,6 @@ class LocalProxyRuntimeTest {
         assertEquals("proxy", forcedToProxy.getString("outboundTag"))
         val forcedTags = forcedToProxy.getJSONArray("inboundTag")
         assertEquals(listOf("speedtest-http-in", "app-socks-in"), List(forcedTags.length()) { forcedTags.getString(it) })
-    }
-
-    @Test
-    fun ssrSidecarRequiresAuthAndRuntimeOutboundCarriesIt() {
-        val allocation = LocalProxyAllocation.ephemeral()
-        val endpoint = SsrEndpoint(
-            name = "ssr",
-            server = "ssr.example.com",
-            port = 443,
-            method = "aes-256-cfb",
-            password = "secret",
-            protocol = "origin",
-            obfs = "plain",
-        )
-
-        val yaml = SsrMihomoConfigFactory.buildConfig(endpoint, allocation.ssr)
-        // One authenticated listener per sidecar node, bound to loopback.
-        assertTrue(yaml.contains("\"port\":${allocation.ssr.port}"))
-        assertTrue(yaml.contains("\"username\":\"${allocation.ssr.username}\""))
-        assertTrue(yaml.contains("\"password\":\"${allocation.ssr.password}\""))
-        assertTrue(yaml.contains("\"listen\":\"127.0.0.1\""))
-        assertFalse(yaml.contains("mixed-port"))
-
-        val ssrNode = ManualNodeFactory.buildNodeFromShareLink(ssrLink())
-        assertFalse("stored node must not hold runtime credentials", ssrNode.outboundJson.contains("\"pass\""))
-
-        val outbound = JSONObject(XrayConfigFactory.build(node = ssrNode, localProxy = allocation))
-            .getJSONArray("outbounds").getJSONObject(0)
-        val settings = outbound.getJSONObject("settings")
-        assertEquals("proxy", outbound.getString("tag"))
-        assertEquals(allocation.ssr.port, settings.getInt("port"))
-        assertEquals(allocation.ssr.username, settings.getString("user"))
-        assertEquals(allocation.ssr.password, settings.getString("pass"))
     }
 
     private fun assertAccount(expected: LocalProxyEndpoint, accounts: JSONArray) {

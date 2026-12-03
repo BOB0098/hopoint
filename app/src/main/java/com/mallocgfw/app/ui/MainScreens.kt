@@ -698,6 +698,8 @@ internal fun ServersScreen(
     speedTestSizeMb: Int,
     onTestGroupDownload: (groupId: String, nodeIds: List<String>) -> Unit,
     onStopGroupDownload: () -> Unit,
+    /** Nodes hidden because the bundled core can't run them (saved by an older build). */
+    unsupportedCount: Int = 0,
 ) {
     var pendingDeleteServer by remember { mutableStateOf<ServerNode?>(null) }
     var pendingDeleteGroup by remember { mutableStateOf<ServerGroup?>(null) }
@@ -722,6 +724,23 @@ internal fun ServersScreen(
                 filter = filter,
                 onFilterChange = onFilterChange,
             )
+        }
+        if (unsupportedCount > 0) {
+            item {
+                // Said out loud: these nodes exist, are kept, and can't run here.
+                SurfaceCard {
+                    Text(
+                        text = uiText(
+                            "$unsupportedCount 个节点因协议不受支持已隐藏（多为旧版本保存的 SSR / TUIC 等）。节点数据保留，未删除。",
+                            "$unsupportedCount node(s) are hidden because their protocol isn't supported (usually SSR / TUIC saved by an older build). Their data is kept, not deleted.",
+                            "$unsupportedCount узлов скрыто: протокол не поддерживается (обычно SSR / TUIC из старой версии). Данные сохранены.",
+                        ),
+                        color = TextSecondary,
+                        fontSize = TypeScale.Meta,
+                        lineHeight = TypeScale.MetaLine,
+                    )
+                }
+            }
         }
         items(sections, key = { it.group.id }) { section ->
             GroupSectionCard(
@@ -872,7 +891,7 @@ internal fun NodeDetailScreen(
                         // nodes can still be chosen as another node's pre-proxy.
                         ListRow(
                             title = "前置代理",
-                            subtitle = "兼容内核运行的协议暂不支持",
+                            subtitle = "该协议暂不支持",
                             value = "不支持",
                             icon = Icons.Rounded.Link,
                             enabled = false,
@@ -1224,7 +1243,7 @@ private fun GroupDownloadDialog(
             "По очереди качает тестовый файл через каждый узел: до $sizeMb МБ и ~10 с на узел.",
         ),
         note = uiText(
-            "最多用掉约 ${chosen.size * sizeMb} MB 流量，用时约 ${(chosen.size * 12 + 59) / 60} 分钟。兼容内核运行的节点会跳过。",
+            "最多用掉约 ${chosen.size * sizeMb} MB 流量，用时约 ${(chosen.size * 12 + 59) / 60} 分钟。当前版本不支持的节点会跳过。",
             "Uses up to about ${chosen.size * sizeMb} MB and takes about ${(chosen.size * 12 + 59) / 60} min. Nodes run by the compatibility core are skipped.",
             "До ~${chosen.size * sizeMb} МБ трафика и ~${(chosen.size * 12 + 59) / 60} мин. Узлы ядра совместимости пропускаются.",
         ),

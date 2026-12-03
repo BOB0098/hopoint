@@ -72,13 +72,13 @@ PurpleBear 通过 Android 系统 VPN 接入 Xray 内核，把订阅管理、节�
 | VMess | TCP、WebSocket、gRPC、mKCP 等 |
 | Trojan | TLS 及各类传输 |
 | Shadowsocks | 2022 与 AEAD 加密；obfs / shadow-tls / restls 插件 |
-| Hysteria2 | 基于 QUIC，支持 salamander 混淆和端口跳跃 |
+| Hysteria2 | 基于 QUIC，支持 salamander 混淆（端口跳跃需内核支持，当前版本不支持） |
 | SOCKS / HTTP | 现成的 SOCKS5 或 HTTP 代理 |
 | WireGuard | 链接、Clash、sing-box、Surge 均可导入 |
-| TUIC / AnyTLS / Hysteria v1 / Snell / Mieru / SSH | 通过内置 mihomo 兼容内核运行 |
-| SSR / ShadowsocksR | 通过内置 mihomo 兼容内核运行 |
+| TUIC / AnyTLS / Hysteria v1 / Snell / Mieru / SSH | 可识别并导入，但当前版本仅内置 Xray，会提示「协议暂不支持」 |
+| SSR / ShadowsocksR | 可识别并导入，但当前版本仅内置 Xray，会提示「协议暂不支持」 |
 
-Xray 能运行的节点交给 Xray；Xray 不支持的协议和配置（包括新版 Xray 已移除的 HTTP/2 传输、旧版 XTLS 流控、旧式 SS 加密等）自动交给内置的 mihomo 运行。两个内核都不支持的节点（如 naive、旧 V2Ray 的 QUIC 传输）会在导入时说明原因。实际可用性取决于节点参数、服务端配置和网络环境。
+只内置 Xray 一个内核。Xray 不能运行的协议和配置（TUIC、AnyTLS、Hysteria v1、Snell、SSR、HTTP/2 传输、旧版 XTLS 流控、旧式 SS 加密等）在导入时会被识别并明确提示「协议暂不支持」，不会静默丢弃，也不会被伪装成别的协议。实际可用性取决于节点参数、服务端配置和网络环境。
 
 ### 线路组合
 
@@ -119,7 +119,7 @@ Xray 能运行的节点交给 Xray；Xray 不支持的协议和配置（包括�
 
 ### 安全
 
-- **本地代理认证**：Xray 的 SOCKS / HTTP 入站和兼容内核（mihomo）的端口每次连接都随机分配，并带随机账号密码，其他应用无法借用本地代理绕过分应用设置或探测出口 IP。
+- **本地代理认证**：Xray 的 SOCKS / HTTP 入站端口每次连接都随机分配，并带随机账号密码，其他应用无法借用本地代理绕过分应用设置或探测出口 IP。
 - **证书固定**：新版 Xray 已移除 `allowInsecure`。节点链接中标记跳过证书校验时（`allowInsecure` / `insecure` / `skip-cert-verify`），应用会在连接前获取服务器证书并固定其 SHA-256 指纹；也可以在节点中手动填写证书指纹（`pcs`）或按名称校验（`vcn`）。
 
 ### 诊断与设置
@@ -173,7 +173,6 @@ Release 包输出在 `app/build/outputs/apk/release/app-release.apk`。签名读
 | 组件 | 位置 | 说明 |
 | --- | --- | --- |
 | Xray-core / libXray | `app/libs/libXray.aar` | 代理核心，用 gomobile 构建（含 `xray-patches/` 里的分应用与直连补丁） |
-| mihomo | `app/src/main/jniLibs/arm64-v8a/libmihomo.so` | 兼容内核 sidecar（SSR、TUIC、AnyTLS 等），GPL-3.0；缺失时 Xray 协议不受影响 |
 | Tailscale bridge | `app/src/main/jniLibs/arm64-v8a/libtailscalebridge*.so` | 由 `tailscale-bridge/build-android.sh` 构建 |
 
 各组件的版本、源码地址和校验值记录在 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
@@ -256,7 +255,7 @@ Release 包输出在 `app/build/outputs/apk/release/app-release.apk`。签名读
 
 - 订阅刷新（包括每日后台同步）让节点消失时，同样提示被清除的设置并自动重连；规则中指定的节点被删时也会提示；按 VPN 实际使用的节点判断是否重连；同步和刷新不再覆盖同步期间的修改、复活已删除的订阅或回滚较新的结果；拒绝无效的 DoH 地址。
 - 修复正式版无法导入 Clash / YAML 订阅；支持系统“始终开启的 VPN”；单个分流节点无法启动时不再拖垮整个 VPN。
-- 订阅提供者的 `override`、`filter`、`use:` 和前置代理组（含 `default-selected`）按 mihomo 的规则处理，转换节点时不再丢失传输方式、证书校验名或 TLS；链式代理最多 8 个前置节点，循环引用或无效前置在导入、设置和连接时明确拒绝，不再静默截断或直连。
+- 订阅提供者的 `filter`、`exclude-filter`、`exclude-type` 与重命名规则照常生效；Clash 专属的 `override` 字段（如 `skip-cert-verify`）和 `dialer-proxy` 前置链没有 Xray 对应物，导入时会明确提示已忽略，而不是假装生效。链式代理最多 8 个前置节点，循环引用或无效前置在导入、设置和连接时明确拒绝，不再静默截断或直连。
 
 ### 0.9.2.1
 
@@ -392,7 +391,6 @@ Release 包输出在 `app/build/outputs/apk/release/app-release.apk`。签名读
 ## 致谢
 
 - [Xray-core](https://github.com/XTLS/Xray-core) 与 [libXray](https://github.com/XTLS/libXray)：代理核心
-- [mihomo](https://github.com/MetaCubeX/mihomo)：兼容内核，运行 Xray 不支持的协议（GPL-3.0）
 - [Tailscale](https://github.com/tailscale/tailscale)：Tailnet 组网（BSD-3-Clause）
 - [AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)：液态玻璃效果（Apache-2.0）
 - [v2fly geoip](https://github.com/v2fly/geoip) 与 [domain-list-community](https://github.com/v2fly/domain-list-community)：Geo 数据

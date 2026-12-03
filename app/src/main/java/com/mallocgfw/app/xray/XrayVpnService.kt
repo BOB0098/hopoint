@@ -597,11 +597,10 @@ class XrayVpnService : VpnService() {
 
     /**
      * Starts the core for [server] with the routed outbounds (per-app, media,
-     * NODE: rules). When that fails and some routed nodes run in the mihomo
-     * sidecar beside the main node, a refused one (say a Snell version mihomo
-     * rejects) would keep the whole VPN off: start again without them, their
-     * traffic going by the rule's policy (the main node), and say so
-     * ([routedFallbackNotice]). Records what was installed.
+     * NODE: rules). A routed node the core can't run would keep the whole VPN
+     * off, so those are left out before the start, their traffic going by the
+     * rule's policy (the main node), and said so ([routedFallbackNotice]).
+     * Records what was installed.
      */
     private suspend fun startCore(
         server: ServerNode,
@@ -614,8 +613,8 @@ class XrayVpnService : VpnService() {
         ruleRouting: RuleRoutingSetup,
     ) {
         // One reading of the nodes for this start: the routed-outbound checks,
-        // the core (chain check, pin fetch, sidecar listeners, config) and the
-        // tunnel record all use it, with the nodes as it has them.
+        // the core (chain check, pin fetch, config) and the tunnel record all
+        // use it, with the nodes as it has them.
         val servers = AppController.load(applicationContext).servers
         val byId = servers.associateBy { it.id }
         val runServer = byId[server.id] ?: server
@@ -643,7 +642,8 @@ class XrayVpnService : VpnService() {
         // Routed nodes whose pre-proxy chain can't run (a loop or an over-long
         // chain saved by an older version) are left out up front: one of them
         // would fail the whole config, the main node with it.
-        val broken = RoutedOutboundFallback.brokenChains(extras, servers)
+        val broken = RoutedOutboundFallback.brokenChains(extras, servers) +
+            RoutedOutboundFallback.unusableOutbounds(extras)
         val brokenOutbounds = broken.map { it.first }
         val brokenTags = brokenOutbounds.map { it.tag }.toSet()
         val notices = mutableListOf<String>()
@@ -655,32 +655,16 @@ class XrayVpnService : VpnService() {
             }.joinToString("、")
             val reasons = broken.map { (outbound, problem) -> "${outbound.node.name}：$problem" }.distinct().joinToString("；")
             notices += tr(
-                "分流节点的前置代理链无法使用（$reasons），使用它的${kinds}分流暂时改走当前节点，请在节点设置中修改前置代理。",
-                "A routed node's pre-proxy chain can't run ($reasons); its $kinds routes go through the current node for now. Change the pre-proxy in the node's settings.",
-                "Цепочка предварительных прокси узла маршрутизации не работает ($reasons); маршруты ($kinds) пока идут через текущий узел. Измените предварительный прокси в настройках узла.",
+                "分流节点无法使用（$reasons），使用它的${kinds}分流暂时改走当前节点。",
+                "A routed node can't run ($reasons); its $kinds routes go through the current node for now.",
+                "Узел маршрутизации не работает ($reasons); маршруты ($kinds) пока идут через текущий узел.",
             )
             AppLogManager.append(applicationContext, TAG, notices.last())
         }
         val usable = extras - brokenOutbounds.toSet()
         val usableRules = RoutedOutboundFallback.withoutOutbounds(rules, brokenOutbounds)
-        var installed = usable
-        val first = start(usableRules, usable)
-        if (first.isFailure) {
-            val error = first.exceptionOrNull() ?: IllegalStateException()
-            val dropped = RoutedOutboundFallback.sidecarOutbounds(runServer, usable, servers)
-            if (dropped.isEmpty()) throw error
-            val names = dropped.map { it.node.name }.distinct().joinToString("、")
-            AppLogManager.append(applicationContext, TAG, "分流节点启动失败（${error.message.orEmpty()}），去掉 $names 后重试", error)
-            installed = usable - dropped.toSet()
-            // Still failing: the main node itself is the problem; report the first error.
-            start(RoutedOutboundFallback.withoutOutbounds(usableRules, dropped), installed).getOrElse { throw error }
-            notices += tr(
-                "VPN 已连接，但分流节点 $names 无法启动，相关应用、流媒体和规则暂时改走当前节点。",
-                "VPN connected, but the routed node $names couldn't start; the apps, media and rules using it go through the current node for now.",
-                "VPN подключён, но узел маршрутизации $names не запустился; связанные приложения, медиа и правила пока идут через текущий узел.",
-            )
-            AppLogManager.append(applicationContext, TAG, notices.last())
-        }
+        val installed = usable
+        start(usableRules, usable).getOrThrow()
         routedFallbackNotice = notices.takeIf { it.isNotEmpty() }?.joinToString(" ")
         val droppedIds = (extras - installed.toSet()).map { it.node.id }.toSet()
         StreamingMediaManager.markInstalled(

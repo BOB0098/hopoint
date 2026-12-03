@@ -184,14 +184,13 @@ object XrayCoreManager {
         chained: List<PinCandidate>,
         localProxy: LocalProxyAllocation,
         datDir: String,
-        sidecarNodes: List<ServerNode>,
         servers: List<ServerNode>,
     ) {
         if (chained.isEmpty() || !InsecureTlsPinner.hasPending(context, chained.map { it.node })) return
         for (candidate in chained) {
             val front = candidate.front ?: continue
             if (!InsecureTlsPinner.hasPending(context, listOf(candidate.node))) continue
-            val config = runCatching { XrayConfigFactory.buildPinFetchConfig(front, servers, localProxy, sidecarNodes) }
+            val config = runCatching { XrayConfigFactory.buildPinFetchConfig(front, servers, localProxy) }
                 .onFailure { Log.w(TAG, "Unable to build pin fetch config", it) }
                 .getOrNull() ?: continue
             val response = synchronized(coreLock) {
@@ -215,10 +214,9 @@ object XrayCoreManager {
 
     /**
      * What one start runs on, read once: the saved state, and the node and
-     * routed outbounds as that state has them. The chain check, pin fetch,
-     * sidecar listeners and the Xray config all use it, so a pre-proxy changed
-     * mid-start can't leave a sidecar listener bound to one front while the
-     * Xray outbound expects another.
+     * routed outbounds as that state has them. The chain check, pin fetch and
+     * the Xray config all use it, so a pre-proxy changed mid-start can't have
+     * the config built from one front and the outbound from another.
      */
     class StartRun(
         val state: com.mallocgfw.app.model.PersistedAppState,
@@ -261,12 +259,7 @@ object XrayCoreManager {
                 val datDir = prepared.runtimeDir.absolutePath
                 // Fresh random ports and credentials for every run; see LocalProxyRuntime.
                 val localProxy = LocalProxyRuntime.allocate(::freePortsFromCore)
-                // Includes pre-proxy fronts run by the sidecar; same list and order
-                // as the config builder uses, so listener slots match.
-                val sidecarNodes = XrayConfigFactory.sidecarNodesFor(run.server, run.outbounds.map { it.node }, run.servers)
-                // Started before the pin fetch: a chain may go through a sidecar front.
-                SsrRuntimeManager.startIfNeeded(context, sidecarNodes, localProxy).getOrElse { throw it }
-                fetchChainedPins(context, pinCandidates.filter { it.front != null }, localProxy, datDir, sidecarNodes, run.servers)
+                fetchChainedPins(context, pinCandidates.filter { it.front != null }, localProxy, datDir, run.servers)
                 val configJson = buildConfigJson(run, localProxy)
                 _snapshot.value = _snapshot.value.copy(
                     status = XrayCoreStatus.Starting,
@@ -284,7 +277,6 @@ object XrayCoreManager {
                 if (!response.success) {
                     val failureMessage = response.error ?: tr("Xray 启动失败。", "Xray failed to start.", "Не удалось запустить Xray.")
                     Log.e(TAG, "Unable to start Xray: $failureMessage")
-                    SsrRuntimeManager.stopNow()
                     LocalProxyRuntime.clear()
                     _snapshot.value = _snapshot.value.copy(
                         status = XrayCoreStatus.Failed,
@@ -307,7 +299,6 @@ object XrayCoreManager {
                     synchronized(coreLock) {
                         stopInternal()
                     }
-                    SsrRuntimeManager.stopNow()
                     LocalProxyRuntime.clear()
                     _snapshot.value = _snapshot.value.copy(
                         status = XrayCoreStatus.Failed,
@@ -338,7 +329,6 @@ object XrayCoreManager {
                 throw error
             } catch (error: Throwable) {
                 Log.e(TAG, "Unable to start Xray", error)
-                SsrRuntimeManager.stopNow()
                 LocalProxyRuntime.clear()
                 _snapshot.value = _snapshot.value.copy(
                     status = XrayCoreStatus.Failed,
@@ -360,7 +350,6 @@ object XrayCoreManager {
         synchronized(coreLock) {
             stopInternal()
         }
-        SsrRuntimeManager.stopNow()
         LocalProxyRuntime.clear()
         _snapshot.value = _snapshot.value.copy(
             status = if (_snapshot.value.version == null) XrayCoreStatus.Idle else XrayCoreStatus.Ready,

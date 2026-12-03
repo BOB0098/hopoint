@@ -164,7 +164,11 @@ data class ServerNode(
     val favorite: Boolean,
     val rawUri: String,
     val outboundJson: String = "",
-    /** Clash/mihomo proxy map (JSON) for nodes that run in the mihomo sidecar. */
+    /**
+     * A Clash proxy map (JSON) saved by a build that ran a second core. Kept so
+     * such a node is listed with its reason instead of being dropped; nothing
+     * runs it.
+     */
     val mihomoProxyJson: String = "",
     val hiddenUnsupported: Boolean = false,
     val preProxyNodeId: String = "",

@@ -4,63 +4,13 @@ import java.net.InetAddress
 import java.util.Locale
 import org.json.JSONObject
 
-/** One proxy for the mihomo sidecar config (a Clash proxy map). */
-data class MihomoProxy(val name: String, val config: JSONObject) {
-    /**
-     * YAML for the sidecar's `proxies:` list (JSON is valid YAML flow syntax).
-     * A Clash dialer-proxy chain stored under [DIALER_KEY] becomes extra
-     * entries named "<name>-f1", "<name>-f2"… linked by `dialer-proxy`,
-     * every hop of it: a chain longer than [MAX_FRONTS] is refused before it
-     * gets here (MihomoNodes.sidecarRejection), never cut short.
-     */
-    val yamlLines: List<String>
-        get() {
-            val lines = mutableListOf<String>()
-            var current = JSONObject(config.toString()).put("name", name)
-            var hop = 0
-            while (true) {
-                val front = current.optJSONObject(DIALER_KEY)
-                current.remove(DIALER_KEY)
-                if (front == null) {
-                    lines += "  - $current"
-                    return lines
-                }
-                val frontName = "$name-f${++hop}"
-                lines += "  - " + current.put("dialer-proxy", frontName)
-                current = JSONObject(front.toString()).put("name", frontName)
-            }
-        }
-
-    companion object {
-        const val DIALER_KEY = "pb-dialer"
-
-        /** Most fronts a chain may have, for import and for the sidecar config alike. */
-        const val MAX_FRONTS = 8
-
-        /** How many fronts [config] dials through. */
-        fun frontCount(config: JSONObject): Int {
-            var count = 0
-            var hop = config.optJSONObject(DIALER_KEY)
-            while (hop != null) {
-                count++
-                hop = hop.optJSONObject(DIALER_KEY)
-            }
-            return count
-        }
-
-        /** Why a chain this long isn't run. */
-        fun tooLongChain(): String = "前置链超过 $MAX_FRONTS 个前置节点（或循环引用），无法使用"
-    }
-}
-
 /**
- * Decides how a node runs with the bundled cores:
- * - directly in Xray (the usual case),
- * - in the mihomo sidecar ([mihomoProxy]) when Xray can't: protocols Xray
- *   lacks (SSR, TUIC, AnyTLS, Hysteria v1, Snell, Shadowsocks plugins…),
- *   configs Xray 26 refuses (HTTP/2, plain VLESS/Trojan to public hosts,
- *   legacy flows and ciphers) and Hysteria2 without certificate verification,
- * - or not at all ([coreIncompatibility]) when neither core can.
+ * Whether Xray (the only bundled core) can run a node, and why not.
+ *
+ * NodePick ships a single core. Protocols Xray lacks (SSR, TUIC, AnyTLS,
+ * Hysteria v1, Snell, Shadowsocks plugins) and configs Xray 26 refuses
+ * (HTTP/2, plain VLESS/Trojan to public hosts, legacy flows and ciphers) are
+ * reported as unsupported rather than handed to a second core.
  */
 object NodeCompatibility {
     private val XRAY_SS_METHODS = setOf(
@@ -72,24 +22,33 @@ object NodeCompatibility {
     )
     private val VLESS_FLOWS = setOf("", "xtls-rprx-vision", "xtls-rprx-vision-udp443")
     private val REMOVED_TRANSPORTS = setOf("http", "h2", "h3", "quic")
+
+    /** Shown for nodes saved by a build that ran a second core. */
+    const val LEGACY_NODE_REASON = "该节点使用 NodePick 已移除的兼容内核，当前版本仅支持 Xray 原生协议"
+
     private val PRIVATE_DOMAIN_SUFFIXES = listOf("lan", "localdomain", "example", "invalid", "localhost", "test", "local", "home.arpa", "internal")
 
-    /** Why no bundled core can run this node, or null when one can. */
+    /** Why the bundled core can't run this node, or null when it can. */
     fun coreIncompatibility(server: ServerNode): String? {
-        if (mihomoProxy(server) != null) return null
+        // A node that builds an outbound runs, whatever its stored protocol says
+        // (an `ssr://` link carrying a Shadowsocks 2022 cipher is a plain SS node).
+        // The raw outbound is used, not the migrated one: migration swaps
+        // allowInsecure for a pinned certificate, and the check below needs to
+        // see that the node asked to skip verification at all.
+        val outbound = runCatching { ManualNodeFactory.inspectOutbound(server) }.getOrNull()
+        if (outbound != null) return reasonFor(outbound, server)
+        // Data written by an older build: kept, listed, and explained — never dropped.
         if (server.mihomoProxyJson.isNotBlank()) {
-            return runCatching { JSONObject(server.mihomoProxyJson) }.getOrNull()?.let(MihomoNodes::sidecarRejection)
-                ?: "节点配置无法解析"
+            val type = runCatching { JSONObject(server.mihomoProxyJson).optString("type") }.getOrNull()
+            val label = ProxyFormats.normalizedType(type)?.let(ProxyFormats::protocolLabel)
+            return if (label != null) "暂不支持 $label 协议" else LEGACY_NODE_REASON
         }
-        val outbound = runCatching { ManualNodeFactory.inspectOutbound(server) }.getOrNull() ?: return null
-        return reasonFor(outbound)
+        if (ManualNodeFactory.isSsrNode(server)) return "暂不支持 SSR 协议"
+        return null
     }
 
-    /** True when the node runs in the mihomo sidecar rather than in Xray. */
-    fun runsInSidecar(server: ServerNode): Boolean = mihomoProxy(server) != null
-
     /** Why Xray 26 refuses this outbound, or null when it accepts it. */
-    internal fun reasonFor(outbound: JSONObject): String? {
+    internal fun reasonFor(outbound: JSONObject, server: ServerNode? = null): String? {
         val protocol = outbound.optString("protocol").lowercase(Locale.ROOT)
         val stream = outbound.optJSONObject("streamSettings")
         val network = stream?.optString("network").orEmpty().lowercase(Locale.ROOT)
@@ -117,6 +76,17 @@ object NodeCompatibility {
                     return "未加密的 Trojan 不能连接公网服务器（Xray 安全限制）"
                 }
             }
+            "hysteria" -> {
+                // Xray refuses allowInsecure and replaces it with a pinned certificate.
+                // QUIC can't be reached over TCP to fetch one, so a node that asked to
+                // skip verification has no way to run.
+                val tls = stream?.optJSONObject("tlsSettings")
+                val pinned = !tls?.optString("pinnedPeerCertSha256").isNullOrBlank() ||
+                    !tls?.optString("verifyPeerCertByName").isNullOrBlank()
+                if (!pinned && tls?.optBoolean("allowInsecure") == true) {
+                    return "Hysteria2 节点未校验证书，且该传输无法固定证书"
+                }
+            }
             "shadowsocks" -> {
                 val method = user.optString("method").ifBlank { settings.optString("method") }.lowercase(Locale.ROOT)
                 if (method.isNotBlank() && method !in XRAY_SS_METHODS) {
@@ -125,81 +95,6 @@ object NodeCompatibility {
             }
         }
         return null
-    }
-
-    /** The sidecar proxy for a node Xray can't run directly, or null. */
-    fun mihomoProxy(server: ServerNode): MihomoProxy? {
-        val name = sidecarName(server)
-        server.mihomoProxyJson.takeIf { it.isNotBlank() }?.let { raw ->
-            val config = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-            if (config.optString("type").isBlank()) return null
-            // Saved by an older version: re-checked, so a node the sidecar refuses
-            // can't take the whole sidecar (and the VPN) down.
-            val fitted = MihomoNodes.fitForSidecar(config) ?: return null
-            return MihomoProxy(name, fitted.put("name", name))
-        }
-        ManualNodeFactory.ssrEndpointFromServer(server)?.let { return ssrProxy(it, name) }
-        val outbound = runCatching { ManualNodeFactory.inspectOutbound(server) }.getOrNull() ?: return null
-        insecureHysteriaProxy(name, outbound)?.let { return it }
-        if (reasonFor(outbound) == null) return null
-        val converted = MihomoNodes.fromXrayOutbound(outbound, name) ?: return null
-        return MihomoNodes.sanitize(converted, name)?.let { MihomoProxy(name, it) }
-    }
-
-    /** Stable, YAML-safe proxy name for [server] inside the sidecar config. */
-    fun sidecarName(server: ServerNode): String {
-        val key = server.id.ifBlank { server.rawUri.ifBlank { server.name } }
-        return "pb-" + Integer.toHexString(key.hashCode()) + Integer.toHexString(key.reversed().hashCode())
-    }
-
-    internal fun ssrProxy(endpoint: SsrEndpoint, name: String = endpoint.name.ifBlank { "ssr" }): MihomoProxy {
-        val config = JSONObject().apply {
-            put("name", name)
-            put("type", "ssr")
-            put("server", endpoint.server)
-            put("port", endpoint.port)
-            put("cipher", endpoint.method)
-            put("password", endpoint.password)
-            put("obfs", endpoint.obfs)
-            put("protocol", endpoint.protocol)
-            endpoint.obfsParam.takeIf { it.isNotBlank() }?.let { put("obfs-param", it) }
-            endpoint.protocolParam.takeIf { it.isNotBlank() }?.let { put("protocol-param", it) }
-            put("udp", endpoint.udp)
-        }
-        return MihomoProxy(name, config)
-    }
-
-    private fun insecureHysteriaProxy(name: String, outbound: JSONObject): MihomoProxy? {
-        if (outbound.optString("protocol") != "hysteria") return null
-        val stream = outbound.optJSONObject("streamSettings") ?: return null
-        val tls = stream.optJSONObject("tlsSettings") ?: return null
-        val skipVerify = tls.optBoolean("allowInsecure") &&
-            tls.optString("pinnedPeerCertSha256").isBlank() &&
-            tls.optString("verifyPeerCertByName").isBlank()
-        if (!skipVerify) return null
-        val settings = outbound.optJSONObject("settings") ?: return null
-        val hysteria = stream.optJSONObject("hysteriaSettings") ?: JSONObject()
-        val obfsPassword = stream.optJSONObject("finalmask")?.optJSONArray("udp")?.let { masks ->
-            (0 until masks.length()).mapNotNull { masks.optJSONObject(it) }
-                .firstOrNull { it.optString("type") == "salamander" }
-                ?.optJSONObject("settings")?.optString("password")
-        }.orEmpty()
-        val config = JSONObject().apply {
-            put("name", name)
-            put("type", "hysteria2")
-            put("server", settings.optString("address"))
-            put("port", settings.optInt("port"))
-            put("password", hysteria.optString("auth"))
-            tls.optString("serverName").takeIf { it.isNotBlank() }?.let { put("sni", it) }
-            put("skip-cert-verify", true)
-            tls.optJSONArray("alpn")?.takeIf { it.length() > 0 }?.let { put("alpn", it) }
-            if (obfsPassword.isNotBlank()) {
-                put("obfs", "salamander")
-                put("obfs-password", obfsPassword)
-            }
-            put("udp", true)
-        }
-        return MihomoProxy(name, config)
     }
 
     private fun firstEndpoint(settings: JSONObject): JSONObject? {

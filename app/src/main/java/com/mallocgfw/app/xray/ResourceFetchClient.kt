@@ -26,7 +26,9 @@ object ResourceFetchClient {
     }
 
     private const val USER_AGENT = "MallocGFW/0.1"
-    private const val CLASH_META_USER_AGENT = "clash.meta/1.19.34 (mihomo; PurpleBear)"
+    // Panels answer with a Clash-format list only to clients they recognize; the
+    // name is what a Clash Meta client sends, nothing here runs that core.
+    private const val CLASH_META_USER_AGENT = "clash.meta/1.19.34"
     private const val SHADOWROCKET_USER_AGENT = "Shadowrocket/2.2.62 (iPhone; iOS 17.0; Scale/3.00)"
     private const val MAX_REDIRECTS = 5
     private const val MAX_HEADER_BYTES = 64 * 1024

@@ -3,29 +3,15 @@
 PurpleBear includes third-party open source components. Each component remains
 under its own license.
 
-## mihomo
+## Removed in this version: mihomo
 
-- Project: MetaCubeX/mihomo
-- Version: v1.19.34
-- License: GNU General Public License v3.0 only
-- Source: https://github.com/MetaCubeX/mihomo/tree/v1.19.34
-- Release asset: `mihomo-android-arm64-v8-v1.19.34.gz`
-- Release asset SHA-256: `48a71fc6a68e2909587176e0ab7185d8f2fac298fa96ccdacf30ea86ab2359b5`
-- Packaged binary path: `app/src/main/jniLibs/arm64-v8a/libmihomo.so`
-- Packaged binary SHA-256: `1369bebba2b7a6fe971fe6ece0cb5aa18c81e49c89dd8340f43e5e7583d3da36`
+An earlier build bundled `libmihomo.so` (MetaCubeX/mihomo v1.19.34, GPL-3.0-only)
+as a separate process for SSR / SSR-only transports. It has been removed: NodePick
+ships Xray only. No mihomo code, binary or asset remains in this build, so the
+GPL-3.0 text is no longer distributed and `LICENSES/GPL-3.0.txt` was deleted.
 
-PurpleBear uses mihomo as an independent sidecar process for SSR /
-ShadowsocksR compatibility. PurpleBear communicates with it through a local
-SOCKS/Mixed proxy port.
-
-The GPL-3.0 license text is included in:
-
-- `LICENSES/GPL-3.0.txt`
-- `app/src/main/assets/licenses/GPL-3.0.txt`
-
-No local modifications were made to the mihomo source code for this packaged
-binary. The binary was downloaded from the upstream GitHub release listed
-above.
+SSR nodes are still recognized on import so they can be listed with the reason
+they cannot run; nothing executes them.
 
 ## Xray
 

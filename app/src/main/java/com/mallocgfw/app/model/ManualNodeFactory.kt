@@ -18,7 +18,7 @@ enum class LocalNodeProtocol(
     VMESS("vmess", "VMess", "兼容旧订阅体系，支持常见 TCP / WS / gRPC", 443),
     TROJAN("trojan", "Trojan", "基于 TLS 的密码节点，适合伪装成普通 HTTPS", 443),
     SHADOWSOCKS("shadowsocks", "Shadowsocks", "适合传统机场节点，支持 2022 和 AEAD", 8388),
-    SHADOWSOCKSR("shadowsocksr", "SSR", "通过本地 mihomo sidecar 兼容 ShadowsocksR", 8388),
+    SHADOWSOCKSR("shadowsocksr", "SSR", "SSR 协议，当前版本仅支持 Xray 原生协议，无法运行", 8388),
     SOCKS("socks", "SOCKS5", "对接现成 Socks5 代理，通常只支持 TCP / UDP 转发", 1080),
     HTTP("http", "HTTP Proxy", "对接现成 HTTP 代理，通常只适合 TCP", 8080),
     WIREGUARD("wireguard", "WireGuard", "内建 WireGuard 出站，适合直连隧道型节点", 51820),
@@ -145,7 +145,8 @@ object ManualNodeFactory {
         "hysteria2://",
     )
 
-    val protocolOptions = LocalNodeProtocol.entries.toList()
+    /** Protocols that can be created here: SSR is recognized on import but has no Xray outbound. */
+    val protocolOptions = LocalNodeProtocol.entries.filterNot { it == LocalNodeProtocol.SHADOWSOCKSR }
 
     fun supportsShareLink(raw: String): Boolean {
         val trimmed = raw.trim()
@@ -264,7 +265,7 @@ object ManualNodeFactory {
      * over TCP.
      */
     fun insecureTlsTarget(server: ServerNode): TlsPinTarget? {
-        if (server.hiddenUnsupported || isSsrNode(server) || NodeCompatibility.runsInSidecar(server)) return null
+        if (server.hiddenUnsupported || isSsrNode(server)) return null
         val raw = buildRawOutboundConfig(server) ?: return null
         val stream = raw.optJSONObject("streamSettings") ?: return null
         if (stream.optString("security") != "tls") return null
@@ -402,23 +403,18 @@ object ManualNodeFactory {
         }.getOrNull()
     }
 
-    /**
-     * Whether [server] can dial through a pre-proxy. Only Xray nodes can (via
-     * sockopt.dialerProxy); a node run by the mihomo sidecar is reached through a
-     * loopback listener and its own connection is made by mihomo.
-     */
+    /** Whether [server] can dial through a pre-proxy (Xray does it with sockopt.dialerProxy). */
     fun supportsPreProxy(server: ServerNode): Boolean {
-        return !server.hiddenUnsupported && !NodeCompatibility.runsInSidecar(server) && buildOutboundConfig(server) != null
+        return !server.hiddenUnsupported && buildOutboundConfig(server) != null
     }
 
     /**
-     * Whether [server] can run at all, in Xray or in the sidecar. Such a node can
-     * be a pre-proxy (an Xray node dials through its local listener) and can be,
-     * or have, a fallback node (a fallback is just a reconnect).
+     * Whether [server] can run at all. Such a node can be a pre-proxy and can
+     * be, or have, a fallback node (a fallback is just a reconnect).
      */
     fun isRunnable(server: ServerNode): Boolean {
         if (server.hiddenUnsupported || NodeCompatibility.coreIncompatibility(server) != null) return false
-        return NodeCompatibility.runsInSidecar(server) || buildOutboundConfig(server) != null
+        return buildOutboundConfig(server) != null
     }
 
     fun buildServerNode(draft: LocalNodeDraft): ServerNode {
@@ -490,7 +486,8 @@ object ManualNodeFactory {
             LocalNodeProtocol.VMESS -> buildVmessOutbound(draft, address, port)
             LocalNodeProtocol.TROJAN -> buildTrojanOutbound(draft, address, port)
             LocalNodeProtocol.SHADOWSOCKS -> buildShadowsocksOutbound(draft, address, port)
-            LocalNodeProtocol.SHADOWSOCKSR -> SsrMihomoConfigFactory.localSocksOutbound()
+            // SSR has no Xray outbound: recognized, listed, and reported as unsupported.
+            LocalNodeProtocol.SHADOWSOCKSR -> error(tr("暂不支持 SSR 协议。", "SSR isn't supported.", "SSR не поддерживается."))
             LocalNodeProtocol.SOCKS -> buildSocksOutbound(draft, address, port)
             LocalNodeProtocol.HTTP -> buildHttpOutbound(draft, address, port)
             LocalNodeProtocol.WIREGUARD -> buildWireGuardOutbound(draft, address, port)
@@ -1596,9 +1593,9 @@ object ManualNodeFactory {
         )
         val pluginSpec = query["plugin"].orEmpty()
         if (pluginSpec.isBlank()) return baseDraft
-        // Other plugins (obfs, shadow-tls…) run in the mihomo sidecar; see MihomoNodes.
+        // Other plugins (obfs, shadow-tls…) have no Xray equivalent; see ProxyFormats.
         return applyShadowsocksPlugin(baseDraft, pluginSpec)
-            ?: error(tr("Shadowsocks 插件 ${pluginSpec.substringBefore(';')} 需要兼容内核运行。", "Shadowsocks plugin ${pluginSpec.substringBefore(';')} needs the compatibility core.", "Плагину Shadowsocks ${pluginSpec.substringBefore(';')} нужно ядро совместимости."))
+            ?: error(tr("Shadowsocks 插件 ${pluginSpec.substringBefore(';')} 暂不支持，Xray 没有对应的插件实现。", "Shadowsocks plugin ${pluginSpec.substringBefore(';')} isn't supported: Xray has no equivalent.", "Плагин Shadowsocks ${pluginSpec.substringBefore(';')} не поддерживается: в Xray нет аналога."))
     }
 
     private fun parseShadowsocksRDraft(raw: String): LocalNodeDraft {

@@ -34,20 +34,11 @@ data class LocalProxyEndpoint(
     override fun toString(): String = "LocalProxyEndpoint(port=$port, username=$username)"
 }
 
-/**
- * Ports and credentials for every loopback listener of one core run: Xray's
- * SOCKS and HTTP inbounds, and the mihomo sidecar used for SSR nodes.
- */
+/** Ports and credentials for the loopback listeners of one core run: Xray's SOCKS and HTTP inbounds. */
 data class LocalProxyAllocation(
     val socks: LocalProxyEndpoint,
     val http: LocalProxyEndpoint,
-    val ssr: LocalProxyEndpoint,
-    /** Further mihomo sidecar listeners, for runs that use several sidecar nodes. */
-    val extraSidecar: List<LocalProxyEndpoint> = emptyList(),
 ) {
-    /** One loopback listener per sidecar node slot; [ssr] is the first. */
-    val sidecar: List<LocalProxyEndpoint> get() = listOf(ssr) + extraSidecar
-
     companion object {
         /** A throwaway allocation for config previews and tests; never registered. */
         fun ephemeral(): LocalProxyAllocation = LocalProxyRuntime.newAllocation(LocalProxyRuntime::pickFreePorts)
@@ -68,8 +59,6 @@ object LocalProxyRuntime {
     private val RESERVED_PORTS = listOf(1080, 7890, 7891, 10808, 10809, 17891)
     private const val SECRET_BYTES = 24
 
-    /** Sidecar nodes one run can use at once (main node + rule/streaming nodes). */
-    const val SIDECAR_SLOTS = 6
     private val random = SecureRandom()
 
     @Volatile
@@ -88,17 +77,14 @@ object LocalProxyRuntime {
     }
 
     internal fun newAllocation(portPicker: (count: Int, excluded: List<Int>) -> List<Int>): LocalProxyAllocation {
-        val count = 2 + SIDECAR_SLOTS
+        val count = 2
         val ports = portPicker(count, RESERVED_PORTS)
         require(ports.size == count && ports.distinct().size == count && ports.all { it in 1..65535 }) {
             tr("无法分配本地代理端口。", "Couldn't allocate a local proxy port.", "Не удалось выделить локальный порт прокси.")
         }
-        val sidecar = ports.drop(2).map { LocalProxyEndpoint(it, randomSecret(8), randomSecret(SECRET_BYTES)) }
         return LocalProxyAllocation(
             socks = LocalProxyEndpoint(ports[0], randomSecret(8), randomSecret(SECRET_BYTES)),
             http = LocalProxyEndpoint(ports[1], randomSecret(8), randomSecret(SECRET_BYTES)),
-            ssr = sidecar.first(),
-            extraSidecar = sidecar.drop(1),
         )
     }
 

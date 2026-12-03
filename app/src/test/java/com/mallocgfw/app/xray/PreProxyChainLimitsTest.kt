@@ -3,8 +3,6 @@ package com.mallocgfw.app.xray
 import com.mallocgfw.app.core.StateOps
 import com.mallocgfw.app.model.ImportParser
 import com.mallocgfw.app.model.ManualNodeFactory
-import com.mallocgfw.app.model.MihomoImportTestNodes
-import com.mallocgfw.app.model.NodeCompatibility
 import com.mallocgfw.app.model.AppStateStore
 import com.mallocgfw.app.model.PersistedAppState
 import com.mallocgfw.app.model.ProxyMode
@@ -23,8 +21,8 @@ import org.junit.Test
 
 /**
  * Loops and over-long Xray pre-proxy chains: one reading of the chain
- * (XrayConfigFactory.preProxyChain) for outbounds, sidecar listeners and the
- * checks at import and in the settings; never run with a hop left out.
+ * (XrayConfigFactory.preProxyChain) for outbounds and for the checks at
+ * import and in the settings; never run with a hop left out.
  */
 class PreProxyChainLimitsTest {
     private val uuid = "0b4f8e8c-4c8a-4c34-9d36-0d2a5c1d7a11"
@@ -73,22 +71,19 @@ class PreProxyChainLimitsTest {
     }
 
     @Test
-    fun eightFrontsRunEvenWithASidecarLastAndANinthIsRefused() {
-        // The eighth front runs in the sidecar: it gets a listener and an outbound.
-        val servers = chain(8, last = MihomoImportTestNodes.snellNode("snell"))
+    fun eightFrontsRunAndANinthIsRefused() {
+        val servers = chain(8)
         val main = servers.first()
         assertNull(XrayConfigFactory.preProxyChain(main, servers).problem)
-        assertTrue(NodeCompatibility.runsInSidecar(servers.last()))
-        assertEquals(listOf("f8"), XrayConfigFactory.sidecarNodesFor(main, emptyList(), servers).map { it.id })
         val outbounds = JSONObject(XrayConfigFactory.build(main, servers)).getJSONArray("outbounds")
         val byTag = (0 until outbounds.length()).map { outbounds.getJSONObject(it) }.associateBy { it.optString("tag") }
         val tags = generateSequence("proxy") { tag ->
             byTag.getValue(tag).optJSONObject("streamSettings")?.optJSONObject("sockopt")?.optString("dialerProxy")?.takeIf { it.isNotBlank() }
         }.toList()
         assertEquals(9, tags.size)
-        assertEquals("socks", byTag.getValue(tags.last()).getString("protocol"))
+        assertEquals("vless", byTag.getValue(tags.last()).getString("protocol"))
 
-        val tooLong = chain(9, last = MihomoImportTestNodes.snellNode("snell"))
+        val tooLong = chain(9)
         assertTrue(XrayConfigFactory.preProxyChain(tooLong.first(), tooLong).problem!!.contains("8"))
         assertTrue(buildFails(tooLong.first(), tooLong).contains("8"))
         // A ninth front can't be added in the settings either.

@@ -175,7 +175,7 @@ internal fun LocalNodeBuilderScreen(
                         LocalNodeProtocol.SOCKS -> "SOCKS5 不加密，适合上游代理。"
                         LocalNodeProtocol.WIREGUARD -> "按 Xray WireGuard 出站结构写入。"
                         LocalNodeProtocol.HYSTERIA -> "按 Hysteria2 出站结构写入。"
-                        LocalNodeProtocol.SHADOWSOCKSR -> "SSR 通过本地 mihomo sidecar 接入，Xray 会连接本机 SOCKS 端口。"
+                        LocalNodeProtocol.SHADOWSOCKSR -> "SSR 协议当前版本不支持，仅用于识别与展示历史节点。"
                         else -> protocol.subtitle
                     },
                 )
@@ -304,7 +304,7 @@ internal fun LocalNodeBuilderScreen(
                             Spacer(modifier = Modifier.height(12.dp))
                             BooleanSettingRow(
                                 title = "UDP",
-                                subtitle = "允许 mihomo 为 SSR 节点启用 UDP 转发。",
+                                subtitle = "SSR 的 UDP 转发开关（当前版本不支持运行 SSR）。",
                                 checked = draft.ssrUdp,
                                 onCheckedChange = { onDraftChange(draft.copy(ssrUdp = it)) },
                             )

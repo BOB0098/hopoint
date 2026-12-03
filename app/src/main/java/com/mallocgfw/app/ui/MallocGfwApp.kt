@@ -1067,7 +1067,7 @@ fun MallocGfwApp(
     fun openLocalNodeEditor(nodeId: String) {
         val server = servers.firstOrNull { it.id == nodeId } ?: return
         if (server.mihomoProxyJson.isNotBlank()) {
-            runtimeMessage = tr("${server.protocol} 节点由兼容内核运行，暂不支持在 App 内编辑；如需修改，请删除后重新导入。", "${server.protocol} nodes run on the compatibility core and can't be edited in the app. To change one, delete it and import it again.", "Узлы ${server.protocol} работают на ядре совместимости и не редактируются в приложении. Чтобы изменить узел, удалите его и импортируйте снова.")
+            runtimeMessage = tr("${server.protocol} 节点由旧版本保存，当前版本不支持编辑；如需修改，请删除后重新导入。", "${server.protocol} nodes were saved by an older build and can't be edited. To change one, delete it and import it again.", "Узлы ${server.protocol} сохранены старой версией и не редактируются. Чтобы изменить узел, удалите его и импортируйте снова.")
             return
         }
         runCatching {
@@ -2652,6 +2652,7 @@ fun MallocGfwApp(
                         padding = padding,
                         listState = serversListState,
                         sections = serverSections,
+                        unsupportedCount = servers.count { it.hiddenUnsupported },
                         isGroupExpanded = ::isServerGroupExpanded,
                         selectedServerId = selectedServerId,
                         filter = serverFilter,

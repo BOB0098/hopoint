@@ -8,27 +8,23 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Conversions into Clash/mihomo proxy maps.
+ * Parsing of proxy configuration formats.
  *
- * Every format the importer understands ends up either as an Xray outbound or
- * as one of these maps. Maps run in the bundled mihomo sidecar, which covers
- * protocols Xray doesn't have (TUIC, AnyTLS, Hysteria v1, Snell, SSH, Mieru,
- * Shadowsocks plugins…) and the transports Xray 26 removed (HTTP/2, plain
- * VLESS to public hosts, legacy ciphers).
+ * Clash YAML, sing-box JSON, Surge / Loon / Quantumult X lines and
+ * share links all become either an Xray outbound or a neutral key–value map.
+ * This file only *reads* those formats: nothing here runs a proxy core.
+ *
+ * Types Xray cannot run are still recognized, so the importer can report them
+ * as unsupported instead of dropping them silently.
  */
-object MihomoNodes {
-    /** Marks a dialer-proxy front the config doesn't define (see ImportParser.attachDialer). */
-    const val MISSING_FRONT_TYPE = "pb-missing"
-
-    /** Proxy types the bundled mihomo runs (adapter/parser.go), minus non-proxy types. */
+object ProxyFormats {
+    /** Proxy types seen in the supported source formats. */
     val PROXY_TYPES = setOf(
         "ss", "ssr", "socks5", "http", "vmess", "vless", "snell", "trojan", "hysteria", "hysteria2",
         "wireguard", "tuic", "ssh", "mieru", "anytls", "sudoku", "shadowquic", "masque", "trusttunnel",
     )
 
-    /** Keys that point at other proxies or local interfaces; meaningless in the sidecar. */
-    private val DROPPED_KEYS = setOf("dialer-proxy", "interface-name", "routing-mark", "ip-version")
-
+    /** Canonical Clash type name for [raw] (shadowsocks → ss, hy2 → hysteria2 …), or null when unknown. */
     fun normalizedType(raw: String?): String? {
         val type = raw?.trim()?.lowercase(Locale.ROOT) ?: return null
         val canonical = when (type) {
@@ -42,72 +38,6 @@ object MihomoNodes {
         }
         return canonical.takeIf { it in PROXY_TYPES }
     }
-
-    /** A sidecar-ready copy of [map] with [name]; null when mihomo can't run it. */
-    fun sanitize(map: Map<*, *>, name: String): JSONObject? = sanitizeUnchecked(map, name)?.let(::fitForSidecar)
-
-    /**
-     * [map] converted for the sidecar without the [sidecarRejection] checks:
-     * null only when it isn't a proxy mihomo knows at all.
-     */
-    fun sanitizeUnchecked(map: Map<*, *>, name: String): JSONObject? {
-        val type = normalizedType(map["type"]?.toString()) ?: return null
-        val server = map["server"]?.toString()?.trim().orEmpty()
-        if (server.isBlank() && type != "wireguard") return null
-        val network = map["network"]?.toString()?.lowercase(Locale.ROOT).orEmpty()
-        if (type in setOf("vmess", "vless", "trojan") && network !in setOf("", "tcp", "ws", "grpc", "h2", "http", "xhttp")) return null
-        val json = JSONObject()
-        map.forEach { (key, value) ->
-            val k = key?.toString() ?: return@forEach
-            if (k in DROPPED_KEYS || value == null) return@forEach
-            json.put(k, toJsonValue(value))
-        }
-        json.put("type", type)
-        json.put("name", name)
-        if (type in setOf("socks5", "http") && map["type"].toString().lowercase(Locale.ROOT).let { it == "https" || it == "socks5-tls" }) {
-            json.put("tls", true)
-        }
-        return json
-    }
-
-    /**
-     * Why the bundled mihomo refuses [config], or null. Checked against its own
-     * config test (mihomo -t): Snell runs versions 1 to 5 (none means 1).
-     * One refused node fails the whole sidecar, so such a node is shown as
-     * unsupported instead of being offered.
-     */
-    fun sidecarRejection(config: JSONObject): String? {
-        if (MihomoProxy.frontCount(config) > MihomoProxy.MAX_FRONTS) return MihomoProxy.tooLongChain()
-        val own = when (config.optString("type")) {
-            MISSING_FRONT_TYPE -> config.optString("reason").ifBlank { "找不到 ${config.optString("name")}" }
-            "snell" -> {
-                val version = snellVersion(config)
-                if (version == null || version !in 1..5) "兼容内核不支持 Snell 版本 ${config.opt("version")}" else null
-            }
-            else -> null
-        }
-        if (own != null) return own
-        // A dialer-proxy front runs in the same sidecar: refused there, it fails the chain.
-        return config.optJSONObject(MihomoProxy.DIALER_KEY)?.let(::sidecarRejection)?.let { "前置节点：$it" }
-    }
-
-    /**
-     * [config] as the sidecar accepts it, or null when it can't run (see
-     * [sidecarRejection]). Snell 1 and 2 have no UDP and mihomo refuses the
-     * node when udp is on (Surge lines and older imports set it): turned off.
-     */
-    fun fitForSidecar(config: JSONObject): JSONObject? {
-        if (sidecarRejection(config) != null) return null
-        if (config.optString("type") == "snell" && (snellVersion(config) ?: 1) < 3 && config.optBoolean("udp")) {
-            config.put("udp", false)
-        }
-        // The same for each dialer-proxy front of the chain (saved data included).
-        config.optJSONObject(MihomoProxy.DIALER_KEY)?.let { fitForSidecar(it) ?: return null }
-        return config
-    }
-
-    private fun snellVersion(config: JSONObject): Int? =
-        if (!config.has("version") || config.isNull("version")) 1 else config.opt("version").toString().trim().toIntOrNull()
 
     fun protocolLabel(type: String): String = when (type) {
         "ss" -> "SHADOWSOCKS"
@@ -227,7 +157,7 @@ object MihomoNodes {
         }
     }
 
-    /** ss:// links whose plugin only mihomo implements (anything but v2ray-plugin). */
+    /** ss:// links whose plugin Xray has no equivalent for (anything but v2ray-plugin). */
     fun isShadowsocksPluginLink(raw: String): Boolean {
         if (!raw.trim().startsWith("ss://", ignoreCase = true)) return false
         val plugin = linkQuery(raw)["plugin"].orEmpty().substringBefore(';').trim()
@@ -496,190 +426,6 @@ object MihomoNodes {
         return map
     }
 
-    // ----------------------------------------------------- Xray-refused nodes
-
-    /**
-     * Xray outbound → Clash map, used for nodes Xray 26 refuses (HTTP/2,
-     * unencrypted VLESS/Trojan to public hosts, legacy flows and ciphers).
-     * Null when the outbound uses something mihomo doesn't have either.
-     */
-    fun fromXrayOutbound(outbound: JSONObject, name: String): Map<String, Any?>? {
-        val protocol = outbound.optString("protocol").lowercase(Locale.ROOT)
-        val settings = outbound.optJSONObject("settings") ?: return null
-        val endpoint = when {
-            settings.has("address") -> settings
-            else -> settings.optJSONArray("vnext")?.optJSONObject(0) ?: settings.optJSONArray("servers")?.optJSONObject(0)
-        } ?: return null
-        val user = endpoint.optJSONArray("users")?.optJSONObject(0) ?: endpoint
-        val map = linkedMapOf<String, Any?>(
-            "name" to name,
-            "server" to endpoint.optString("address").ifBlank { return null },
-            "port" to endpoint.optInt("port").takeIf { it in 1..65535 },
-            "udp" to true,
-        )
-        if (map["port"] == null) return null
-        when (protocol) {
-            "vless" -> {
-                map["type"] = "vless"
-                map["uuid"] = user.optString("id")
-                // Only Vision survives; legacy XTLS flows fall back to plain TLS.
-                user.optString("flow").takeIf { it.startsWith("xtls-rprx-vision") }?.let { map["flow"] = "xtls-rprx-vision" }
-                user.optString("encryption").takeIf { it.isNotBlank() && it != "none" }?.let { map["encryption"] = it }
-            }
-            "vmess" -> {
-                map["type"] = "vmess"
-                map["uuid"] = user.optString("id")
-                map["alterId"] = user.optInt("alterId", 0)
-                map["cipher"] = user.optString("security").ifBlank { "auto" }
-            }
-            "trojan" -> {
-                map["type"] = "trojan"
-                map["password"] = user.optString("password")
-            }
-            "socks" -> {
-                map["type"] = "socks5"
-                user.optString("user").takeIf { it.isNotBlank() }?.let { map["username"] = it }
-                user.optString("pass").takeIf { it.isNotBlank() }?.let { map["password"] = it }
-            }
-            "http" -> {
-                map["type"] = "http"
-                map.remove("udp")
-                user.optString("user").takeIf { it.isNotBlank() }?.let { map["username"] = it }
-                user.optString("pass").takeIf { it.isNotBlank() }?.let { map["password"] = it }
-                settings.optJSONObject("headers")?.takeIf { it.length() > 0 }?.let { headers ->
-                    map["headers"] = linkedMapOf<String, Any?>().apply { headers.keys().forEach { put(it, headers.optString(it)) } }
-                }
-            }
-            "shadowsocks" -> {
-                map["type"] = "ss"
-                map["cipher"] = user.optString("method").ifBlank { settings.optString("method") }
-                map["password"] = user.optString("password")
-                if (user.optBoolean("uot")) map["udp-over-tcp"] = true
-            }
-            else -> return null
-        }
-        val stream = outbound.optJSONObject("streamSettings") ?: JSONObject()
-        val security = stream.optString("security").lowercase(Locale.ROOT)
-        val sniKey = if (protocol == "trojan" || protocol == "http") "sni" else "servername"
-        when (security) {
-            "tls", "xtls" -> {
-                val tls = stream.optJSONObject("tlsSettings") ?: stream.optJSONObject("xtlsSettings") ?: JSONObject()
-                if (protocol != "trojan") map["tls"] = true
-                tls.optString("serverName").takeIf { it.isNotBlank() }?.let { sni ->
-                    // Mihomo's socks5 has no SNI key: it always sends the server.
-                    if (protocol == "socks") {
-                        if (!sni.equals(map["server"]?.toString(), ignoreCase = true)) return null
-                    } else {
-                        map[sniKey] = sni
-                    }
-                }
-                // Mihomo checks one name; several can't be carried over.
-                val certNames = tls.optString("verifyPeerCertByName").split(",").map(String::trim).filter(String::isNotBlank)
-                if (certNames.size > 1) return null
-                certNames.firstOrNull()?.let { map["name-cert-verify"] = it }
-                tls.optString("fingerprint").takeIf { it.isNotBlank() }?.let { map["client-fingerprint"] = it }
-                tls.optJSONArray("alpn")?.let { alpn -> map["alpn"] = List(alpn.length()) { alpn.optString(it) } }
-                val pin = tls.optString("pinnedPeerCertSha256").replace(":", "").takeIf { it.isNotBlank() }
-                when {
-                    pin != null -> map["fingerprint"] = pin.lowercase(Locale.ROOT)
-                    tls.optBoolean("allowInsecure") -> map["skip-cert-verify"] = true
-                }
-            }
-            "reality" -> {
-                val reality = stream.optJSONObject("realitySettings") ?: return null
-                if (protocol != "trojan") map["tls"] = true
-                reality.optString("serverName").takeIf { it.isNotBlank() }?.let { map[sniKey] = it }
-                map["client-fingerprint"] = reality.optString("fingerprint").ifBlank { "chrome" }
-                map["reality-opts"] = linkedMapOf(
-                    "public-key" to reality.optString("publicKey").ifBlank { reality.optString("password") },
-                    "short-id" to reality.optString("shortId"),
-                )
-            }
-            "", "none" -> if (protocol == "trojan") return null
-            else -> return null
-        }
-        val network = stream.optString("network").lowercase(Locale.ROOT).ifBlank { "tcp" }
-        // SOCKS5 and HTTP proxies run over plain TCP (or TLS) only.
-        if (protocol in setOf("socks", "http") && network !in setOf("tcp", "raw")) return null
-        when (network) {
-            "tcp", "raw" -> {
-                val header = (stream.optJSONObject("tcpSettings") ?: stream.optJSONObject("rawSettings"))
-                    ?.optJSONObject("header")?.optString("type").orEmpty()
-                if (header == "http") return null
-            }
-            "ws" -> {
-                val ws = stream.optJSONObject("wsSettings") ?: JSONObject()
-                map["network"] = "ws"
-                map["ws-opts"] = linkedMapOf<String, Any?>("path" to ws.optString("path").ifBlank { "/" }).apply {
-                    val host = ws.optString("host").ifBlank { ws.optJSONObject("headers")?.optString("Host").orEmpty() }
-                    if (host.isNotBlank()) put("headers", linkedMapOf("Host" to host))
-                }
-            }
-            "httpupgrade" -> {
-                val hu = stream.optJSONObject("httpupgradeSettings") ?: JSONObject()
-                map["network"] = "ws"
-                map["ws-opts"] = linkedMapOf<String, Any?>(
-                    "path" to hu.optString("path").ifBlank { "/" },
-                    "v2ray-http-upgrade" to true,
-                ).apply {
-                    hu.optString("host").takeIf { it.isNotBlank() }?.let { put("headers", linkedMapOf("Host" to it)) }
-                }
-            }
-            "grpc" -> {
-                val grpc = stream.optJSONObject("grpcSettings") ?: JSONObject()
-                map["network"] = "grpc"
-                map["grpc-opts"] = linkedMapOf("grpc-service-name" to grpc.optString("serviceName"))
-            }
-            "http", "h2" -> {
-                val h2 = stream.optJSONObject("httpSettings") ?: JSONObject()
-                map["network"] = "h2"
-                map["h2-opts"] = linkedMapOf<String, Any?>("path" to h2.optString("path").ifBlank { "/" }).apply {
-                    h2.optJSONArray("host")?.let { hosts -> put("host", List(hosts.length()) { hosts.optString(it) }) }
-                }
-            }
-            "xhttp", "splithttp" -> {
-                val x = stream.optJSONObject("xhttpSettings") ?: stream.optJSONObject("splithttpSettings") ?: JSONObject()
-                map["network"] = "xhttp"
-                map["xhttp-opts"] = linkedMapOf<String, Any?>("path" to x.optString("path").ifBlank { "/" }).apply {
-                    x.optString("host").takeIf { it.isNotBlank() }?.let { put("host", it) }
-                    x.optString("mode").takeIf { it.isNotBlank() }?.let { put("mode", it) }
-                }
-            }
-            else -> return null // QUIC, mKCP: mihomo has neither
-        }
-        if (protocol == "shadowsocks") return shadowsocksTransportAsPlugin(map)
-        return map
-    }
-
-    /**
-     * Mihomo's Shadowsocks takes no network / tls keys: a WebSocket (and TLS)
-     * transport is a v2ray-plugin there, as in the share links it came from.
-     * Null when the transport can't be a plugin (TLS without WebSocket, gRPC,
-     * XHTTP …), so the caller knows the conversion would lose it.
-     */
-    private fun shadowsocksTransportAsPlugin(map: LinkedHashMap<String, Any?>): Map<String, Any?>? {
-        val network = map.remove("network")?.toString()
-        val tls = map.remove("tls") == true
-        @Suppress("UNCHECKED_CAST")
-        val ws = map.remove("ws-opts") as? Map<String, Any?>
-        val sni = map.remove("servername")?.toString()
-        map.remove("client-fingerprint")
-        map.remove("alpn")
-        map.remove("fingerprint")
-        val skipCertVerify = map.remove("skip-cert-verify") == true
-        if (network == null && !tls) return map
-        if (network != "ws") return null
-        @Suppress("UNCHECKED_CAST")
-        val host = (ws?.get("headers") as? Map<String, Any?>)?.get("Host")?.toString() ?: sni
-        map["plugin"] = "v2ray-plugin"
-        map["plugin-opts"] = linkedMapOf<String, Any?>("mode" to "websocket", "tls" to tls).apply {
-            host?.takeIf { it.isNotBlank() }?.let { put("host", it) }
-            put("path", ws?.get("path")?.toString() ?: "/")
-            if (skipCertVerify) put("skip-cert-verify", true)
-            if (ws?.get("v2ray-http-upgrade") == true) put("v2ray-http-upgrade", true)
-        }
-        return map
-    }
 
     // ------------------------------------------------ Surge / Loon / QX lines
 

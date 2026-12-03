@@ -858,7 +858,7 @@ internal fun buildNodeParameterRows(server: ServerNode): List<Pair<String, Strin
     server.flow.takeIf { it.isNotBlank() }?.let { rows += "Flow / 附加字段" to it }
     server.rawUri.takeIf { it.isNotBlank() }?.let { rows += "分享链接" to it }
     if (server.mihomoProxyJson.isNotBlank()) {
-        rows += "运行内核" to "mihomo（兼容内核）"
+        rows += "配置状态" to "由旧版本保存，当前版本不可运行"
         runCatching { flattenJsonParameters(prefix = "配置", value = JSONObject(server.mihomoProxyJson), rows = rows) }
         return rows
     }

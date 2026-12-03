@@ -155,7 +155,7 @@ object McpTools {
             ready(tr("查看节点 $id", "Get node $id", "Узел $id")) {
                 val s = state()
                 val node = s.servers.firstOrNull { it.id == id } ?: throw ToolError("Node $id not found.")
-                // Compatibility-core nodes keep a mihomo map; Xray nodes may only keep
+                // Nodes saved by an older build keep a Clash map; Xray nodes may only keep
                 // their share link, so build the outbound the way the core would.
                 val params = node.mihomoProxyJson.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
                     ?: runCatching { ManualNodeFactory.buildOutboundConfig(node) }.getOrNull()
@@ -1221,7 +1221,6 @@ object McpTools {
                 .put("security", node.security)
                 .put("latency_ms", node.latencyMs.takeIf { it > 0 } ?: JSONObject.NULL)
                 .put("download_bytes_per_sec", node.downloadBps.takeIf { it > 0 } ?: JSONObject.NULL)
-                .put("core", if (NodeCompatibility.runsInSidecar(node)) "compatibility" else "xray")
                 .put("pre_proxy_node_id", node.preProxyNodeId.ifBlank { null } ?: JSONObject.NULL)
                 .put("fallback_node_id", node.fallbackNodeId.ifBlank { null } ?: JSONObject.NULL)
                 .put("selected", node.id == s.selectedServerId)

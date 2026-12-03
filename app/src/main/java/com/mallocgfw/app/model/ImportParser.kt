@@ -27,7 +27,7 @@ object ImportParser {
             trimmed.lines().count { it.isNotBlank() } > 1 -> buildPastedPreview(trimmed)
             looksLikeHttpProxyShareLink(trimmed) -> buildLocalPreview(trimmed)
             trimmed.startsWith("http://") || trimmed.startsWith("https://") -> buildSubscriptionPreview(trimmed)
-            ManualNodeFactory.supportsShareLink(trimmed) || MihomoNodes.handlesShareLink(trimmed) -> buildLocalPreview(trimmed)
+            ManualNodeFactory.supportsShareLink(trimmed) || ProxyFormats.handlesShareLink(trimmed) -> buildLocalPreview(trimmed)
             else -> runCatching { buildPastedPreview(trimmed) }.getOrElse {
                 error(tr("当前仅支持 http(s) 订阅，以及 VLESS / VMess / Trojan / Shadowsocks / SSR / SOCKS / HTTP / Hysteria2 单节点导入。", "Only http(s) subscriptions and single VLESS / VMess / Trojan / Shadowsocks / SSR / SOCKS / HTTP / Hysteria2 nodes can be imported.", "Поддерживаются только подписки http(s) и отдельные узлы VLESS / VMess / Trojan / Shadowsocks / SSR / SOCKS / HTTP / Hysteria2."))
             }
@@ -91,153 +91,14 @@ object ImportParser {
     private fun isClashProxyDocument(content: String): Boolean =
         runCatching { (Yaml().load<Any?>(content) as? Map<*, *>)?.get("proxies") is List<*> }.getOrDefault(false)
 
-    /**
-     * [override] fields for nodes from a URI or Base64 provider (Mihomo allows
-     * both). Each node becomes its Clash map (a sidecar node's own map, or one
-     * made from its Xray outbound), gets the fields, and is built again like a
-     * YAML provider's proxy, so a dialer-proxy front is attached (or the node
-     * listed as unsupported) the same way. A node that can't be converted keeps
-     * its settings, unless the override asks for a front: running it without
-     * one could fail to connect, so it is skipped with the reason.
-     */
-    private fun applyProviderOverride(
-        nodes: List<ServerNode>,
-        override: ProviderOverride,
-        groupId: String,
-        sourceLabel: String,
-    ): List<ServerNode> = nodes.mapIndexedNotNull { index, node ->
-        val map = clashMapOf(node)?.takeIf { faithful(it, node, groupId, sourceLabel, index + 1) }
-        val rebuilt = map?.let { parseClashProxyMap(override.apply(it), groupId, sourceLabel, index + 1) }
-            ?.takeIf { sameTransport(it, node) }
-        // DIRECT is no front at all: the node is fine as it is.
-        val needsFront = override.fields["dialer-proxy"]?.toString()?.let { !it.equals("DIRECT", ignoreCase = true) } == true
-        when {
-            rebuilt != null -> rebuilt
-            needsFront -> {
-                skipType("${node.protocol}（无法加上提供者指定的前置代理）")
-                null
-            }
-            else -> node
-        }
-    }
-
-    /**
-     * Whether [map] (the Clash form of [node]) builds the same node again. A
-     * sidecar node's map is its own config; an Xray node's map is converted,
-     * and the conversion can drop what Clash can't say (XHTTP extras, header
-     * obfuscation …): rebuilt from it, the node must have the same outbound.
-     */
-    private fun faithful(map: Map<String, Any?>, node: ServerNode, groupId: String, sourceLabel: String, index: Int): Boolean {
-        if (node.mihomoProxyJson.isNotBlank()) return true
-        val original = outboundShape(node) ?: return false
-        val again = withoutSkipNotes { parseClashProxyMap(map, groupId, sourceLabel, index) } ?: return false
-        return outboundShape(again) == original
-    }
-
-    /** The outbound's settings and stream, without its tag. */
-    private fun outboundShape(node: ServerNode): String? {
-        if (node.mihomoProxyJson.isNotBlank()) return null
-        val outbound = runCatching { ManualNodeFactory.inspectOutbound(node) }.getOrNull() ?: return null
-        return JSONObject()
-            .put("protocol", outbound.optString("protocol"))
-            .put("settings", canonical(outbound.opt("settings")))
-            .put("streamSettings", canonical(outbound.opt("streamSettings")))
-            .toString()
-    }
-
-    private fun canonical(value: Any?): Any? = when (value) {
-        is JSONObject -> JSONObject().apply { value.keys().asSequence().sorted().forEach { put(it, canonical(value.opt(it))) } }
-        is JSONArray -> JSONArray().apply { for (i in 0 until value.length()) put(canonical(value.opt(i))) }
-        else -> value
-    }
-
-    /**
-     * Runs [block] without leaving "unsupported type" or "chain can't run"
-     * notes (a trial parse, not the import's: the real parse adds its own).
-     */
-    private fun <T> withoutSkipNotes(block: () -> T): T {
-        val notes = listOf(skippedTypes.get(), refusedChains.get())
-        val before = notes.map { it.size }
-        try {
-            return block()
-        } finally {
-            notes.zip(before).forEach { (list, size) -> while (list.size > size) list.removeAt(list.lastIndex) }
-        }
-    }
-
-    /** Same transport and TLS as [original], whichever core each runs in. */
-    private fun sameTransport(rebuilt: ServerNode, original: ServerNode): Boolean {
-        fun transport(node: ServerNode) = node.transport.lowercase(Locale.ROOT).let { if (it == "websocket") "ws" else it }
-        fun secured(node: ServerNode) = node.security.uppercase(Locale.ROOT).let { it.contains("TLS") || it.contains("REALITY") }
-        return transport(rebuilt) == transport(original) && secured(rebuilt) == secured(original)
-    }
-
-    private fun clashMapOf(node: ServerNode): Map<String, Any?>? {
-        node.mihomoProxyJson.takeIf { it.isNotBlank() }?.let { raw ->
-            val json = runCatching { JSONObject(raw) }.getOrNull() ?: return null
-            @Suppress("UNCHECKED_CAST")
-            return (jsonToKotlin(json) as Map<String, Any?>).toMutableMap().apply { this["name"] = node.name }
-        }
-        val outbound = runCatching { ManualNodeFactory.inspectOutbound(node) }.getOrNull() ?: return null
-        return MihomoNodes.fromXrayOutbound(outbound, node.name)
-    }
-
-    private fun jsonToKotlin(value: Any?): Any? = when (value) {
-        is JSONObject -> linkedMapOf<String, Any?>().apply { value.keys().forEach { key -> put(key, jsonToKotlin(value.opt(key))) } }
-        is JSONArray -> List(value.length()) { jsonToKotlin(value.opt(it)) }
-        JSONObject.NULL -> null
-        else -> value
-    }
-
     /** Provider content with [override] fields applied to its Clash proxies (re-emitted as JSON). */
     private fun overriddenContent(content: String, override: ProviderOverride): String {
         if (override.fields.isEmpty()) return content
         val root = runCatching { Yaml().load<Any?>(content) as? Map<*, *> }.getOrNull() ?: return content
         val proxies = root["proxies"] as? List<*> ?: return content
         val json = JSONArray()
-        proxies.forEach { item -> (item as? Map<*, *>)?.let { json.put(MihomoNodes.jsonOf(override.apply(it))) } }
+        proxies.forEach { item -> (item as? Map<*, *>)?.let { json.put(ProxyFormats.jsonOf(override.apply(it))) } }
         return JSONObject().put("proxies", json).toString()
-    }
-
-    /**
-     * The proxies a group using this provider (`use:`) picks from: override
-     * fields and renames applied, then the provider's filters, so the group's
-     * first member is the first node the import lists from that provider.
-     */
-    private fun providerCandidates(proxies: List<Map<*, *>>, filter: ProviderFilter, override: ProviderOverride): List<Map<*, *>> =
-        proxies.mapNotNull { proxy ->
-            val name = override.rename(proxy["name"]?.toString().orEmpty())
-            LinkedHashMap<Any?, Any?>(override.apply(proxy)).apply { put("name", name) }.takeIf { filter.keeps(name, it) }
-        }
-
-    /**
-     * [providerCandidates] of downloaded providers, by provider name: a YAML
-     * provider's proxies, or the Clash maps of a URI / Base64 provider's nodes.
-     */
-    private fun downloadedProviderCandidates(parts: List<ProviderContent>, groupId: String, sourceLabel: String): Map<String, List<Map<*, *>>> {
-        // Counted once, when the provider's nodes are parsed for the list.
-        return withoutSkipNotes {
-            parts.filter { it.name.isNotBlank() }.associate { part ->
-                val proxies = runCatching {
-                    if (isClashProxyDocument(part.content)) {
-                        ((Yaml().load<Any?>(part.content) as Map<*, *>)["proxies"] as List<*>).filterIsInstance<Map<*, *>>()
-                    } else {
-                        parseSubscriptionNodes(part.content, groupId = groupId, sourceLabel = sourceLabel).mapIndexed { index, node ->
-                            // As a front it runs in the sidecar: only if its Clash form is the same node.
-                            // Otherwise it keeps its type (filters and exclude-type still see it)
-                            // and, if chosen, lists the main node as unsupported with the reason.
-                            clashMapOf(node)?.takeIf { faithful(it, node, groupId, sourceLabel, index + 1) }
-                                ?: mapOf(
-                                    "name" to node.name,
-                                    "type" to ProviderFilter.clashType(node),
-                                    UNCONVERTIBLE_FRONT to "前置节点 ${node.name} 的连接参数无法完整转换给兼容内核",
-                                )
-                        }
-                    }
-                }.getOrDefault(emptyList())
-                part.name to providerCandidates(proxies, part.filter, part.override)
-            }
-        }
     }
 
     /** Clash `filter` / `exclude-filter` (regexes, "`"-separated) and `exclude-type` ("|"-separated). */
@@ -250,7 +111,7 @@ object ImportParser {
 
         /** A provider proxy as a Clash map, [name] being the name it is listed under. */
         fun keeps(name: String, map: Map<*, *>): Boolean =
-            keeps(name, map["type"]?.toString()?.let { MihomoNodes.normalizedType(it) ?: it.lowercase(Locale.ROOT) }.orEmpty())
+            keeps(name, map["type"]?.toString()?.let { ProxyFormats.normalizedType(it) ?: it.lowercase(Locale.ROOT) }.orEmpty())
 
         private fun keeps(name: String, type: String): Boolean {
             if (include.isNotEmpty() && include.none { it.containsMatchIn(name) }) return false
@@ -264,7 +125,7 @@ object ImportParser {
                 exclude = regexes(provider["exclude-filter"]),
                 excludeTypes = provider["exclude-type"]?.toString().orEmpty().split('|')
                     .map { it.trim().lowercase(Locale.ROOT) }.filter(String::isNotBlank)
-                    .map { MihomoNodes.normalizedType(it) ?: it }.toSet(),
+                    .map { ProxyFormats.normalizedType(it) ?: it }.toSet(),
             )
 
             private fun regexes(raw: Any?): List<Regex> = raw?.toString().orEmpty().split('`')
@@ -493,32 +354,16 @@ object ImportParser {
         skippedTypes.get().clear()
         skippedProviders.get().clear()
         refusedChains.get().clear()
-        // A downloaded provider's proxies may dial through the main config's proxies.
-        val (mainProxies, mainGroups) = if (providerContents.isEmpty()) emptyList<Map<*, *>>() to emptyList() else clashNamesOf(content)
-        // Groups that use a downloaded provider pick their front from it.
-        val previousProviders = clashProviders.get()
-        clashProviders.set(downloadedProviderCandidates(providerContents, sourceId, groupName))
+        ignoredFeatures.get().clear()
         // One list per part: links (pre-proxy, fallback) only point inside their own part.
-        val parsedParts = try { (listOf(ProviderContent(content)) + providerContents).map { part ->
+        val parsedParts = (listOf(ProviderContent(content)) + providerContents).map { part ->
             runCatching {
-                withClashContext(mainProxies, mainGroups) {
-                    if (part.override.fields.isNotEmpty() && !isClashProxyDocument(part.content)) {
-                        // URI / Base64 providers: the same override as a YAML provider gets.
-                        applyProviderOverride(
-                            parseSubscriptionNodes(part.content, groupId = sourceId, sourceLabel = groupName),
-                            part.override,
-                            groupId = sourceId,
-                            sourceLabel = groupName,
-                        )
-                    } else {
-                        parseSubscriptionNodes(overriddenContent(part.content, part.override), groupId = sourceId, sourceLabel = groupName)
-                    }
-                }
+                parseSubscriptionNodes(overriddenContent(part.content, part.override), groupId = sourceId, sourceLabel = groupName)
             }
                 .getOrElse { if (part.content === content) throw it else emptyList() }
                 .map { node -> part.override.rename(node.name).let { if (it == node.name) node else node.copy(name = it) } }
                 .filter(part.filter::keeps)
-        } } finally { clashProviders.set(previousProviders) }
+        }
         val uniqueNodes = withUniqueIdsByPart(parsedParts)
         val skipped = skippedTypes.get().toList()
         val unreadableProviders = skippedProviders.get().toList()
@@ -586,13 +431,21 @@ object ImportParser {
                 sourceValue = sourceValue,
                 hiddenUnsupportedNodeCount = hiddenUnsupportedNodeCount,
                 hiddenReason = firstHiddenReason(nodes),
-            ) + skippedSummary(skipped) + providerSummary(unreadableProviders) + chainSummary(brokenChains),
+            ) + skippedSummary(skipped) + ignoredSummary(ignoredFeatures.get().toList()) +
+                providerSummary(unreadableProviders) + chainSummary(brokenChains),
             hiddenUnsupportedNodeCount = hiddenUnsupportedNodeCount,
         )
     }
 
     /** Proxy entries of a type no bundled core runs, collected while parsing. */
     private val skippedTypes: ThreadLocal<MutableList<String>> = ThreadLocal.withInitial { mutableListOf() }
+
+    /**
+     * Clash-only settings that were dropped on import (port hopping, a
+     * dialer-proxy front that only exists inside the file). Reported in the
+     * summary: the node still runs, but not exactly as the file said.
+     */
+    private val ignoredFeatures: ThreadLocal<MutableList<String>> = ThreadLocal.withInitial { mutableListOf() }
 
     private val skippedProviders: ThreadLocal<MutableList<String>> = ThreadLocal.withInitial { mutableListOf() }
 
@@ -714,6 +567,12 @@ object ImportParser {
         return " 另有 ${types.size} 个节点的协议暂不支持（${types.distinct().take(3).joinToString("、")}）。"
     }
 
+    /** Clash-only settings that were left out, said out loud instead of silently dropped. */
+    private fun ignoredSummary(features: List<String>): String {
+        if (features.isEmpty()) return ""
+        return " ${features.size} 个节点的 Clash 专属设置已忽略（${features.distinct().take(3).joinToString("、")}），这些设置 Xray 无法表达。"
+    }
+
     /** Downloads the HTTP proxy-providers a Clash config points at (inline ones are parsed directly). */
     private suspend fun fetchProviderContents(content: String): List<ProviderContent> {
         if (!Regex("(?m)^proxy-providers\\s*:").containsMatchIn(content)) return emptyList()
@@ -798,7 +657,7 @@ object ImportParser {
     }
 
     /**
-     * Clash/mihomo `fingerprint` pins the server certificate by SHA-256,
+     * Clash `fingerprint` pins the server certificate by SHA-256,
      * which maps to Xray's pinnedPeerCertSha256. Ignore values that are not
      * a SHA-256 hex digest (some configs misuse it for uTLS fingerprints).
      */
@@ -826,10 +685,10 @@ object ImportParser {
         val payload = normalizeSubscriptionPayload(content)
         parseJsonSubscription(payload, groupId, sourceLabel).takeIf { it.isNotEmpty() }?.let { return it }
         parseYamlSubscription(payload, groupId, sourceLabel).takeIf { it.isNotEmpty() }?.let { return it }
-        val wireGuardSections = MihomoNodes.surgeWireGuardSections(payload)
+        val wireGuardSections = ProxyFormats.surgeWireGuardSections(payload)
         return decodeLineBasedSubscription(payload)
             .mapIndexedNotNull { index, raw ->
-                MihomoNodes.surgeWireGuardLine(raw, wireGuardSections)
+                ProxyFormats.surgeWireGuardLine(raw, wireGuardSections)
                     ?.let { parseClashProxyMap(it, groupId, sourceLabel, index + 1) }
                     ?: parseNodeLine(raw, groupId = groupId, sourceLabel = sourceLabel, index = index + 1)
             }
@@ -845,8 +704,8 @@ object ImportParser {
                 val cleaned = trimmed.replace("\\s+".toRegex(), "")
                 runCatching { decodeBase64Flexible(cleaned, tr("订阅内容", "Subscription content", "Содержимое подписки")) }.getOrElse { error ->
                     // Surge / Loon / Quantumult X configs are plain "name = type, …" lines.
-                    val isConf = trimmed.lineSequence().any { MihomoNodes.fromConfLine(it) != null } ||
-                        MihomoNodes.surgeWireGuardSections(trimmed).isNotEmpty()
+                    val isConf = trimmed.lineSequence().any { ProxyFormats.fromConfLine(it) != null } ||
+                        ProxyFormats.surgeWireGuardSections(trimmed).isNotEmpty()
                     if (isConf) trimmed else throw error
                 }
             }
@@ -877,9 +736,9 @@ object ImportParser {
         index: Int,
     ): ServerNode? {
         return when {
-            // Links only mihomo can run (TUIC, AnyTLS, Hysteria v1, WireGuard, SS plugins).
-            MihomoNodes.handlesShareLink(raw) || MihomoNodes.isShadowsocksPluginLink(raw) -> {
-                val map = MihomoNodes.fromShareLink(raw) ?: return null
+            // Links for protocols without an Xray equivalent (TUIC, AnyTLS, Hysteria v1, SS plugins).
+            ProxyFormats.handlesShareLink(raw) || ProxyFormats.isShadowsocksPluginLink(raw) -> {
+                val map = ProxyFormats.fromShareLink(raw) ?: return null
                 parseClashProxyMap(map, groupId, sourceLabel, index)?.let { node ->
                     node.copy(id = "${groupId}_${index}_${stableSuffix(raw)}", rawUri = raw.trim())
                 }
@@ -900,7 +759,7 @@ object ImportParser {
                     ?: run { skipType(raw.substringBefore("://")); null }
             }
             // Surge / Loon / Quantumult X proxy lines.
-            else -> MihomoNodes.fromConfLine(raw)?.let { parseClashProxyMap(it, groupId, sourceLabel, index) }
+            else -> ProxyFormats.fromConfLine(raw)?.let { parseClashProxyMap(it, groupId, sourceLabel, index) }
         }
     }
 
@@ -956,9 +815,7 @@ object ImportParser {
         val nodes = mutableListOf<ServerNode>()
         root.optJSONArray("servers")?.let { nodes += parseSip008Array(it, groupId, sourceLabel) }
         root.optJSONArray("proxies")?.let { proxies ->
-            val maps = (0 until proxies.length()).mapNotNull { proxies.optJSONObject(it)?.toMap() }
-            val groups = root.optJSONArray("proxy-groups")?.let { g -> (0 until g.length()).mapNotNull { g.optJSONObject(it)?.toMap() } }.orEmpty()
-            nodes += withClashContext(maps, groups) { parseClashProxyArray(proxies, groupId, sourceLabel) }
+            nodes += parseClashProxyArray(proxies, groupId, sourceLabel)
         }
         // Xray / v2rayN full config: one node per proxy outbound, named by "remarks".
         val outbounds = root.optJSONArray("outbounds")
@@ -1069,23 +926,7 @@ object ImportParser {
         root: Map<*, *>,
         groupId: String,
         sourceLabel: String,
-    ): List<ServerNode> {
-        val previousProviders = clashProviders.get()
-        val inlineProviders = (root["proxy-providers"] as? Map<*, *>).orEmpty().mapNotNull { (name, provider) ->
-            val payload = (provider as? Map<*, *>)?.get("payload") as? List<*> ?: return@mapNotNull null
-            name.toString() to providerCandidates(
-                payload.filterIsInstance<Map<*, *>>(),
-                ProviderFilter.from(provider),
-                ProviderOverride.from(provider),
-            )
-        }.toMap()
-        clashProviders.set(previousProviders.orEmpty() + inlineProviders)
-        try {
-            return parseYamlRootWithProviders(root, groupId, sourceLabel)
-        } finally {
-            clashProviders.set(previousProviders)
-        }
-    }
+    ): List<ServerNode> = parseYamlRootWithProviders(root, groupId, sourceLabel)
 
     private fun parseYamlRootWithProviders(
         root: Map<*, *>,
@@ -1094,10 +935,8 @@ object ImportParser {
     ): List<ServerNode> {
         val nodes = mutableListOf<ServerNode>()
         (root["servers"] as? List<*>)?.let { nodes += parseSip008List(it, groupId, sourceLabel) }
-        val topProxies = (root["proxies"] as? List<*>).orEmpty().filterIsInstance<Map<*, *>>()
-        val topGroups = (root["proxy-groups"] as? List<*>).orEmpty().filterIsInstance<Map<*, *>>()
         (root["proxies"] as? List<*>)?.let { proxies ->
-            nodes += withClashContext(topProxies, topGroups) { parseClashProxyList(proxies, groupId, sourceLabel) }
+            nodes += parseClashProxyList(proxies, groupId, sourceLabel)
         }
         // Providers with an inline payload; HTTP providers are fetched by fetchProviderContents.
         // Their proxies may dial through the main config's proxies (override.dialer-proxy).
@@ -1113,9 +952,7 @@ object ImportParser {
             val override = ProviderOverride.from(map)
             (map["payload"] as? List<*>)?.let { payload ->
                 val applied = payload.map { (it as? Map<*, *>)?.let(override::apply) ?: it }
-                nodes += withClashContext(topProxies + applied.filterIsInstance<Map<*, *>>(), topGroups) {
-                    parseClashProxyList(applied, groupId, sourceLabel)
-                }
+                nodes += parseClashProxyList(applied, groupId, sourceLabel)
                     .map { node -> node.copy(name = override.rename(node.name)) }
                     .filter(filter::keeps)
             }
@@ -1223,6 +1060,16 @@ object ImportParser {
     ): ServerNode? {
         val type = item.string("type")?.lowercase(Locale.ROOT) ?: return null
         if (type in NON_PROXY_TYPES) return null
+        // Clash-only extras that Xray can't express. Port hopping makes the node
+        // unreachable (the port is part of the link), so it is refused outright;
+        // a dialer-proxy front is reported and the node itself still imported.
+        if (!item.string("ports").isNullOrBlank()) {
+            skipType("$type（端口跳跃）")
+            return null
+        }
+        if (!item.string("dialer-proxy").isNullOrBlank()) {
+            ignoredFeatures.get().add("$type 的前置代理（dialer-proxy）")
+        }
         val draft = runCatching { when (type) {
             "ss", "shadowsocks" -> buildClashShadowsocksDraft(item)
             "ssr", "shadowsocksr" -> buildClashShadowsocksRDraft(item)
@@ -1235,61 +1082,19 @@ object ImportParser {
             "wireguard" -> buildClashWireGuardDraft(item)
             else -> null
         } }.getOrNull()
-        // Prefer Xray; anything it can't run goes to mihomo as the original Clash map.
-        val xrayNode = draft?.takeUnless { needsMihomo(type, item) }?.let { buildImportedNode(it, groupId, sourceLabel, index) }
-        // (SSR already has its own editable node that runs in the sidecar.)
-        if (xrayNode != null && NodeCompatibility.coreIncompatibility(xrayNode) == null &&
-            (ManualNodeFactory.isSsrNode(xrayNode) || !NodeCompatibility.runsInSidecar(xrayNode))
-        ) {
-            return xrayNode
-        }
-        return buildMihomoNode(item, groupId, sourceLabel, index) ?: xrayNode ?: run { skipType(type); null }
+        // One core: a node it can't run is reported as a skipped type, not kept
+        // half-working. Data saved by an older build is handled by
+        // NodeCompatibility, which keeps and explains such nodes instead.
+        val node = draft?.let { buildImportedNode(it, groupId, sourceLabel, index) }
+        if (node != null && NodeCompatibility.coreIncompatibility(node) == null) return node
+        skipType(type)
+        return null
     }
-
-    /** Clash features Xray can't express: port hopping and dialer-proxy chains. */
-    private fun needsMihomo(type: String, item: Map<*, *>): Boolean =
-        (type in setOf("hysteria2", "hy2") && !item.string("ports").isNullOrBlank()) ||
-            !item.string("dialer-proxy").isNullOrBlank()
 
     private val NON_PROXY_TYPES = setOf("direct", "reject", "dns", "pass", "compatible", "select", "url-test", "fallback", "load-balance", "relay")
 
     private fun skipType(type: String) {
         skippedTypes.get().add(type)
-    }
-
-    /** A node that runs in the mihomo sidecar, from a Clash/mihomo proxy map. */
-    private fun buildMihomoNode(
-        item: Map<*, *>,
-        groupId: String,
-        sourceLabel: String,
-        index: Int,
-    ): ServerNode? {
-        val name = item.string("name").orEmpty().ifBlank { "$sourceLabel #$index" }
-        val config = MihomoNodes.sanitize(item, name) ?: return null
-        // Its front can't run in the sidecar: the node can't either.
-        item.string("dialer-proxy")?.let { if (!attachDialer(config, it, depth = 0)) return null }
-        val address = config.optString("server")
-        val type = config.optString("type")
-        return ServerNode(
-            id = "${groupId}_${index}_${stableSuffix(name)}",
-            groupId = groupId,
-            name = name,
-            code = buildCode(address, index),
-            subscription = sourceLabel,
-            region = inferRegion(name, address),
-            latencyMs = 0,
-            protocol = MihomoNodes.protocolLabel(type),
-            security = MihomoNodes.securityLabel(config),
-            transport = MihomoNodes.transportLabel(config),
-            description = if (groupId == LOCAL_GROUP_ID) "本地导入单节点" else "来自订阅组 $sourceLabel",
-            address = address,
-            port = config.opt("port")?.toString().orEmpty(),
-            flow = config.optString("flow").ifBlank { "无" },
-            stable = false,
-            favorite = false,
-            rawUri = "",
-            mihomoProxyJson = config.toString(),
-        )
     }
 
     /**
@@ -1308,139 +1113,6 @@ object ImportParser {
             user.keys().forEach { key -> if (!flat.has(key)) flat.put(key, user.get(key)) }
         }
         return flat
-    }
-
-    /** Clash proxies and proxy-groups of the config being parsed, for dialer-proxy lookups. */
-    private val clashContext = ThreadLocal<Map<String, Map<*, *>>?>()
-
-    private val PROXY_GROUP_TYPES = setOf("select", "url-test", "fallback", "load-balance", "relay")
-
-    /** Key of a provider node's Clash map that couldn't be converted faithfully; its value is the reason. */
-    private const val UNCONVERTIBLE_FRONT = "pb-unconvertible"
-
-    /** A group member whose name is nowhere in the config. */
-    private val NO_MEMBER: Map<*, *> = mapOf("type" to MihomoNodes.MISSING_FRONT_TYPE)
-
-    /** Proxy-provider proxies (inline or downloaded) by provider name, for groups that pick from them (`use:`). */
-    private val clashProviders = ThreadLocal<Map<String, List<Map<*, *>>>?>()
-
-    /**
-     * Runs [block] with [proxies] and [groups] added to the names dialer-proxy
-     * can point at. Adds to an outer context instead of replacing it: a
-     * provider's proxies may point at the main config's proxies (Clash's
-     * `override.dialer-proxy`), so those stay in scope.
-     */
-    private fun <T> withClashContext(proxies: List<Map<*, *>>, groups: List<Map<*, *>>, block: () -> T): T {
-        val previous = clashContext.get()
-        val added = (groups + proxies).mapNotNull { map -> map.string("name")?.let { it to map } }.toMap()
-        clashContext.set(previous.orEmpty() + added)
-        return try { block() } finally { clashContext.set(previous) }
-    }
-
-    /** The top-level proxies and proxy-groups of a Clash config, for [withClashContext]. */
-    private fun clashNamesOf(content: String): Pair<List<Map<*, *>>, List<Map<*, *>>> {
-        if (!Regex("(?m)^(proxies|proxy-groups)\\s*:").containsMatchIn(content)) return emptyList<Map<*, *>>() to emptyList()
-        val root = runCatching { Yaml().load<Any?>(content) as? Map<*, *> }.getOrNull() ?: return emptyList<Map<*, *>>() to emptyList()
-        return (root["proxies"] as? List<*>).orEmpty().filterIsInstance<Map<*, *>>() to
-            (root["proxy-groups"] as? List<*>).orEmpty().filterIsInstance<Map<*, *>>()
-    }
-
-    /**
-     * Embeds the dialer-proxy front node (a proxy, or a group's first member)
-     * as "pb-dialer"; MihomoProxy expands it into a mihomo chain at run time.
-     */
-    /**
-     * A dialer-proxy front that isn't in the config: kept as a marker so the
-     * node is listed as unsupported (MihomoNodes.sidecarRejection) instead of
-     * running without the front it needs.
-     */
-    private fun markMissingFront(config: JSONObject, name: String, reason: String? = null): Boolean {
-        config.put(
-            MihomoProxy.DIALER_KEY,
-            JSONObject().put("type", MihomoNodes.MISSING_FRONT_TYPE).put("name", name).apply { reason?.let { put("reason", it) } },
-        )
-        return true
-    }
-
-    /**
-     * Attaches the dialer-proxy front [frontName] (and its own front) to
-     * [config]. The node needs that front, so it is never silently left out:
-     * - a front the sidecar refuses (MihomoNodes.sidecarRejection) is kept as
-     *   it is, which lists the node as unsupported with the reason, now and
-     *   on every later load;
-     * - a front that can't be determined (a group whose members come from an
-     *   unreadable provider, a type the sidecar doesn't know) is marked the
-     *   same way, with the reason, so the main node stays in the list.
-     * A name that isn't in the config (main config or provider) marks the node
-     * unsupported too ([markMissingFront]); DIRECT means no front.
-     */
-    private fun attachDialer(config: JSONObject, frontName: String, depth: Int): Boolean {
-        if (frontName.equals("DIRECT", ignoreCase = true)) return true
-        var target = clashContext.get()?.get(frontName) ?: return markMissingFront(config, frontName)
-        var hops = 0
-        // A proxy group: its first member, from `proxies:` or else from the
-        // providers it uses (`use:`), like the group's default selection.
-        while (target["server"] == null && (target["proxies"] is List<*> || target["use"] is List<*>) && hops++ < 4) {
-            val groupName = target.string("name") ?: frontName
-            // Mihomo: listed proxies first, then the providers' proxies; the
-            // group's filter picks among provider proxies only, exclude-filter
-            // and exclude-type drop from both.
-            // The group's selection is its default-selected member when that
-            // one is still in the group, else its first member.
-            val groupFilter = ProviderFilter.from(target)
-            val excludes = groupFilter.copy(include = emptyList())
-            val used = (target["use"] as? List<*>).orEmpty().map { it.toString() }
-            val providers = clashProviders.get().orEmpty()
-            // Members by name: null for DIRECT, NO_MEMBER for a name that isn't in the config.
-            val listed = (target["proxies"] as? List<*>).orEmpty().asSequence().map { it.toString() }
-                .filter { excludes.keeps(it, emptyMap<String, Any?>()) }
-                .mapNotNull { name ->
-                    if (name.equals("DIRECT", ignoreCase = true)) return@mapNotNull name to null
-                    val member = clashContext.get()?.get(name) ?: return@mapNotNull name to NO_MEMBER
-                    (name to member).takeIf { excludes.keeps(name, member) }
-                }
-            val provided = used.asSequence().flatMap { providers[it].orEmpty().asSequence() }
-                .map { it.string("name").orEmpty() to it }
-                .filter { (name, member) -> groupFilter.keeps(name, member) }
-            val members = listed + provided
-            val chosen = target.string("default-selected")?.let { wanted -> members.firstOrNull { it.first == wanted } }
-                ?: members.firstOrNull()
-            if (chosen != null && chosen.second == null) return true // DIRECT
-            if (chosen != null && chosen.second === NO_MEMBER) return markMissingFront(config, chosen.first)
-            target = chosen?.second
-                ?: return markMissingFront(
-                    config,
-                    groupName,
-                    reason = when {
-                        used.any { it in providers } -> "前置代理组 $groupName 按其筛选条件没有可用的前置节点"
-                        used.isNotEmpty() -> "前置代理组 $groupName 的节点来自订阅提供者（${used.joinToString("、")}），无法确定前置节点"
-                        else -> "无法从前置代理组 $groupName 确定前置节点"
-                    },
-                )
-        }
-        // A provider node that can't be written for the sidecar as it is.
-        target.string(UNCONVERTIBLE_FRONT)?.let { reason ->
-            return markMissingFront(config, target.string("name") ?: frontName, reason = reason)
-        }
-        if (target["server"] == null && target.string("type")?.lowercase(Locale.ROOT) in PROXY_GROUP_TYPES) {
-            val groupName = target.string("name") ?: frontName
-            return markMissingFront(config, groupName, reason = "无法从前置代理组 $groupName 确定前置节点")
-        }
-        // A real front beyond the limit (DIRECT, checked above and in groups,
-        // adds none). Mihomo has no limit, but a chain this long is almost
-        // surely a loop (A → B → A); it is refused, never run cut short.
-        if (depth >= MihomoProxy.MAX_FRONTS) {
-            return markMissingFront(config, target.string("name") ?: frontName, reason = MihomoProxy.tooLongChain())
-        }
-        val raw = MihomoNodes.sanitizeUnchecked(target, "front")
-            ?: return markMissingFront(config, frontName, reason = "前置节点 $frontName 的类型无法识别")
-        val front = MihomoNodes.fitForSidecar(JSONObject(raw.toString())) ?: run {
-            config.put(MihomoProxy.DIALER_KEY, raw)
-            return true
-        }
-        target.string("dialer-proxy")?.let { if (!attachDialer(front, it, depth + 1)) return false }
-        config.put(MihomoProxy.DIALER_KEY, front)
-        return true
     }
 
     /** One outbound of an Xray / v2rayN JSON config. */
@@ -1473,8 +1145,8 @@ object ImportParser {
         val xrayNode = runCatching { ManualNodeFactory.prefillFromServerNode(probe) }.getOrNull()
             ?.let { buildImportedNode(it.copy(nodeName = name), groupId, sourceLabel, index) }
         if (xrayNode != null && NodeCompatibility.coreIncompatibility(xrayNode) == null) return xrayNode
-        return MihomoNodes.fromXrayOutbound(outbound, name)?.let { buildMihomoNode(it, groupId, sourceLabel, index) }
-            ?: xrayNode ?: run { skipType(protocol); null }
+        skipType(protocol)
+        return null
     }
 
     private fun parseSingBoxOutboundArray(
@@ -1510,11 +1182,11 @@ object ImportParser {
         byTag: Map<String, Map<*, *>> = emptyMap(),
     ): ServerNode? {
         val type = item.string("type")?.lowercase(Locale.ROOT) ?: return null
-        // Shadowsocks over shadow-tls (detour) and plugins: only mihomo runs these.
+        // Shadowsocks over shadow-tls (detour) and plugins: no Xray equivalent.
         val detourType = item.string("detour")?.let(byTag::get)?.string("type")
         val hopping = type == "hysteria2" && (item["server_ports"] as? List<*>)?.isNotEmpty() == true
         if (hopping || (type == "shadowsocks" && (detourType == "shadowtls" || !item.string("plugin").isNullOrBlank()))) {
-            return MihomoNodes.fromSingBox(item, byTag)?.let { parseClashProxyMap(it, groupId, sourceLabel, index) }
+            return ProxyFormats.fromSingBox(item, byTag)?.let { parseClashProxyMap(it, groupId, sourceLabel, index) }
         }
         val draft = runCatching { when (type) {
             "shadowsocks" -> buildSingBoxShadowsocksDraft(item)
@@ -1527,7 +1199,7 @@ object ImportParser {
             "wireguard" -> buildSingBoxWireGuardDraft(item)
             "shadowtls", "direct", "block", "dns", "selector", "urltest" -> return null
             else -> null
-        } }.getOrNull() ?: return MihomoNodes.fromSingBox(item, byTag)?.let { parseClashProxyMap(it, groupId, sourceLabel, index) }
+        } }.getOrNull() ?: return ProxyFormats.fromSingBox(item, byTag)?.let { parseClashProxyMap(it, groupId, sourceLabel, index) }
             ?: run { skipType(type); null }
         return buildImportedNode(draft, groupId, sourceLabel, index)
     }
@@ -1692,7 +1364,7 @@ object ImportParser {
         )
     }
 
-    /** Mihomo's socks5 takes no SNI key: with TLS on, the SNI is the server. */
+    /** Clash's socks5 takes no SNI key: with TLS on, the SNI is the server. */
     private fun buildClashSocksDraft(item: Map<*, *>): LocalNodeDraft? {
         return ManualNodeFactory.applyProtocolDefaults(LocalNodeDraft(), LocalNodeProtocol.SOCKS).copy(
             nodeName = item.string("name").orEmpty(),

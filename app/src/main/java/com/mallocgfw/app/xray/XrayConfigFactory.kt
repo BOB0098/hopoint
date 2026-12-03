@@ -3,7 +3,6 @@ package com.mallocgfw.app.xray
 import com.mallocgfw.app.model.DnsInput
 import com.mallocgfw.app.model.ManualNodeFactory
 import com.mallocgfw.app.model.NodeCompatibility
-import com.mallocgfw.app.model.SsrMihomoConfigFactory
 import com.mallocgfw.app.model.AppGeoRoutingRegion
 import com.mallocgfw.app.model.AppLanguage
 import com.mallocgfw.app.model.RuleSourceManager
@@ -103,11 +102,9 @@ object XrayConfigFactory {
             put(
                 "outbounds",
                 JSONArray().apply {
-                    // Nodes that run in the mihomo sidecar, each on its own listener slot.
-                    val sidecarNodes = sidecarNodesFor(node, additionalOutbounds.map { it.node }, availableServers)
-                    buildOutboundChain(node, "proxy", availableServers, localProxy, sidecarNodes).forEach(::put)
+                    buildOutboundChain(node, "proxy", availableServers).forEach(::put)
                     additionalOutbounds.forEach { outbound ->
-                        buildOutboundChain(outbound.node, outbound.tag, availableServers, localProxy, sidecarNodes).forEach(::put)
+                        buildOutboundChain(outbound.node, outbound.tag, availableServers).forEach(::put)
                     }
                     tailscale?.let { put(tailscaleOutbound(it)) }
                     put(JSONObject().apply {
@@ -205,11 +202,9 @@ object XrayConfigFactory {
             put(
                 "outbounds",
                 JSONArray().apply {
-                    // Nodes that run in the mihomo sidecar, each on its own listener slot.
-                    val sidecarNodes = sidecarNodesFor(node, additionalOutbounds.map { it.node }, availableServers)
-                    buildOutboundChain(node, "proxy", availableServers, localProxy, sidecarNodes).forEach(::put)
+                    buildOutboundChain(node, "proxy", availableServers).forEach(::put)
                     additionalOutbounds.forEach { outbound ->
-                        buildOutboundChain(outbound.node, outbound.tag, availableServers, localProxy, sidecarNodes).forEach(::put)
+                        buildOutboundChain(outbound.node, outbound.tag, availableServers).forEach(::put)
                     }
                     tailscale?.let { put(tailscaleOutbound(it)) }
                     magicDnsUpstream?.let { upstream -> magicDnsOutbounds(upstream, tailscale).forEach(::put) }
@@ -894,22 +889,6 @@ object XrayConfigFactory {
     }
 
     /**
-     * Nodes that run in the mihomo sidecar for one run, in listener-slot order:
-     * the node, the routed outbounds, then pre-proxy fronts of their chains.
-     * The core manager starts the sidecar from the same list, so slots match.
-     */
-    fun sidecarNodesFor(
-        node: ServerNode,
-        additional: List<ServerNode>,
-        availableServers: List<ServerNode>,
-    ): List<ServerNode> {
-        // The same chains buildOutboundChain builds, so every front that
-        // runs in the sidecar gets a listener.
-        val fronts = (listOf(node) + additional).flatMap { root -> preProxyChain(root, availableServers).fronts }
-        return SsrMihomoConfigFactory.sidecarNodes(node, additional + fronts)
-    }
-
-    /**
      * A minimal config that only runs [front] (with its own pre-proxy chain)
      * behind the authenticated SOCKS inbound of [localProxy]. Used briefly
      * before the real start to fetch the certificate of a node that sits
@@ -919,7 +898,6 @@ object XrayConfigFactory {
         front: ServerNode,
         availableServers: List<ServerNode>,
         localProxy: LocalProxyAllocation,
-        sidecarNodes: List<ServerNode> = emptyList(),
     ): String {
         return JSONObject().apply {
             put("log", JSONObject().put("loglevel", "warning"))
@@ -928,33 +906,28 @@ object XrayConfigFactory {
             put(
                 "outbounds",
                 JSONArray().apply {
-                    // The first outbound is the default one. A front run by the sidecar is
-                    // reached through its listener, so the sidecar must already be up.
-                    buildOutboundChain(front, "proxy", availableServers, localProxy, sidecarNodes).forEach(::put)
+                    // The first outbound is the default one.
+                    buildOutboundChain(front, "proxy", availableServers).forEach(::put)
                 },
             )
         }.toString(2)
     }
 
-    private val probeAllocation by lazy { LocalProxyAllocation.ephemeral() }
-
     /**
      * The outbounds of [node] and its pre-proxy chain, tagged "proxy" first,
      * for a latency probe in a separate core (LatencyProbeClient). Null when
-     * the probe can't stand in for the real run: a node or front that runs in
-     * the mihomo sidecar (its listener only exists while that sidecar does),
+     * the probe can't stand in for the real run: a node the core can't run,
      * a chain that can't run, or settings the outbound can't be built from.
      */
     fun buildProbeOutbounds(node: ServerNode, availableServers: List<ServerNode>): String? {
         val chain = preProxyChain(node, availableServers)
         if (chain.problem != null) return null
-        if ((listOf(node) + chain.fronts).any { NodeCompatibility.runsInSidecar(it) }) return null
+        if ((listOf(node) + chain.fronts).any { NodeCompatibility.coreIncompatibility(it) != null }) return null
         return runCatching {
             JSONObject().put(
                 "outbounds",
                 JSONArray().apply {
-                    // No sidecar node in this chain, so the allocation is never read.
-                    buildOutboundChain(node, "proxy", availableServers, probeAllocation, emptyList()).forEach(::put)
+                    buildOutboundChain(node, "proxy", availableServers).forEach(::put)
                 },
             ).toString()
         }.getOrNull()
@@ -963,18 +936,11 @@ object XrayConfigFactory {
     private fun proxyOutbound(
         node: ServerNode,
         tag: String,
-        localProxy: LocalProxyAllocation,
-        sidecarNodes: List<ServerNode>,
     ): JSONObject {
-        // Nodes Xray can't run (see NodeCompatibility) live in the mihomo sidecar;
-        // point the outbound at that node's authenticated loopback listener. The
-        // sidecar is started from the same node list, so the two never disagree.
-        val outbound = if (NodeCompatibility.runsInSidecar(node)) {
-            SsrMihomoConfigFactory.localSocksOutbound(SsrMihomoConfigFactory.endpointFor(node, sidecarNodes, localProxy))
-        } else {
-            NodeCompatibility.coreIncompatibility(node)?.let { reason -> error("${node.name}：$reason。") }
-            ManualNodeFactory.buildOutboundConfig(node)
-        }
+        // One core: a node it can't run is refused here, with the reason, rather
+        // than pointed at a listener that would not exist.
+        NodeCompatibility.coreIncompatibility(node)?.let { reason -> error("${node.name}：$reason。") }
+        val outbound = ManualNodeFactory.buildOutboundConfig(node)
         return outbound?.apply {
             put("tag", tag)
         } ?: error(tr("当前节点缺少可用的 Xray 出站配置。", "The current node has no usable Xray outbound config.", "У текущего узла нет пригодной исходящей конфигурации Xray."))
@@ -984,20 +950,18 @@ object XrayConfigFactory {
         node: ServerNode,
         tag: String,
         availableServers: List<ServerNode>,
-        localProxy: LocalProxyAllocation,
-        sidecarNodes: List<ServerNode>,
     ): List<JSONObject> {
         val chain = preProxyChain(node, availableServers)
         // A loop or an over-long chain never runs with a hop left out.
         chain.problem?.let { error("${node.name}：$it") }
         return buildList {
-            var outbound = proxyOutbound(node, tag, localProxy, sidecarNodes)
+            var outbound = proxyOutbound(node, tag)
             var outboundTag = tag
             add(outbound)
             chain.fronts.forEach { front ->
                 val frontTag = "${outboundTag}_pre_${front.id.takeLast(6)}"
                 attachDialerProxy(outbound, frontTag)
-                outbound = proxyOutbound(front, frontTag, localProxy, sidecarNodes)
+                outbound = proxyOutbound(front, frontTag)
                 outboundTag = frontTag
                 add(outbound)
             }
@@ -1008,7 +972,7 @@ object XrayConfigFactory {
      * A node's pre-proxy chain: its fronts in dial order (nearest the node
      * first), or why it can't run ([problem]: a loop, or more than
      * [MAX_CHAIN_LENGTH] fronts). The one reading of the chain for the
-     * outbounds, the sidecar listeners, the tunnel's node set and the checks
+     * outbounds, the tunnel's node set and the checks
      * when a pre-proxy is set or imported.
      */
     data class PreProxyChain(val fronts: List<ServerNode>, val problem: String? = null)
@@ -1053,9 +1017,8 @@ object XrayConfigFactory {
         val targetId = node.preProxyNodeId.trim()
         if (targetId.isBlank()) return NextPreProxy.None
         // The node itself must be an Xray node (it dials through the front with
-        // dialerProxy); the front may run anywhere, including the mihomo sidecar,
-        // whose loopback listener is an ordinary SOCKS outbound here. Saved
-        // links of other nodes are cleared on load (StateOps.normalizeNodeLinks).
+        // dialerProxy), and so must the front. Saved links of other nodes are
+        // cleared on load (StateOps.normalizeNodeLinks).
         if (!ManualNodeFactory.supportsPreProxy(node)) return NextPreProxy.None
         val target = availableServers.firstOrNull { it.id == targetId }
             ?: return NextPreProxy.Unusable(

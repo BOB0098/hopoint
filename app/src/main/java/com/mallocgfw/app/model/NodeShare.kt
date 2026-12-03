@@ -23,9 +23,10 @@ object NodeShare {
 
     fun of(node: ServerNode): Shared? {
         node.rawUri.trim().takeIf { it.contains("://") && '\n' !in it }?.let { return Shared(it, Kind.Link) }
+        // Saved by a build that ran a second core: shared as the map it was stored as.
         if (node.mihomoProxyJson.isNotBlank()) {
-            val proxy = NodeCompatibility.mihomoProxy(node) ?: return null
-            return Shared("proxies:\n" + proxy.yamlLines.joinToString("\n") + "\n", Kind.ClashYaml)
+            val raw = runCatching { JSONObject(node.mihomoProxyJson) }.getOrNull() ?: return null
+            return Shared("proxies:\n  - $raw\n", Kind.ClashYaml)
         }
         val outbound = runCatching { ManualNodeFactory.inspectOutbound(node) }.getOrNull() ?: return null
         writtenLink(node, outbound)?.let { return Shared(it, Kind.Link) }

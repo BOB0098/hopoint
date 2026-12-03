@@ -219,16 +219,6 @@
             android:name=".mcp.McpApprovalReceiver"
             android:exported="false" />
 
-        <!-- Remote panel: runs only while the user has it switched on. -->
-        <service
-            android:name=".panel.PanelService"
-            android:exported="false"
-            android:foregroundServiceType="specialUse">
-            <property
-                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="User-enabled read-only web page that shows this app's connection list and traffic statistics to the user's own computer on the same Wi-Fi or tailnet; shows a persistent notification with a stop button while running." />
-        </service>
-
         <!-- Auto by Wi-Fi: runs only while the user has it switched on. -->
         <service
             android:name=".wifi.WifiRuleService"

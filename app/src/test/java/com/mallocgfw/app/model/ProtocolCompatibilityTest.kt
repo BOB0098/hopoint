@@ -76,20 +76,17 @@ class ProtocolCompatibilityTest {
         val mask = proxy(node).getJSONObject("streamSettings").getJSONObject("finalmask").getJSONArray("udp").getJSONObject(0)
         assertEquals("salamander", mask.getString("type"))
         assertEquals("ob123", mask.getJSONObject("settings").getString("password"))
-        assertNull("pinned Hysteria2 stays in Xray", NodeCompatibility.mihomoProxy(node))
+        assertNull("pinned Hysteria2 stays in Xray", NodeCompatibility.coreIncompatibility(node))
     }
 
     @Test
-    fun hysteria2WithoutVerificationRunsInTheSidecar() {
+    fun hysteria2WithoutVerificationIsReportedUnsupported() {
         val node = ManualNodeFactory.buildNodeFromShareLink(
             "hy2://pw@example.com:443?sni=example.com&insecure=1&obfs=salamander&obfs-password=ob123#h",
         )
-        val proxy = assertNotNullAnd(NodeCompatibility.mihomoProxy(node))
-        val config = proxy.config
-        assertEquals("hysteria2", config.getString("type"))
-        assertTrue(config.getBoolean("skip-cert-verify"))
-        assertEquals("salamander", config.getString("obfs"))
-        assertNull(NodeCompatibility.coreIncompatibility(node))
+        // Xray refuses allowInsecure; saying so at import beats failing at connect time.
+        val reason = NodeCompatibility.coreIncompatibility(node)
+        assertTrue(reason.orEmpty(), "证书" in reason.orEmpty())
     }
 
     @Test
@@ -103,30 +100,26 @@ class ProtocolCompatibilityTest {
             "s.json",
             """{"outbounds":[{"type":"hysteria2","tag":"s","server":"example.com","server_port":443,"password":"pw","obfs":{"type":"salamander","password":"ob2"},"tls":{"enabled":true,"server_name":"example.com","insecure":true}}]}""",
         ).single()
-        assertEquals("ob2", NodeCompatibility.mihomoProxy(sing)!!.config.getString("obfs-password"))
+        // The sing-box sample skips certificate verification, which Xray refuses.
+        assertTrue(NodeCompatibility.coreIncompatibility(sing).orEmpty(), "证书" in NodeCompatibility.coreIncompatibility(sing).orEmpty())
     }
 
     @Test
-    fun nodesXray26RefusesRunInMihomoInstead() {
+    fun nodesXray26RefusesAreReported() {
         fun node(link: String) = ManualNodeFactory.buildNodeFromShareLink(link)
-        val refused = listOf(
-            "vless://$uuid@example.com:443?security=tls&sni=example.com&type=http&path=%2F#h2",
-            "vless://$uuid@example.com:443?security=tls&sni=example.com&flow=xtls-rprx-direct#x",
-            "vless://$uuid@example.com:80?security=none&type=tcp#plain",
-            "ss://" + Base64.getUrlEncoder().withoutPadding().encodeToString("none:pw".toByteArray()) + "@example.com:8388#n",
+        val refused = mapOf(
+            "vless://$uuid@example.com:443?security=tls&sni=example.com&type=http&path=%2F#h2" to "HTTP/2",
+            "vless://$uuid@example.com:443?security=tls&sni=example.com&flow=xtls-rprx-direct#x" to "XTLS",
+            "vless://$uuid@example.com:80?security=none&type=tcp#plain" to "未加密",
+            "ss://" + Base64.getUrlEncoder().withoutPadding().encodeToString("none:pw".toByteArray()) + "@example.com:8388#n" to "加密方式",
         )
-        refused.forEach { link ->
-            val n = node(link)
-            assertNull(link, NodeCompatibility.coreIncompatibility(n))
-            assertNotNull(link, NodeCompatibility.mihomoProxy(n))
+        refused.forEach { (link, expected) ->
+            val reason = NodeCompatibility.coreIncompatibility(node(link))
+            assertTrue("$link → ${reason.orEmpty()}", reason.orEmpty().contains(expected))
         }
-        val h2 = NodeCompatibility.mihomoProxy(node(refused[0]))!!.config
-        assertEquals("h2", h2.getString("network"))
-        val legacy = NodeCompatibility.mihomoProxy(node(refused[1]))!!.config
-        assertTrue("legacy XTLS flow is dropped", !legacy.has("flow"))
         // Private hosts and REALITY + gRPC stay in Xray.
-        assertNull(NodeCompatibility.mihomoProxy(node("vless://$uuid@192.168.1.10:80?security=none&type=tcp#lan")))
-        assertNull(NodeCompatibility.mihomoProxy(node("vless://$uuid@example.com:443?security=reality&sni=www.apple.com&pbk=ikI19Th3L8St5Pdf4OX8QMP9V4gEGx_Zgg-Q8LLi6zI&sid=6ba8&type=grpc&serviceName=g#rg")))
+        assertNull(NodeCompatibility.coreIncompatibility(node("vless://$uuid@192.168.1.10:80?security=none&type=tcp#lan")))
+        assertNull(NodeCompatibility.coreIncompatibility(node("vless://$uuid@example.com:443?security=reality&sni=www.apple.com&pbk=ikI19Th3L8St5Pdf4OX8QMP9V4gEGx_Zgg-Q8LLi6zI&sid=6ba8&type=grpc&serviceName=g#rg")))
     }
 
     @Test
@@ -138,9 +131,9 @@ class ProtocolCompatibilityTest {
                 "vless://$uuid@example.com:443?security=tls&sni=example.com&type=http#h2",
             ).joinToString("\n"),
         )
-        // QUIC transport can't run anywhere: reported, not silently imported as TCP.
-        assertTrue(preview.summary, "quic" in preview.summary)
-        assertEquals(listOf("h2"), preview.nodes.filter { !it.hiddenUnsupported }.map { it.name })
+        // Both transports were removed from Xray: refused, not silently imported as TCP.
+        assertTrue(preview.summary, "quic" in preview.summary || "协议暂不支持" in preview.summary)
+        assertEquals(emptyList<String>(), preview.nodes.filter { !it.hiddenUnsupported }.map { it.name })
     }
 
     @Test

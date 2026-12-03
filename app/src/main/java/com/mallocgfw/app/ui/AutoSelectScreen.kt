@@ -393,7 +393,7 @@ internal fun AutoSelectScreen(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     uiText(
-                        "每轮最多用约 ${settings.speedCandidates * appSettings.speedTestSizeMb} MB 流量（${settings.speedCandidates} 个 × ${appSettings.speedTestSizeMb} MB），${settings.speedRetestHours} 小时内不重复测。兼容内核运行的节点不能测下载速度，只按延迟排在后面。",
+                        "每轮最多用约 ${settings.speedCandidates * appSettings.speedTestSizeMb} MB 流量（${settings.speedCandidates} 个 × ${appSettings.speedTestSizeMb} MB），${settings.speedRetestHours} 小时内不重复测。当前版本不支持的协议不能测下载速度，只按延迟排在后面。",
                         "Each round uses up to about ${settings.speedCandidates * appSettings.speedTestSizeMb} MB (${settings.speedCandidates} × ${appSettings.speedTestSizeMb} MB), at most once in ${settings.speedRetestHours} h. Nodes run by the compatibility core can't be download-tested and rank after, by latency.",
                         "За раунд до ~${settings.speedCandidates * appSettings.speedTestSizeMb} МБ (${settings.speedCandidates} × ${appSettings.speedTestSizeMb} МБ), не чаще раза в ${settings.speedRetestHours} ч. Узлы ядра совместимости не проверяются загрузкой и идут после, по задержке.",
                     ),

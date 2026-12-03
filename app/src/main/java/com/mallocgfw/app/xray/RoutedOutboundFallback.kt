@@ -1,37 +1,29 @@
 package com.mallocgfw.app.xray
 
+import com.mallocgfw.app.model.NodeCompatibility
 import com.mallocgfw.app.model.ServerNode
 import com.mallocgfw.app.model.XrayNamedOutbound
 import com.mallocgfw.app.model.XrayRoutingRule
 
 /**
- * Nodes Xray can't run (Snell, TUIC, SSR …) all go into one mihomo sidecar,
- * the main node's included. A routed node (per-app, media, NODE: rule) that
- * the sidecar refuses would fail the whole start and keep the main node off
- * too. When a start fails, the VPN service tries again without those routed
- * outbounds; their traffic then follows the rule's policy (the main node).
+ * Routed outbounds (per-app, media, NODE: rule) that can't run would fail the
+ * whole start and keep the main node off too. They are left out before the
+ * start; their traffic then follows the rule's policy (the main node).
  */
 object RoutedOutboundFallback {
     /**
-     * The routed outbounds that put a node into the sidecar beyond what the
-     * main node (and its pre-proxy chain) needs there.
+     * Routed outbounds the one bundled core can't run: an unsupported protocol
+     * (SSR, TUIC, a legacy cipher …), or a node saved by a build that ran a
+     * second core. The reason is shown to the user, never silently swallowed.
      */
-    fun sidecarOutbounds(
-        server: ServerNode,
-        extras: List<XrayNamedOutbound>,
-        servers: List<ServerNode>,
-    ): List<XrayNamedOutbound> {
-        val mainSidecar = XrayConfigFactory.sidecarNodesFor(server, emptyList(), servers).map { it.id }.toSet()
-        return extras.filter { extra ->
-            XrayConfigFactory.sidecarNodesFor(server, listOf(extra.node), servers).any { it.id !in mainSidecar }
+    fun unusableOutbounds(extras: List<XrayNamedOutbound>): List<Pair<XrayNamedOutbound, String>> =
+        extras.mapNotNull { extra ->
+            NodeCompatibility.coreIncompatibility(extra.node)?.let { extra to it }
         }
-    }
 
     /**
      * Routed outbounds whose pre-proxy chain can't run (a loop or an
-     * over-long chain saved by an older version), with the reason. Left out
-     * before the start: one of them would fail the whole config and keep the
-     * main node off too.
+     * over-long chain saved by an older version), with the reason.
      */
     fun brokenChains(extras: List<XrayNamedOutbound>, servers: List<ServerNode>): List<Pair<XrayNamedOutbound, String>> =
         extras.mapNotNull { extra -> XrayConfigFactory.preProxyChain(extra.node, servers).problem?.let { extra to it } }

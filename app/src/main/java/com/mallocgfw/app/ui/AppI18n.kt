@@ -416,7 +416,7 @@ private fun translateImportText(raw: String, language: ResolvedLanguage): String
         if (ru) " Ссылка содержит подпись со сроком действия, импортирован статический снимок без обновлений."
         else " This link has a time-limited signature, so it was imported as a static snapshot and won't refresh.",
     )
-    // Nodes no bundled core runs (ImportParser skippedSummary) and sidecar messages.
+    // Nodes no bundled core runs (ImportParser skippedSummary).
     text = Regex("（暂不支持 (\\S+) 传输方式）").replace(text) { m ->
         if (ru) " (транспорт ${m.groupValues[1]} не поддерживается)" else " (unsupported ${m.groupValues[1]} transport)"
     }
@@ -435,13 +435,9 @@ private fun translateImportText(raw: String, language: ResolvedLanguage): String
         if (ru) "Нет доступных узлов: у ${m.groupValues[1]} узлов неподдерживаемый протокол ($list)."
         else "No usable nodes: ${m.groupValues[1]} node${if (m.groupValues[1] == "1") " uses an" else "s use"} unsupported protocol ($list)."
     }
-    text = Regex("^(.+) 节点由兼容内核运行，暂不支持在 App 内编辑；如需修改，请删除后重新导入。$").replace(text) { m ->
-        if (ru) "Узлы ${m.groupValues[1]} работают через совместимое ядро и не редактируются в приложении; удалите и импортируйте заново."
-        else "${m.groupValues[1]} nodes run in the compatibility core and can't be edited in the app. Delete and import again to change them."
-    }
-    text = Regex("同时使用的兼容内核节点过多（最多 (\\d+) 个），请减少分流规则里的此类节点。").replace(text) { m ->
-        if (ru) "Слишком много узлов совместимого ядра одновременно (не более ${m.groupValues[1]}); уберите часть из правил маршрутизации."
-        else "Too many compatibility-core nodes at once (up to ${m.groupValues[1]}). Use fewer of them in routing rules."
+    text = Regex("^(.+) 节点由旧版本保存，当前版本不支持编辑；如需修改，请删除后重新导入。$").replace(text) { m ->
+        if (ru) "Узлы ${m.groupValues[1]} сохранены старой версией и не редактируются; удалите и импортируйте заново."
+        else "${m.groupValues[1]} nodes were saved by an older build and can't be edited. Delete and import again to change them."
     }
     text = text.replace("节点配置无法解析", if (ru) "не удалось разобрать конфигурацию узла" else "the node config can't be parsed")
     if (text == raw) return null
@@ -466,7 +462,6 @@ private val englishText = mapOf(
     "服务端设置了 seed 时填写。" to "Fill in when the server sets a seed.",
     "订阅地址返回的是网页而不是节点列表，请确认复制的是订阅链接（而不是订阅页面地址）。" to "The subscription address returned a web page, not a node list. Make sure you copied the subscription link, not the subscription page address.",
     "内建加密" to "Built-in encryption",
-    "mihomo（兼容内核）" to "mihomo (compatibility core)",
     "运行内核" to "Core",
     // Redesign (2026-11)
     "一键开启加密连接" to "Connect securely in one tap",
@@ -1339,16 +1334,14 @@ private val englishText = mapOf(
     "已切换线路" to "Node switched",
     "检测到系统 VPN 当前未连接，已同步为未连接状态。" to "The system VPN isn't connected; status updated to disconnected.",
     "开源许可" to "Open-source licenses",
-    "查看 Xray、mihomo 与 GPL-3.0 说明。" to "View Xray, mihomo and GPL-3.0 notices.",
     "第三方组件" to "Third-party components",
     "PurpleBear 是开源软件；第三方组件保留各自许可证。" to "PurpleBear is open-source software; third-party components keep their own licenses.",
-    "GPL-3.0 全文已随 APK 打包在 assets/licenses/GPL-3.0.txt，并在源码仓库的 LICENSES/GPL-3.0.txt 提供。" to "The full GPL-3.0 text ships in the APK at assets/licenses/GPL-3.0.txt and in the source repository at LICENSES/GPL-3.0.txt.",
     "下载更新" to "Download update",
     "测速超时" to "Speed test timed out",
     "安装包下载完成，点击“安装”继续升级。" to "APK downloaded. Tap “Install” to continue.",
     "安装包下载失败，请稍后重试。" to "APK download failed. Try again later.",
     "请稍后重试。" to "Try again later.",
-    "SSR 通过本地 mihomo sidecar 接入，Xray 会连接本机 SOCKS 端口。" to "SSR runs through a local mihomo sidecar; Xray connects to its local SOCKS port.",
+    "SSR 协议当前版本不支持，仅用于识别与展示历史节点。" to "SSR is not supported by this version; it is recognized only to show existing nodes.",
     "例如 aes-256-cfb" to "e.g. aes-256-cfb",
     "例如 auth_sha1_v4" to "e.g. auth_sha1_v4",
     "例如 tls1.2_ticket_auth" to "e.g. tls1.2_ticket_auth",
@@ -1358,7 +1351,7 @@ private val englishText = mapOf(
     "可留空。按服务端提供值填写。" to "Optional. Use the value your provider gives.",
     "混淆参数" to "Obfs param",
     "可留空。常见值是伪装域名。" to "Optional. Usually a disguise domain.",
-    "允许 mihomo 为 SSR 节点启用 UDP 转发。" to "Let mihomo forward UDP for SSR nodes.",
+    "SSR 的 UDP 转发开关（当前版本不支持运行 SSR）。" to "UDP forwarding for SSR (SSR cannot run in this version).",
     "SSR 的协议与混淆参数在上方填写。" to "Set the SSR protocol and obfs parameters above.",
     "未知格式" to "Unknown format",
     "密码鉴权" to "Password auth",
@@ -1370,7 +1363,7 @@ private val englishText = mapOf(
     "兼容旧订阅体系，支持常见 TCP / WS / gRPC" to "Works with older subscriptions; TCP / WS / gRPC",
     "基于 TLS 的密码节点，适合伪装成普通 HTTPS" to "Password-based over TLS, looks like regular HTTPS",
     "适合传统机场节点，支持 2022 和 AEAD" to "Classic provider nodes; 2022 and AEAD ciphers",
-    "通过本地 mihomo sidecar 兼容 ShadowsocksR" to "ShadowsocksR via the bundled mihomo core",
+    "SSR 协议，当前版本仅支持 Xray 原生协议，无法运行" to "SSR: no Xray outbound in this version",
     "对接现成 Socks5 代理，通常只支持 TCP / UDP 转发" to "An existing SOCKS5 proxy; TCP / UDP forwarding",
     "对接现成 HTTP 代理，通常只适合 TCP" to "An existing HTTP proxy; usually TCP only",
     "内建 WireGuard 出站，适合直连隧道型节点" to "Built-in WireGuard outbound for tunnel nodes",
@@ -1378,7 +1371,7 @@ private val englishText = mapOf(
     "手动添加节点" to "Add a node manually",
     "逐项填写协议、地址和密钥" to "Enter protocol, address and keys yourself",
     "无" to "None",
-    "兼容内核运行的协议暂不支持" to "Not available for compatibility-core protocols",
+    "该协议暂不支持" to "This protocol is not supported",
     "Flow / 附加字段" to "Flow / extra fields",
     "HTTP 代理不加密，只适合你明确知道链路安全的场景。" to "HTTP proxies are not encrypted. Use only when you know the path is safe.",
     "SOCKS5 不加密，适合上游代理。" to "SOCKS5 is not encrypted; suited to upstream proxies.",
@@ -1476,7 +1469,6 @@ private val russianText = mapOf(
     "服务端设置了 seed 时填写。" to "Заполните, если на сервере задан seed.",
     "订阅地址返回的是网页而不是节点列表，请确认复制的是订阅链接（而不是订阅页面地址）。" to "Адрес подписки вернул веб-страницу, а не список узлов. Убедитесь, что скопирована ссылка подписки, а не адрес страницы подписки.",
     "内建加密" to "Встроенное шифрование",
-    "mihomo（兼容内核）" to "mihomo (совместимое ядро)",
     "运行内核" to "Ядро",
     // Redesign (2026-11)
     "一键开启加密连接" to "Защищённое подключение одним касанием",
@@ -2418,7 +2410,7 @@ private val russianText = mapOf(
     "退出 Tailscale 失败。" to "Не удалось выйти из Tailscale.",
     "所选设备" to "выбранное устройство",
     "无加密" to "Без шифрования",
-    "兼容内核运行的协议暂不支持" to "Недоступно для протоколов ядра совместимости",
+    "该协议暂不支持" to "Этот протокол не поддерживается",
     "无" to "Нет",
     "使用中" to "Используется",
     "最快" to "Быстрейший",
@@ -2428,7 +2420,7 @@ private val russianText = mapOf(
     "兼容旧订阅体系，支持常见 TCP / WS / gRPC" to "Для старых подписок; TCP / WS / gRPC",
     "基于 TLS 的密码节点，适合伪装成普通 HTTPS" to "Пароль поверх TLS, выглядит как обычный HTTPS",
     "适合传统机场节点，支持 2022 和 AEAD" to "Классические узлы провайдеров; шифры 2022 и AEAD",
-    "通过本地 mihomo sidecar 兼容 ShadowsocksR" to "ShadowsocksR через встроенное ядро mihomo",
+    "SSR 协议，当前版本仅支持 Xray 原生协议，无法运行" to "SSR: в этой версии нет исходящего соединения Xray",
     "对接现成 Socks5 代理，通常只支持 TCP / UDP 转发" to "Готовый прокси SOCKS5; пересылка TCP / UDP",
     "对接现成 HTTP 代理，通常只适合 TCP" to "Готовый HTTP-прокси; обычно только TCP",
     "内建 WireGuard 出站，适合直连隧道型节点" to "Встроенный WireGuard для туннельных узлов",
@@ -2442,16 +2434,14 @@ private val russianText = mapOf(
     "已切换线路" to "Узел переключён",
     "检测到系统 VPN 当前未连接，已同步为未连接状态。" to "Системный VPN не подключён, статус обновлён на «отключено».",
     "开源许可" to "Лицензии открытого ПО",
-    "查看 Xray、mihomo 与 GPL-3.0 说明。" to "Сведения о Xray, mihomo и GPL-3.0.",
     "第三方组件" to "Сторонние компоненты",
     "PurpleBear 是开源软件；第三方组件保留各自许可证。" to "PurpleBear — программа с открытым исходным кодом; сторонние компоненты распространяются под своими лицензиями.",
-    "GPL-3.0 全文已随 APK 打包在 assets/licenses/GPL-3.0.txt，并在源码仓库的 LICENSES/GPL-3.0.txt 提供。" to "Полный текст GPL-3.0 входит в APK (assets/licenses/GPL-3.0.txt) и есть в репозитории исходного кода (LICENSES/GPL-3.0.txt).",
     "下载更新" to "Скачать обновление",
     "测速超时" to "Тайм-аут проверки",
     "安装包下载完成，点击“安装”继续升级。" to "APK загружен. Нажмите «Установить», чтобы продолжить.",
     "安装包下载失败，请稍后重试。" to "Не удалось загрузить APK. Повторите попытку позже.",
     "请稍后重试。" to "Повторите попытку позже.",
-    "SSR 通过本地 mihomo sidecar 接入，Xray 会连接本机 SOCKS 端口。" to "SSR работает через локальный mihomo sidecar; Xray подключается к его локальному порту SOCKS.",
+    "SSR 协议当前版本不支持，仅用于识别与展示历史节点。" to "SSR не поддерживается в этой версии; распознаётся только для показа существующих узлов.",
     "例如 aes-256-cfb" to "напр. aes-256-cfb",
     "例如 auth_sha1_v4" to "напр. auth_sha1_v4",
     "例如 tls1.2_ticket_auth" to "напр. tls1.2_ticket_auth",
@@ -2461,7 +2451,7 @@ private val russianText = mapOf(
     "可留空。按服务端提供值填写。" to "Необязательно. Укажите значение от провайдера.",
     "混淆参数" to "Параметр обфускации",
     "可留空。常见值是伪装域名。" to "Необязательно. Обычно это домен для маскировки.",
-    "允许 mihomo 为 SSR 节点启用 UDP 转发。" to "Разрешить mihomo пересылать UDP для узлов SSR.",
+    "SSR 的 UDP 转发开关（当前版本不支持运行 SSR）。" to "Пересылка UDP для SSR (в этой версии SSR не работает).",
     "SSR 的协议与混淆参数在上方填写。" to "Протокол и обфускация SSR задаются выше.",
     "未知格式" to "Неизвестный формат",
     "密码鉴权" to "Аутентификация по паролю",
