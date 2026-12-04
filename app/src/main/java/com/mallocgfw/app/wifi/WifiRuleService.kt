@@ -30,6 +30,7 @@ import com.mallocgfw.app.core.AppController
 import com.mallocgfw.app.model.AppTextLanguage
 import com.mallocgfw.app.model.tr
 import com.mallocgfw.app.xray.AppLogManager
+import com.mallocgfw.app.xray.VpnBootAutoConnect
 import com.mallocgfw.app.xray.VpnServiceController
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
@@ -376,8 +377,14 @@ class WifiRuleBootReceiver : BroadcastReceiver() {
                 // A fresh start: apply the rule to wherever the phone is now.
                 WifiRules.setLastZone(context, null)
                 WifiRuleRuntime.sync(context)
+                // VPN auto-connect is boot/update-only (v2rayNG / Throne mode):
+                // opening the app never connects.
+                VpnBootAutoConnect.maybeAutoConnect(context)
             }
-            Intent.ACTION_MY_PACKAGE_REPLACED -> WifiRuleRuntime.sync(context)
+            Intent.ACTION_MY_PACKAGE_REPLACED -> {
+                WifiRuleRuntime.sync(context)
+                VpnBootAutoConnect.maybeAutoConnect(context)
+            }
         }
     }
 }

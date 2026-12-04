@@ -313,7 +313,6 @@ fun MallocGfwApp(
     var defaultRulesBootstrapped by rememberSaveable { mutableStateOf(false) }
     /** Bumped to check again for rule lists to download (after a restore). */
     var ruleBootstrapNonce by remember { mutableIntStateOf(0) }
-    var autoConnectAttemptedServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var manualDisconnectRequested by rememberSaveable { mutableStateOf(false) }
     var perAppSearch by rememberSaveable { mutableStateOf("") }
     var selectedStreamingServiceId by rememberSaveable { mutableStateOf("") }
@@ -382,6 +381,18 @@ fun MallocGfwApp(
     }
 
     fun currentPersistedState(): PersistedAppState = AppController.current()
+
+    /**
+     * Another app's VPN, confirmed twice 500 ms apart: right after our own
+     * tunnel goes down the system can still briefly report a VPN network,
+     * and that must not read as "another VPN". Only used by automatic
+     * connects/reconnects — a manual tap never calls this.
+     */
+    suspend fun anotherVpnActiveConfirmed(): Boolean {
+        if (!VpnServiceController.isAnotherVpnActive(context)) return false
+        delay(500)
+        return VpnServiceController.isAnotherVpnActive(context)
+    }
 
     fun applyPersistedState(nextState: PersistedAppState) {
         AppController.edit { nextState }
@@ -2417,37 +2428,10 @@ fun MallocGfwApp(
         }
     }
 
-    val autoConnectTargetServer by remember(appSettings.lastConnectedServerId) {
-        derivedStateOf {
-            servers.firstOrNull { it.id == appSettings.lastConnectedServerId }
-        }
-    }
-    LaunchedEffect(
-        screen,
-        appSettings.autoConnectOnLaunch,
-        appSettings.resumeConnectionOnLaunch,
-        appSettings.lastConnectedServerId,
-        autoConnectTargetServer?.id,
-        connectionStatus,
-    ) {
-        val mainScreens = setOf(
-            AppScreen.Home,
-            AppScreen.Servers,
-            AppScreen.Settings,
-            AppScreen.Import,
-        )
-        if (screen !in mainScreens) return@LaunchedEffect
-        if (!appSettings.autoConnectOnLaunch || !appSettings.resumeConnectionOnLaunch) {
-            autoConnectAttemptedServerId = null
-            return@LaunchedEffect
-        }
-        if (connectionStatus != ConnectionStatus.Disconnected || VpnServiceController.isRunning()) return@LaunchedEffect
-        val server = autoConnectTargetServer ?: return@LaunchedEffect
-        if (autoConnectAttemptedServerId == server.id) return@LaunchedEffect
-        autoConnectAttemptedServerId = server.id
-        runtimeMessage = tr("正在恢复上次线路 ${server.name}…", "Restoring the last node ${server.name}…", "Восстановление последнего узла ${server.name}…")
-        requestVpnConnection(server)
-    }
+    // Auto-connect is boot/update-only (VpnBootAutoConnect, v2rayNG / Throne
+    // mode): opening the app never starts a connection, so there is no
+    // on-open auto-connect effect here anymore. The old effect's
+    // autoConnectOnLaunch default stays on — only the trigger moved.
 
     var lastAppliedActiveServerId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(vpnSnapshot.status, vpnSnapshot.message, vpnSnapshot.activeServerId) {
@@ -2517,6 +2501,14 @@ fun MallocGfwApp(
             blockingReconnectInFlight = false
             blockingReconnectMessage = null
             runtimeMessage = "原线路已不存在，无法自动重连。"
+            return@LaunchedEffect
+        }
+        // The slot may have been taken while we were disconnected: don't
+        // tear another app's VPN down to finish our reconnect.
+        if (anotherVpnActiveConfirmed()) {
+            blockingReconnectInFlight = false
+            blockingReconnectMessage = null
+            runtimeMessage = tr("检测到已有 VPN 在运行，未自动重连。", "Another VPN is already running — didn't auto-reconnect.", "Обнаружен другой активный VPN — автопереподключение не выполнено.")
             return@LaunchedEffect
         }
         runtimeMessage = message ?: "设置已更新，正在重新连接当前线路…"

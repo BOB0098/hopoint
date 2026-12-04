@@ -30,6 +30,26 @@ object VpnServiceController {
         return systemVpnActive
     }
 
+    /**
+     * True when a VPN other than ours is the active network. Android allows
+     * only one VPN at a time, so establishing ours would tear the other one
+     * down — automatic connects and reconnects must check this first and
+     * stand down. When our own service runs, the active network IS ours and
+     * this is false. A manual connect (the user tapped) always overrides it.
+     */
+    fun isAnotherVpnActive(context: Context): Boolean {
+        if (XrayVpnService.isRunning()) return false
+        return isSystemVpnNetworkActive(context)
+    }
+
+    /** Raw check: the active network is a VPN tunnel, whoever owns it. */
+    fun isSystemVpnNetworkActive(context: Context): Boolean = runCatching {
+        val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val activeNetwork = connectivityManager.activeNetwork ?: return@runCatching false
+        val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return@runCatching false
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+    }.getOrDefault(false)
+
     fun start(context: Context, server: ServerNode) {
         ContextCompat.startForegroundService(
             context,

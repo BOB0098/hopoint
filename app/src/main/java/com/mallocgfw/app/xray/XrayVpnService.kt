@@ -955,6 +955,18 @@ class XrayVpnService : VpnService() {
             delay(delayMs)
             withContext(Dispatchers.Main) {
                 if (generation != routeGeneration) return@withContext
+                // Another VPN took the slot while we waited: don't fight
+                // it. Our tunnel is down here, so any VPN network is
+                // someone else's. Stay down until the user acts.
+                if (VpnServiceController.isSystemVpnNetworkActive(applicationContext)) {
+                    AppLogManager.append(applicationContext, TAG, "检测到已有 VPN 在运行，停止自动重连。")
+                    VpnRuntimeStore.reset(
+                        applicationContext,
+                        status = ConnectionStatus.Disconnected,
+                        message = tr("检测到已有 VPN 在运行，未自动重连。", "Another VPN is already running — didn't auto-reconnect.", "Обнаружен другой активный VPN — автопереподключение не выполнено."),
+                    )
+                    return@withContext
+                }
                 startService(
                     connectIntent(applicationContext, serverId)
                         .putExtra(EXTRA_KEEP_FAILOVER, true)

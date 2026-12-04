@@ -9,7 +9,7 @@ import com.android.resources.NightMode
 import com.mallocgfw.app.core.AppController
 import com.mallocgfw.app.model.AppSettings
 import com.mallocgfw.app.model.AppStateStore
-import com.mallocgfw.app.model.GeoDataSnapshot
+import com.mallocgfw.app.xray.GeoDataSnapshot
 import com.mallocgfw.app.model.RuleSourceItem
 import com.mallocgfw.app.model.RuleSourceKind
 import com.mallocgfw.app.model.RuleSourceStatus
