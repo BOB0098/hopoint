@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PowerSettingsNew
@@ -98,7 +99,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import com.mallocgfw.app.model.ConnectionStatus
+import com.mallocgfw.app.model.LoadBalanceStrategy
 import com.mallocgfw.app.model.ProxyMode
+import com.mallocgfw.app.xray.XrayConfigFactory
 import com.mallocgfw.app.model.RuleSourceItem
 import com.mallocgfw.app.model.ServerGroup
 import com.mallocgfw.app.model.NodeFlags
@@ -150,8 +153,15 @@ internal fun HomeScreen(
     focusPendingSwitchNonce: Int,
     coreVersion: String?,
     latencyTesting: Boolean,
+    /** S3: the current node's probe has run 1 s without answering yet. */
+    latencyProvisional: Boolean = false,
     onToggleConnection: () -> Unit,
     onRetestLatency: () -> Unit,
+    // F5: connection-health sheet — "use the fastest" goes through the
+    // same select + connect path as tapping a row on the nodes page;
+    // retest reuses the latency test. Null until wired at the call site.
+    onSwitchToFastest: ((String) -> Unit)? = null,
+    onRetestNode: ((String) -> Unit)? = null,
     onOpenServers: () -> Unit,
     onOpenNodeDetail: () -> Unit,
     onOpenStats: () -> Unit = {},
@@ -201,6 +211,10 @@ internal fun HomeScreen(
     var appSettings by AppStateField({ it.settings }) { s, v -> s.copy(settings = v) }
     var showQuickSettings by rememberSaveable { mutableStateOf(false) }
     var showSmartRouting by rememberSaveable { mutableStateOf(false) }
+    var showConnectionHealth by rememberSaveable { mutableStateOf(false) }
+    // F5: fastest tested node in the store — the same data the nodes
+    // page sorts by; no new measurement, no new data source.
+    val fastestServer = remember(servers) { servers.filter { it.latencyMs > 0 }.minByOrNull { it.latencyMs } }
     // TOP-1: the Smart Routing sheet reads the live rule sources so its
     // switches and preview always show the real state (also if the user
     // changed the same sources in the Rules page).
@@ -326,10 +340,12 @@ internal fun HomeScreen(
                     server = currentServer,
                     hint = currentRouteHint,
                     latencyTesting = latencyTesting,
+                    latencyProvisional = latencyProvisional,
                     onOpenServers = onOpenServers,
                     onOpenImport = onOpenImport,
                     onOpenDetail = onOpenNodeDetail,
                     onRetestLatency = onRetestLatency,
+                    onOpenConnectionHealth = { showConnectionHealth = true },
                     sharedTransitionScope = sharedTransitionScope,
                     animatedVisibilityScope = animatedVisibilityScope,
                     sharedKeyPrefix = sharedKeyPrefix,
@@ -453,6 +469,22 @@ internal fun HomeScreen(
                 onOpenRules()
             },
             onDismiss = { showSmartRouting = false },
+        )
+    }
+    if (showConnectionHealth) {
+        ConnectionHealthSheet(
+            currentServer = currentServer,
+            fastestServer = fastestServer,
+            connectionStatus = connectionStatus,
+            activeServerId = vpnSnapshot.activeServerId,
+            latencyTesting = latencyTesting,
+            onRetestCurrent = onRetestLatency,
+            onRetestNode = { id -> onRetestNode?.invoke(id) },
+            onSwitchToFastest = { id ->
+                showConnectionHealth = false
+                onSwitchToFastest?.invoke(id)
+            },
+            onDismiss = { showConnectionHealth = false },
         )
     }
 }
@@ -1379,7 +1411,7 @@ private fun HomeQuickSettingsSheet(
             )
             SettingToggleRow(
                 title = "启动后自动连接",
-                subtitle = "打开应用时恢复上次线路。",
+                subtitle = "开机或更新后恢复上次线路。",
                 checked = autoConnectOnLaunch,
                 onToggle = { onAutoConnectChange(!autoConnectOnLaunch) },
             )
@@ -1405,10 +1437,14 @@ private fun CurrentNodeCard(
     server: ServerNode?,
     hint: String?,
     latencyTesting: Boolean,
+    latencyProvisional: Boolean = false,
     onOpenServers: () -> Unit,
     onOpenImport: () -> Unit,
     onOpenDetail: () -> Unit,
     onRetestLatency: () -> Unit,
+    // F5: connection-health entry (Hiddify's connection_health_sheet).
+    // Null until the call site wires it.
+    onOpenConnectionHealth: (() -> Unit)? = null,
     // P3-A: shared-transition scopes + key prefix ("home"), null from any
     // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -1486,7 +1522,7 @@ private fun CurrentNodeCard(
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
-            LatencyText(latencyMs = server.latencyMs, testing = latencyTesting)
+            LatencyText(latencyMs = server.latencyMs, testing = latencyTesting, provisional = latencyProvisional)
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
                 // Decorative: the row itself is the action; the chevron only
@@ -1515,6 +1551,15 @@ private fun CurrentNodeCard(
                 icon = Icons.Rounded.SwapHoriz,
                 onClick = onOpenServers,
                 modifier = Modifier.weight(1f),
+            )
+        }
+        if (onOpenConnectionHealth != null) {
+            GroupDivider(startIndent = Spacing.XLarge)
+            ListRow(
+                title = uiText("连接健康", "Connection health", "Состояние подключения"),
+                subtitle = uiText("当前 vs 最快", "Current vs fastest", "Текущий и самый быстрый"),
+                icon = Icons.Rounded.Favorite,
+                onClick = onOpenConnectionHealth,
             )
         }
     }
@@ -1589,11 +1634,18 @@ internal fun NodeAvatar(server: ServerNode, size: androidx.compose.ui.unit.Dp = 
  * Latency coloured by quality (peer-research tiers, Hiddify/FlClash):
  * green < 800ms, amber < 1500ms, red beyond. The old <400/<1000 cutoffs
  * are superseded by the research.
+ *
+ * S3: [provisional] is the staged-feedback state — the probe has run
+ * 1 s without answering. A node with no result yet shows "暂无结果" in
+ * grey instead of the pre-test blank/bolt, and the real number (or
+ * failure) replaces it when it lands. A node with a previous result
+ * keeps the "…" spinner state while re-testing.
  */
 @Composable
 internal fun LatencyText(
     latencyMs: Int,
     testing: Boolean = false,
+    provisional: Boolean = false,
     fontSize: TextUnit = TypeScale.Meta,
     lineHeight: TextUnit = TypeScale.MetaLine,
 ) {
@@ -1607,6 +1659,7 @@ internal fun LatencyText(
     }
     Text(
         text = when {
+            testing && provisional && latencyMs <= 0 -> uiText("暂无结果", "No result yet", "Пока нет результата")
             testing -> "…"
             latencyMs > 0 -> "$latencyMs ms"
             else -> "--"
@@ -1633,8 +1686,12 @@ internal fun ServersScreen(
     onSelectServer: (String) -> Unit,
     onOpenServerDetail: (String) -> Unit,
     latencyTestingIds: Set<String>,
+    /** S3: ids whose probe has run 1 s without answering yet (grey
+     * "暂无结果" on the card instead of the pre-test bolt). */
+    latencyProvisionalIds: Set<String> = emptySet(),
     onTestLatency: (String) -> Unit,
-    onTestGroupLatency: (List<String>) -> Unit,
+    /** S8: the Boolean is forceRetest — the dialog's "强制全测". */
+    onTestGroupLatency: (List<String>, Boolean) -> Unit,
     /** "连最快": pick the fastest tested node and connect through the
      * existing select+connect path (MallocGfwApp wires this to
      * connectOrSwitchServer). Default no-op keeps other call sites compiling. */
@@ -1650,6 +1707,22 @@ internal fun ServersScreen(
     serversLoading: Boolean = false,
     onSpeedTestSizeChange: (Int) -> Unit = {},
     onClearTestResults: (() -> Unit)? = null,
+    /**
+     * F7 (Hiddify HISTORY.md v5.9.9): long-press the dialog title or the
+     * action row's "测上下行" pill to open the speed-test settings.
+     * Default no-op keeps the screenshot tests compiling.
+     */
+    onOpenSpeedTestSettings: () -> Unit = {},
+    // F2 KeepTop (Hiddify parity): the footer card below the grid. All
+    // defaulted, so the Paparazzi shots and any other call site keep
+    // compiling; MallocGfwApp passes the live values.
+    keepTopEnabled: Boolean = true,
+    keepTopCount: Int = 5,
+    loadBalanceStrategy: LoadBalanceStrategy = LoadBalanceStrategy.RoundRobin,
+    /** Members the next connect would balance across (0: single-node fallback). */
+    keepTopPoolSize: Int = 0,
+    onKeepTopEnabledChange: (Boolean) -> Unit = {},
+    onLoadBalanceStrategyChange: (LoadBalanceStrategy) -> Unit = {},
     // P3 merge wiring: shared-transition scopes + key prefix ("servers"), null from any
     // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -1759,10 +1832,15 @@ internal fun ServersScreen(
     // guard is the same one the dialog relies on, not a second copy.
     // Empty group: nothing to test, no pending flag (a stale pending flag
     // would auto-open the panel when some later, unrelated test ends).
+    // S8: same guard for the all-recently-tested case — arming the panel
+    // when the run will skip every node is the same stale-flag bug.
     LaunchedEffect(oneTapLatencyNonce) {
         if (oneTapLatencyNonce > 0 && visible.isNotEmpty()) {
-            bulkTestPending = true
-            onTestGroupLatency(visible.map { it.id })
+            val nowMs = System.currentTimeMillis()
+            if (visible.any { it.latencyTestedAtMs <= nowMs - LATENCY_RECENT_SKIP_MS }) {
+                bulkTestPending = true
+            }
+            onTestGroupLatency(visible.map { it.id }, false)
         }
     }
     // Per-group scroll memory (FlClash ProxiesTabView PageStorageKey):
@@ -1874,6 +1952,7 @@ internal fun ServersScreen(
                         speedTestDialogInitialType = "download"
                         speedTestDialogOpen = true
                     },
+                    onOpenSpeedTestSettings = onOpenSpeedTestSettings,
                 )
             }
         }
@@ -1974,6 +2053,7 @@ internal fun ServersScreen(
                             server = server,
                             selected = selectedServerId == server.id,
                             testing = latencyTestingIds.contains(server.id),
+                            provisional = latencyProvisionalIds.contains(server.id),
                             onSelect = {
                                 pinRow(server.id)
                                 onSelectServer(server.id)
@@ -1995,6 +2075,29 @@ internal fun ServersScreen(
                 }
             }
         }
+        // F2 KeepTop footer (Hiddify KeepTopFooter): fixed at the page
+        // bottom, below the grid — never inside the scrolling grid, so it
+        // stays reachable. "重新测试" re-runs the batch probe over all
+        // subscription nodes (the same path the dialog's Start runs, so the
+        // results panel auto-opens when it finishes); the pool itself is
+        // rebuilt on the next connect, from these fresh results. Empty
+        // list: nothing to test, no pending flag (same guard as the
+        // one-tap path above).
+        KeepTopFooterCard(
+            enabled = keepTopEnabled,
+            count = keepTopCount,
+            poolSize = keepTopPoolSize,
+            strategy = loadBalanceStrategy,
+            retestEnabled = allNodes.isNotEmpty() && !bulkTestingActive,
+            onEnabledChange = onKeepTopEnabledChange,
+            onStrategyChange = onLoadBalanceStrategyChange,
+            onRetest = {
+                if (allNodes.isNotEmpty()) {
+                    bulkTestPending = true
+                    onTestGroupLatency(allNodes.map { it.id })
+                }
+            },
+        )
     }
 
     if (speedTestDialogOpen) {
@@ -2013,16 +2116,29 @@ internal fun ServersScreen(
             // then stayed mounted invisible, with back/outside-tap
             // swallowed by the frame's exit guard) and arms the results
             // panel's auto-open for when this bulk test finishes.
-            onTestLatency = { ids ->
-                bulkTestPending = true
+            onTestLatency = { ids, forceRetest ->
+                // S8: only arm the results panel when the run will test
+                // at least one node — an all-skipped run must not leave a
+                // stale pending flag (same guard as the one-tap path).
+                // The dialog's ids are a subset of visible, so visible
+                // is the list to check them against.
+                val nowMs = System.currentTimeMillis()
+                if (forceRetest || ids.any { id ->
+                        visible.firstOrNull { it.id == id }
+                            ?.let { it.latencyTestedAtMs <= nowMs - LATENCY_RECENT_SKIP_MS } == true
+                    }
+                ) {
+                    bulkTestPending = true
+                }
                 speedTestDialogOpen = false
-                onTestGroupLatency(ids)
+                onTestGroupLatency(ids, forceRetest)
             },
             onTestDownload = { groupId, ids ->
                 bulkTestPending = true
                 speedTestDialogOpen = false
                 onTestGroupDownload(groupId, ids)
             },
+            onOpenSpeedTestSettings = onOpenSpeedTestSettings,
             onDismiss = { speedTestDialogOpen = false },
         )
     }
@@ -2038,6 +2154,163 @@ internal fun ServersScreen(
                 onConnectFastest(id)
             },
             onDismiss = { showBulkResults = false },
+        )
+    }
+}
+
+/**
+ * F2 KeepTop footer (Hiddify KeepTopFooter + ProxyModeSelectionWidget):
+ * a plain-language line saying what the pool is doing right now, a switch,
+ * the strategy picker and a "重新测试" button that re-measures the pool
+ * data. The strategy labels are Hiddify's (Round robin / Consistent hash
+ * / Sticky); the two strategies Xray has no native equivalent for say so
+ * in the note underneath instead of pretending to be the real thing.
+ * The pool itself is rebuilt on the next connect — the footer never claims
+ * a switch or a strategy change has already taken effect mid-connection
+ * (MallocGfwApp reconnects a running VPN when either changes).
+ */
+@Composable
+private fun KeepTopFooterCard(
+    enabled: Boolean,
+    count: Int,
+    poolSize: Int,
+    strategy: LoadBalanceStrategy,
+    retestEnabled: Boolean,
+    onEnabledChange: (Boolean) -> Unit,
+    onStrategyChange: (LoadBalanceStrategy) -> Unit,
+    onRetest: () -> Unit,
+) {
+    SurfaceCard(
+        contentArrangement = Arrangement.spacedBy(Spacing.Medium),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(Spacing.TightGap),
+            ) {
+                Text(
+                    text = uiText(
+                        "只留最快的 $count 个在跑",
+                        "Only the fastest $count stay running",
+                        "Только $count самых быстрых остаются в работе",
+                    ),
+                    color = TextPrimary,
+                    fontSize = TypeScale.CardTitle,
+                    lineHeight = TypeScale.CardTitleLine,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = when {
+                        !enabled -> uiText(
+                            "已关：只连当前选中的节点，不分流。",
+                            "Off: only the selected node is used, no balancing.",
+                            "Выкл.: используется только выбранный узел, без балансировки.",
+                        )
+                        poolSize >= 2 -> uiText(
+                            "正在用最快的 $poolSize 个节点分流，流量按所选策略走；下次连接时按最新测速结果重新选。",
+                            "Balancing across the fastest $poolSize nodes, using the strategy below; the pool is re-picked on the next connect from the latest results.",
+                            "Балансировка по $poolSize самым быстрым узлам по выбранной стратегии; пул пересобирается при следующем подключении по свежим замерам.",
+                        )
+                        else -> uiText(
+                            "只有 1 个节点有新鲜测速结果，暂用单节点连接；点“重新测试”测一轮，凑够 2 个就开始分流。",
+                            "Only one node has a fresh result, so this runs as a single node for now; tap “Test again” to measure a round — balancing starts once two nodes are measured.",
+                            "Свежий замер есть только у одного узла — пока одиночное подключение; нажмите «Проверить снова» — балансировка начнётся, когда будет измерено два узла.",
+                        )
+                    },
+                    color = TextSecondary,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                )
+            }
+            TogglePill(checked = enabled, onClick = { onEnabledChange(!enabled) })
+        }
+        if (enabled) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
+            ) {
+                LoadBalanceStrategy.entries.forEach { option ->
+                    KeepTopStrategyPill(
+                        text = when (option) {
+                            LoadBalanceStrategy.RoundRobin -> "Round robin"
+                            LoadBalanceStrategy.ConsistentHash -> "Consistent hash"
+                            LoadBalanceStrategy.Sticky -> "Sticky"
+                        },
+                        selected = option == strategy,
+                        onClick = { onStrategyChange(option) },
+                    )
+                }
+            }
+            if (!XrayConfigFactory.isNativeBalancerStrategy(strategy)) {
+                Text(
+                    text = uiText(
+                        "Xray 内核没有这个策略，实际按随机分流。",
+                        "Xray has no such strategy; traffic is balanced randomly.",
+                        "В Xray нет такой стратегии — трафик распределяется случайно.",
+                    ),
+                    color = TextSecondary,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .height(40.dp)
+                    .clip(Radius.PillShape)
+                    .background(if (retestEnabled) SurfaceHigh else ControlSurfaceColor)
+                    .then(if (retestEnabled) Modifier.clickable(onClick = onRetest) else Modifier)
+                    .padding(horizontal = Spacing.Large),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.TightGap),
+                ) {
+                    Icon(
+                        Icons.Rounded.Sync,
+                        contentDescription = null,
+                        tint = if (retestEnabled) Primary else TextSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = uiText("重新测试", "Test again", "Проверить снова"),
+                        color = if (retestEnabled) TextPrimary else TextSecondary,
+                        fontSize = TypeScale.Body,
+                        lineHeight = TypeScale.BodyLine,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** One strategy option: the group-chip selected style (Primary fill, accent text). */
+@Composable
+private fun KeepTopStrategyPill(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .height(40.dp)
+            .clip(Radius.PillShape)
+            .background(if (selected) Primary else SurfaceHigh)
+            .clickable(onClick = onClick)
+            .padding(horizontal = Spacing.Large),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = if (selected) AccentContentColor else TextSecondary,
+            fontSize = TypeScale.Body,
+            lineHeight = TypeScale.BodyLine,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
         )
     }
 }
@@ -2391,6 +2664,9 @@ internal fun NodeDetailScreen(
         }
         item(key = "detail-status") {
             SurfaceCard {
+                // F3: failed means tested but no latency (same definition
+                // as the grid card), so the pill carries the reason.
+                val detailFailed = server != null && server.latencyMs <= 0 && server.latencyTestedAtMs > 0L
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -2409,15 +2685,67 @@ internal fun NodeDetailScreen(
                             fontWeight = FontWeight.Bold,
                         )
                     }
-                    StatusPill(
-                        text = server?.let { "${it.latencyMs} ms" } ?: "--",
-                        color = Secondary,
-                        background = Secondary.copy(alpha = 0.14f),
-                    )
+                    // F4: tap-where-you-test — the latency pill re-tests
+                    // latency, the download row below re-tests download.
+                    Box(
+                        modifier = Modifier.clickable(
+                            enabled = server != null && !latencyTesting,
+                            onClickLabel = uiText("测试延迟", "Test latency", "Проверить задержку"),
+                            onClick = onTestLatency,
+                        ),
+                    ) {
+                        StatusPill(
+                            text = when {
+                                server == null -> "--"
+                                latencyTesting -> uiText("检测中…", "Testing…", "Проверка…")
+                                server.latencyMs > 0 -> "${server.latencyMs} ms"
+                                detailFailed -> latencyFailureShortLabel(server.latencyError)
+                                else -> "--"
+                            },
+                            color = if (detailFailed) Error else Secondary,
+                            background = (if (detailFailed) Error else Secondary).copy(alpha = 0.14f),
+                        )
+                    }
                 }
                 if (server != null) {
+                    if (detailFailed) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = uiText(
+                                    "失败原因：${latencyFailureShortLabel(server.latencyError)}",
+                                    "Why it failed: ${latencyFailureShortLabel(server.latencyError)}",
+                                    "Причина: ${latencyFailureShortLabel(server.latencyError)}",
+                                ),
+                                color = Error,
+                                fontSize = TypeScale.Meta,
+                                lineHeight = TypeScale.MetaLine,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            server.latencyError?.takeIf { it.isNotBlank() }?.let { raw ->
+                                Text(
+                                    text = raw,
+                                    color = TextSecondary,
+                                    fontSize = TypeScale.Meta,
+                                    lineHeight = TypeScale.MetaLine,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
                     Spacer(modifier = Modifier.height(10.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .clickable(
+                                enabled = !downloadTesting,
+                                onClickLabel = uiText("测下载速度", "Test download speed", "Проверить загрузку"),
+                                onClick = onTestDownload,
+                            )
+                            .padding(vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         Text(
                             uiText("下载速度", "Download", "Загрузка"),
                             color = TextSecondary,

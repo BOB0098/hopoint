@@ -377,6 +377,7 @@ object AppStateStore {
                         put("latencyTestedAtMs", server.latencyTestedAtMs)
                         put("downloadBps", server.downloadBps)
                         put("downloadTestedAtMs", server.downloadTestedAtMs)
+                        put("latencyError", server.latencyError)
                         put("qualityHistory", server.qualityHistory.toJson())
                     })
                 }
@@ -481,6 +482,10 @@ object AppStateStore {
                 put("speedTestServer", state.settings.speedTestServer)
                 put("delayTestUrl", state.settings.delayTestUrl)
                 put("delayTestTimeoutSeconds", state.settings.delayTestTimeoutSeconds)
+                put("monitorIntervalMinutes", state.settings.monitorIntervalMinutes)
+                put("keepTopEnabled", state.settings.keepTopEnabled)
+                put("keepTopCount", state.settings.keepTopCount)
+                put("loadBalanceStrategy", state.settings.loadBalanceStrategy.name)
                 put("customConfigEnabled", state.settings.customConfigEnabled)
                 put("customConfigText", state.settings.customConfigText)
                 put("webDavServerUrl", state.settings.webDavServerUrl)
@@ -548,6 +553,12 @@ object AppStateStore {
                 .takeIf { SpeedTestServers.isValidCustomUrl(it) } ?: defaults.delayTestUrl,
             delayTestTimeoutSeconds = optInt("delayTestTimeoutSeconds", defaults.delayTestTimeoutSeconds)
                 .takeIf { it in 1..15 } ?: defaults.delayTestTimeoutSeconds,
+            monitorIntervalMinutes = optInt("monitorIntervalMinutes", defaults.monitorIntervalMinutes)
+                .takeIf { it in 1..60 } ?: defaults.monitorIntervalMinutes,
+            keepTopEnabled = optBoolean("keepTopEnabled", defaults.keepTopEnabled),
+            keepTopCount = optInt("keepTopCount", defaults.keepTopCount)
+                .takeIf { it in 1..10 } ?: defaults.keepTopCount,
+            loadBalanceStrategy = optString("loadBalanceStrategy").toEnumOrDefault(defaults.loadBalanceStrategy),
             customConfigEnabled = optBoolean("customConfigEnabled", defaults.customConfigEnabled),
             customConfigText = optString("customConfigText", defaults.customConfigText),
             webDavServerUrl = optString("webDavServerUrl", defaults.webDavServerUrl),
@@ -604,6 +615,8 @@ object AppStateStore {
                 latencyTestedAtMs = item.optLong("latencyTestedAtMs", 0L),
                 downloadBps = item.optLong("downloadBps", 0L),
                 downloadTestedAtMs = item.optLong("downloadTestedAtMs", 0L),
+                // Missing on saves from before F3: no failure recorded yet.
+                latencyError = item.optString("latencyError", "").takeIf { it.isNotBlank() },
                 // Missing on saves from before scoring: nothing learned yet.
                 qualityHistory = NodeQualityHistory.fromJson(item.optJSONArray("qualityHistory")),
             )

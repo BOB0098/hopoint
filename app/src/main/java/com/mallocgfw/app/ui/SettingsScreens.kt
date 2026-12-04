@@ -1,6 +1,13 @@
 package com.mallocgfw.app.ui
 
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.graphics.drawable.Icon
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -33,15 +40,20 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.ripple
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -62,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.mallocgfw.app.model.AppDnsMode
+import kotlin.math.roundToInt
 import com.mallocgfw.app.model.AppLanguage
 import com.mallocgfw.app.model.AppLogLevel
 import com.mallocgfw.app.model.AppSettings
@@ -500,7 +513,13 @@ internal fun SettingsScreen(
     onOpenAdvanced: () -> Unit,
     onViewLogs: () -> Unit = {},
     onOpenRequestLog: () -> Unit = {},
+    /** G3: full-backup export / restore, the same callbacks Advanced's backup group uses (second entry to the same capability). */
+    onExportBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
+    /** G3: settings reset (StateOps.resetSettings); the coordinator wires it with the running-VPN guard. */
+    onResetSettings: () -> Unit = {},
 ) {
+    var showResetConfirm by rememberSaveable { mutableStateOf(false) }
     // Two doors only (FlClash-style, research §3.2 / §7 item 3): the landing
     // shows 通用 and 高级 plus one plain-language line each. The one
     // exception is Logs (b5, FlClash navigation.dart:51 puts Logs in the
@@ -565,12 +584,157 @@ internal fun SettingsScreen(
                 )
             }
         }
+        item(key = "settings-data") {
+            // G3 (Hiddify settings_page.dart:146-173): import / export /
+            // reset at the root, not buried in Advanced. Import/export
+            // reuse the full-backup capability (same callbacks as the
+            // Advanced backup group — a second entry, not a second
+            // implementation). Reset restores settings defaults only.
+            SettingsGroup(title = uiText("导入 / 导出 / 重置", "Import / export / reset", "Импорт / экспорт / сброс"), contentPadding = SettingsRowGroupPadding) {
+                SettingDualActionRow(
+                    title = uiText("配置备份", "Settings backup", "Копия настроек"),
+                    subtitle = uiText(
+                        "把节点、订阅、规则和设置导出成文件，或从文件恢复。",
+                        "Export nodes, subscriptions, rules and settings to a file, or restore from one.",
+                        "Экспорт узлов, подписок, правил и настроек в файл или восстановление из файла.",
+                    ),
+                    primaryActionText = uiText("导出", "Export", "Экспорт"),
+                    onPrimaryAction = onExportBackup,
+                    secondaryActionText = uiText("恢复", "Restore", "Восстановить"),
+                    onSecondaryAction = onImportBackup,
+                )
+                GroupDivider(startIndent = 0.dp)
+                SettingActionRow(
+                    title = uiText("重置设置", "Reset settings", "Сбросить настройки"),
+                    subtitle = uiText("把所有设置恢复成默认值；订阅、节点和规则都不动。", "Restores all settings to their defaults; subscriptions, nodes and rules are untouched.", "Возвращает все настройки к значениям по умолчанию; подписки, узлы и правила не трогаются."),
+                    actionText = uiText("重置", "Reset", "Сбросить"),
+                    onAction = { showResetConfirm = true },
+                )
+            }
+        }
+    }
+
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            title = { Text(uiText("重置设置？", "Reset settings?", "Сбросить настройки?")) },
+            text = {
+                Text(
+                    uiText(
+                        "所有设置恢复成默认值，订阅、节点和规则都不动。这个操作不能撤销。",
+                        "All settings go back to their defaults. Subscriptions, nodes and rules are untouched. This can't be undone.",
+                        "Все настройки вернутся к значениям по умолчанию. Подписки, узлы и правила не трогаются. Отменить нельзя.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetConfirm = false
+                        onResetSettings()
+                    },
+                ) {
+                    Text(uiText("重置", "Reset", "Сбросить"), color = Error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) {
+                    Text(uiText("取消", "Cancel", "Отмена"))
+                }
+            },
+        )
     }
 }
 
 /** Host part of a delay-test URL for the settings subtitle; falls back to the raw value when it doesn't parse. */
 private fun delayTestHost(url: String): String =
     runCatching { java.net.URI(url.trim()).host }.getOrNull().orEmpty().ifBlank { url }
+
+/** G4: whether Android currently ignores battery optimizations for this app — the same value WifiRulesScreen.kt:269 reads. */
+private fun isBatteryUnrestricted(context: Context): Boolean =
+    runCatching {
+        (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .isIgnoringBatteryOptimizations(context.packageName)
+    }.getOrDefault(false)
+
+/** G4: opens the system battery-optimization page for this app (same target as WifiRulesScreen's requestUnrestrictedBattery). */
+@SuppressLint("BatteryLife")
+private fun requestUnrestrictedBattery(context: Context) {
+    val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
+    if (!openSystemSettings(context, direct)) openSystemSettings(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+}
+
+/** G4: start a system settings page from the UI context (mirrors WifiRulesScreen.openSettings). */
+private fun openSystemSettings(context: Context, intent: Intent): Boolean = runCatching {
+    val activity = context.findActivity()
+    if (activity != null) activity.startActivity(intent) else context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}.isSuccess
+
+/** G4: the UI's context can be a wrapper (the app's language), not the activity itself. */
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+/** Outbound-mode labels (same product words as the Home quick-settings sheet's picker). */
+private fun proxyModeTitle(mode: ProxyMode): String = when (mode) {
+    ProxyMode.Smart -> uiText("智能分流", "Smart routing", "Умная маршрутизация")
+    ProxyMode.Global -> uiText("全局代理", "Global proxy", "Глобальный прокси")
+    ProxyMode.PerApp -> uiText("分应用代理", "Per-app proxy", "Прокси по приложениям")
+}
+
+private fun proxyModeDescription(mode: ProxyMode): String = when (mode) {
+    ProxyMode.Smart -> uiText("按规则自动分流", "Routes by rules automatically", "Маршрутизация по правилам автоматически")
+    ProxyMode.Global -> uiText("所有流量都走代理", "All traffic goes through the proxy", "Весь трафик идёт через прокси")
+    ProxyMode.PerApp -> uiText("只代理选中的应用", "Only the picked apps use the proxy", "Только выбранные приложения используют прокси")
+}
+
+/** Outbound-mode picker (settings reorg): the same three modes as the Home quick-settings sheet, picking one applies it at once. */
+@Composable
+private fun ProxyModeDialog(
+    selected: ProxyMode,
+    onDismiss: () -> Unit,
+    onSelect: (ProxyMode) -> Unit,
+) {
+    ChoiceDialogFrame(
+        icon = Icons.Rounded.Tune,
+        title = uiText("出站模式", "Outbound mode", "Исходящий режим"),
+        subtitle = uiText("流量怎么走代理。", "How traffic goes through the proxy.", "Как трафик идёт через прокси."),
+        note = null,
+        // Tapping a card applies it at once (like the quick-settings
+        // sheet's picker); the only button closes the dialog.
+        canSave = true,
+        onDismiss = onDismiss,
+        onSave = onDismiss,
+        saveText = uiText("完成", "Done", "Готово"),
+        dismissText = null,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
+            ChoiceOptionCard(
+                icon = Icons.Rounded.Tune,
+                title = proxyModeTitle(ProxyMode.Smart),
+                subtitle = proxyModeDescription(ProxyMode.Smart),
+                selected = selected == ProxyMode.Smart,
+                onClick = { onSelect(ProxyMode.Smart) },
+            )
+            ChoiceOptionCard(
+                icon = Icons.Rounded.Public,
+                title = proxyModeTitle(ProxyMode.Global),
+                subtitle = proxyModeDescription(ProxyMode.Global),
+                selected = selected == ProxyMode.Global,
+                onClick = { onSelect(ProxyMode.Global) },
+            )
+            ChoiceOptionCard(
+                icon = Icons.Rounded.Apps,
+                title = proxyModeTitle(ProxyMode.PerApp),
+                subtitle = proxyModeDescription(ProxyMode.PerApp),
+                selected = selected == ProxyMode.PerApp,
+                onClick = { onSelect(ProxyMode.PerApp) },
+            )
+        }
+    }
+}
 
 @Composable
 internal fun GeneralSettingsScreen(
@@ -587,10 +751,33 @@ internal fun GeneralSettingsScreen(
     onOpenAutoSelect: () -> Unit = {},
     onOpenSystemVpnSettings: () -> Unit = {},
     onDelayTestChange: (String, Int) -> Unit = { _, _ -> },
+    /** Settings reorg: canonical home for the two auto-connect switches that used to live only in the Home quick-settings sheet (same value, two entries). */
+    onAutoReconnectChange: (Boolean) -> Unit = {},
+    onAutoConnectChange: (Boolean) -> Unit = {},
+    /** G1: opens the speed-test dialog (B track's settingsMode; the coordinator wires it at merge — this call must not depend on that parameter existing). */
+    onOpenSpeedTest: () -> Unit = {},
+    /** G5: background test interval slider (writes settings.monitorIntervalMinutes; the scheduler is E track's). */
+    onMonitorIntervalChange: (Int) -> Unit = {},
+    /**
+     * F7 anchor: when non-null, scrolls once to the item with this key
+     * (e.g. "general-speed-test"); the caller clears it via
+     * [onScrollTargetConsumed].
+     */
+    scrollToItemKey: String? = null,
+    onScrollTargetConsumed: () -> Unit = {},
 ) {
     var showAlwaysOnDialog by rememberSaveable { mutableStateOf(false) }
     var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
     var showDelayTestDialog by rememberSaveable { mutableStateOf(false) }
+
+    // G4: battery-optimization status, refreshed whenever the page resumes
+    // (the user comes back from the system page with it changed).
+    val context = LocalContext.current
+    var batteryUnrestricted by remember { mutableStateOf(isBatteryUnrestricted(context)) }
+    LifecycleResumeEffect(Unit) {
+        batteryUnrestricted = isBatteryUnrestricted(context)
+        onPauseOrDispose { }
+    }
 
     // Auto-select state for the nav row below (moved here from the Nodes
     // page: it is a connection-behaviour setting, not a node-list action).
@@ -618,11 +805,24 @@ internal fun GeneralSettingsScreen(
         )
     }
 
+    // F7 anchor: the list state is captured so a scroll target (e.g. the
+    // Speed test group) can be jumped to once on entry. The group sits
+    // after topbar, the optional message banner, language, theme and
+    // connection — index 4 without the banner, 5 with it. Keep in sync
+    // with the item order below.
+    val generalListState = rememberRetainedLazyListState()
+    LaunchedEffect(scrollToItemKey) {
+        if (scrollToItemKey == "general-speed-test") {
+            generalListState.scrollToItem(4 + if (!message.isNullOrBlank()) 1 else 0)
+            onScrollTargetConsumed()
+        }
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(padding),
-        state = rememberRetainedLazyListState(),
+        state = generalListState,
         contentPadding = screenPadding(),
         verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
@@ -705,6 +905,133 @@ internal fun GeneralSettingsScreen(
                     actionText = uiText("设置", "Set up", "Настроить"),
                     onAction = { showDelayTestDialog = true },
                 )
+                GroupDivider(startIndent = 0.dp)
+                // Settings reorg: these two switches lived only in the
+                // Home quick-settings sheet. The sheet keeps them as
+                // shortcuts; this is their canonical home. Copy is
+                // post-2026-12-04-13:08: the trigger is boot/update only,
+                // opening the app no longer auto-connects (the sheet's
+                // "打开应用时恢复上次线路" subtitle is stale — flagged in
+                // HIDDIFY-SETTINGS-LOG.md for the coordinator, MainScreens
+                // is C-track's file).
+                SettingToggleRow(
+                    title = uiText("启动后自动连接", "Auto-connect on launch", "Автоподключение"),
+                    subtitle = uiText(
+                        "开机或更新后自动连接上次的节点。",
+                        "Connects to the last node after boot or an update.",
+                        "После загрузки или обновления подключается к последнему узлу.",
+                    ),
+                    checked = settings.autoConnectOnLaunch,
+                    onToggle = { onAutoConnectChange(!settings.autoConnectOnLaunch) },
+                )
+                GroupDivider(startIndent = 0.dp)
+                SettingToggleRow(
+                    title = uiText("断线自动重连", "Auto-reconnect", "Автопереподключение"),
+                    subtitle = uiText(
+                        "断开后重连上次节点。",
+                        "Reconnects to the last node after a drop.",
+                        "После обрыва подключается к последнему узлу.",
+                    ),
+                    checked = settings.autoReconnect,
+                    onToggle = { onAutoReconnectChange(!settings.autoReconnect) },
+                )
+                GroupDivider(startIndent = 0.dp)
+                // G4 (Hiddify BatteryOptimizationWidget): the same system
+                // setting and the same status WifiRulesScreen.kt:269 shows
+                // deep in the diagnostics page — a second entry on purpose
+                // (a1 request-log precedent), so a user whose VPN gets
+                // killed in the background finds it here first.
+                SettingActionRow(
+                    title = uiText("电池优化", "Battery optimization", "Оптимизация батареи"),
+                    subtitle = if (batteryUnrestricted) {
+                        uiText("已设为不受限制，后台连接更可靠。", "Unrestricted: the connection stays up in the background.", "Без ограничений: соединение в фоне надёжнее.")
+                    } else {
+                        uiText("建议设为不受限制，否则系统可能在后台断开 VPN。", "Recommended: otherwise Android may stop the VPN in the background.", "Рекомендуется: иначе Android может отключить VPN в фоне.")
+                    },
+                    actionText = if (batteryUnrestricted) uiText("已设置", "Done", "Готово") else uiText("设置", "Set", "Настроить"),
+                    actionEnabled = !batteryUnrestricted,
+                    onAction = { requestUnrestrictedBattery(context) },
+                )
+            }
+        }
+        item(key = "general-speed-test") {
+            // G1 (Hiddify general_page.dart:119-130): one summary row for
+            // the speed-test defaults, opening the dialog. B track
+            // (merged): the dialog's settingsMode persists the size
+            // default only — test type (latency/download/both) and scope
+            // (fastest N / all) are picked fresh each test and have no
+            // persisted fields — so the row quotes the size only, never a
+            // value that isn't stored. Persisting direction/scope would
+            // need a separate decision + new fields; not invented here.
+            SettingsGroup(title = uiText("测速", "Speed test", "Проверка скорости"), contentPadding = SettingsRowGroupPadding) {
+                SettingNavRow(
+                    title = uiText("测速", "Speed test", "Проверка скорости"),
+                    subtitle = uiText(
+                        "每代理数据量 ${settings.speedTestSizeMb} MB",
+                        "Data per proxy: ${settings.speedTestSizeMb} MB",
+                        "Трафик на прокси: ${settings.speedTestSizeMb} МБ",
+                    ),
+                    onClick = onOpenSpeedTest,
+                )
+                GroupDivider(startIndent = 0.dp)
+                // G5 (Hiddify urlTestInterval slider, 1–60 min, default
+                // 10): only the slider UI — the scheduler reading
+                // settings.monitorIntervalMinutes is E track's. WorkManager
+                // periodic work cannot run more often than every 15 min, so
+                // below 15 the interval only applies while the app is in
+                // the foreground; the subtitle says so. Commits on release,
+                // not on every tick, so dragging doesn't spam persistence.
+                var monitorMinutes by rememberSaveable(settings.monitorIntervalMinutes) {
+                    mutableStateOf(settings.monitorIntervalMinutes)
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = uiText("后台测试间隔", "Background test interval", "Интервал фоновой проверки"),
+                            color = TextPrimary,
+                            fontSize = TypeScale.CardTitle,
+                            lineHeight = TypeScale.CardTitleLine,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f).padding(end = Spacing.Large),
+                        )
+                        Text(
+                            text = uiText("$monitorMinutes 分钟", "$monitorMinutes min", "$monitorMinutes мин"),
+                            color = Primary,
+                            fontSize = TypeScale.CardTitle,
+                            lineHeight = TypeScale.CardTitleLine,
+                            fontWeight = FontWeight.SemiBold,
+                            style = tabularNums,
+                        )
+                    }
+                    Text(
+                        text = uiText(
+                            "后台每 $monitorMinutes 分钟重测一轮延迟；不到 15 分钟时只在打开应用时生效。",
+                            "Re-tests latency in the background every $monitorMinutes min; below 15 min it only applies while the app is open.",
+                            "Фоновая проверка задержки каждые $monitorMinutes мин; меньше 15 мин — только при открытом приложении.",
+                        ),
+                        color = TextSecondary,
+                        fontSize = TypeScale.Body,
+                        lineHeight = TypeScale.BodyLine,
+                    )
+                    Slider(
+                        value = monitorMinutes.toFloat(),
+                        onValueChange = { monitorMinutes = it.roundToInt().coerceIn(1, 60) },
+                        valueRange = 1f..60f,
+                        steps = 58,
+                        onValueChangeFinished = { onMonitorIntervalChange(monitorMinutes) },
+                        colors = SliderDefaults.colors(
+                            thumbColor = Primary,
+                            activeTrackColor = Primary,
+                            inactiveTrackColor = Primary.copy(alpha = 0.25f),
+                        ),
+                    )
+                }
             }
         }
         item(key = "general-about") {
@@ -789,6 +1116,9 @@ internal fun AdvancedSettingsScreen(
     onTestWebDav: () -> Unit = {},
     onBackupToWebDav: () -> Unit = {},
     onRestoreFromWebDav: () -> Unit = {},
+    /** F6: anonymous settings export / import (ConfigBackup exportSettingsAnonymized / parseSettings); wired by the coordinator. */
+    onExportSettingsAnonymized: () -> Unit = {},
+    onImportSettingsAnonymized: () -> Unit = {},
     /** Manual (Local-group) nodes; the row opens Settings → 手动节点. */
     manualNodeCount: Int = 0,
     onOpenManualNodes: () -> Unit = {},
@@ -796,11 +1126,15 @@ internal fun AdvancedSettingsScreen(
     onOpenConfigPreview: () -> Unit = {},
     /** b4: opens the Developer screen; only shown when developer mode is on. */
     onOpenDeveloper: () -> Unit = {},
+    /** Settings reorg: the outbound-mode picker lived only in the Home quick-settings sheet; this is its canonical home (same value, two entries). Wired by the coordinator to the current proxyMode + updateProxyMode. */
+    proxyMode: ProxyMode = ProxyMode.Smart,
+    onSelectProxyMode: (ProxyMode) -> Unit = {},
 ) {
     var showDnsDialog by rememberSaveable { mutableStateOf(false) }
     var showQuickTileDialog by rememberSaveable { mutableStateOf(false) }
     var showExportDialog by rememberSaveable { mutableStateOf(false) }
     var showWebDavDialog by rememberSaveable { mutableStateOf(false) }
+    var showProxyModeDialog by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -860,6 +1194,17 @@ internal fun AdvancedSettingsScreen(
         }
         item(key = "advanced-rules") {
             SettingsGroup(title = uiText("规则", "Rules", "Правила"), contentPadding = SettingsRowGroupPadding) {
+                // Settings reorg: the outbound-mode picker lived only in
+                // the Home quick-settings sheet; the Rules group is its
+                // canonical home (the sheet keeps it as a shortcut).
+                SettingActionRow(
+                    title = uiText("出站模式", "Outbound mode", "Исходящий режим"),
+                    // Already localized by the helpers; no uiText() wrap.
+                    subtitle = "${proxyModeTitle(proxyMode)} · ${proxyModeDescription(proxyMode)}",
+                    actionText = uiText("更改", "Change", "Изменить"),
+                    onAction = { showProxyModeDialog = true },
+                )
+                GroupDivider(startIndent = 0.dp)
                 SettingActionRow(
                     title = uiText("路由", "Routing", "Маршрутизация"),
                     subtitle = uiText("哪些网站直连、哪些走代理。", "Which sites go direct and which use the proxy.", "Какие сайты напрямую, а какие через прокси."),
@@ -1012,6 +1357,23 @@ internal fun AdvancedSettingsScreen(
                     onSecondaryAction = onImportBackup,
                 )
                 GroupDivider(startIndent = 0.dp)
+                // F6 (Hiddify ExportSettingsTile / ImportSettingsTile):
+                // settings only, private values stripped — safe to share
+                // for troubleshooting. The full backup above and WebDAV
+                // below are untouched.
+                SettingDualActionRow(
+                    title = uiText("匿名导出设置", "Anonymous settings export", "Анонимный экспорт настроек"),
+                    subtitle = uiText(
+                        "只导出设置，不含订阅链接、密钥和账号；可以发给别人看或排错。",
+                        "Exports settings only — no subscription links, keys or accounts — safe to share or send for troubleshooting.",
+                        "Только настройки, без ссылок подписок, ключей и аккаунтов: можно показать другим или отправить для разбора.",
+                    ),
+                    primaryActionText = uiText("导出", "Export", "Экспорт"),
+                    onPrimaryAction = onExportSettingsAnonymized,
+                    secondaryActionText = uiText("导入", "Import", "Импорт"),
+                    onSecondaryAction = onImportSettingsAnonymized,
+                )
+                GroupDivider(startIndent = 0.dp)
                 // WebDAV is the same backup over a sync transport (FlClash
                 // parity): the file export above stays the offline base.
                 val webDavConfigured = settings.webDavServerUrl.isNotBlank() &&
@@ -1077,6 +1439,17 @@ internal fun AdvancedSettingsScreen(
             onConfirm = { dnsMode, customDns ->
                 onDnsChange(dnsMode, customDns)
                 showDnsDialog = false
+            },
+        )
+    }
+
+    if (showProxyModeDialog) {
+        ProxyModeDialog(
+            selected = proxyMode,
+            onDismiss = { showProxyModeDialog = false },
+            onSelect = { mode ->
+                showProxyModeDialog = false
+                onSelectProxyMode(mode)
             },
         )
     }

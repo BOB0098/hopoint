@@ -1,5 +1,6 @@
 package com.mallocgfw.app.core
 
+import com.mallocgfw.app.model.AppStateStore
 import com.mallocgfw.app.model.AppDnsMode
 import com.mallocgfw.app.model.RuleSourceManager
 import com.mallocgfw.app.model.StreamingMediaManager
@@ -848,18 +849,33 @@ object StateOps {
         return state.copy(servers = servers, selectedServerId = existing?.id ?: node.id)
     }
 
-    /** Records a latency result; null means the test failed. */
-    fun setNodeLatency(state: PersistedAppState, nodeId: String, latencyMs: Int?, nowMs: Long = System.currentTimeMillis()): PersistedAppState =
-        setNodeLatencies(state, mapOf(nodeId to latencyMs), nowMs)
+    /**
+     * Records a latency result; null means the test failed. [error] is the
+     * probe's own failure message (F3): stored with the failure so the UI
+     * can say why, in human words, instead of just "failed". A success
+     * clears it; a failure without a message keeps the last known reason.
+     */
+    fun setNodeLatency(state: PersistedAppState, nodeId: String, latencyMs: Int?, error: String? = null, nowMs: Long = System.currentTimeMillis()): PersistedAppState =
+        setNodeLatencies(state, mapOf(nodeId to latencyMs), errors = if (error != null) mapOf(nodeId to error) else emptyMap(), nowMs = nowMs)
 
-    /** Several latency results at once (null: the test failed). Each result is also appended to the node's learned quality history (see NodeQualityHistory). */
-    fun setNodeLatencies(state: PersistedAppState, results: Map<String, Int?>, nowMs: Long = System.currentTimeMillis()): PersistedAppState {
+    /** Several latency results at once (null: the test failed). [errors] carries a failure message per failed node id; ids absent from it keep their last reason. Each result is also appended to the node's learned quality history (see NodeQualityHistory). */
+    fun setNodeLatencies(state: PersistedAppState, results: Map<String, Int?>, errors: Map<String, String?> = emptyMap(), nowMs: Long = System.currentTimeMillis()): PersistedAppState {
         if (results.isEmpty()) return state
         return state.copy(
             servers = state.servers.map { node ->
                 if (node.id !in results) return@map node
                 val latency = results[node.id]
-                node.copy(latencyMs = latency ?: 0, stable = latency != null, latencyTestedAtMs = nowMs, qualityHistory = node.qualityHistory.record(latency, nowMs))
+                node.copy(
+                    latencyMs = latency ?: 0,
+                    stable = latency != null,
+                    latencyTestedAtMs = nowMs,
+                    latencyError = when {
+                        latency != null -> null
+                        node.id in errors -> errors[node.id]?.take(200)
+                        else -> node.latencyError
+                    },
+                    qualityHistory = node.qualityHistory.record(latency, nowMs),
+                )
             },
         )
     }
@@ -875,7 +891,8 @@ object StateOps {
     /**
      * Clears every saved test result (latency + download) for all servers,
      * backing the speed-test dialog's red "清除已保存的结果" action
-     * (Hiddify pattern 2). Only the four measurement fields reset;
+     * (Hiddify pattern 2). Only the measurement fields reset — the stored
+     * failure reason goes with them;
      * favorite, stable, groups and everything else are untouched. The
      * learned quality history is cleared with them, so clearing results
      * also resets what auto-select learned.
@@ -883,7 +900,7 @@ object StateOps {
     fun clearTestResults(state: PersistedAppState): PersistedAppState =
         state.copy(
             servers = state.servers.map {
-                it.copy(latencyMs = 0, latencyTestedAtMs = 0, downloadBps = 0, downloadTestedAtMs = 0, qualityHistory = NodeQualityHistory())
+                it.copy(latencyMs = 0, latencyTestedAtMs = 0, latencyError = null, downloadBps = 0, downloadTestedAtMs = 0, qualityHistory = NodeQualityHistory())
             },
         )
 
@@ -1064,8 +1081,48 @@ object StateOps {
     fun setProxyQuic(state: PersistedAppState, enabled: Boolean): PersistedAppState =
         state.copy(settings = state.settings.copy(proxyQuicEnabled = enabled))
 
+    /** KeepTop (F2): only the fastest N nodes stay in the running config. */
+    fun setKeepTopEnabled(state: PersistedAppState, enabled: Boolean): PersistedAppState =
+        state.copy(settings = state.settings.copy(keepTopEnabled = enabled))
+
+    fun setLoadBalanceStrategy(state: PersistedAppState, strategy: com.mallocgfw.app.model.LoadBalanceStrategy): PersistedAppState =
+        state.copy(settings = state.settings.copy(loadBalanceStrategy = strategy))
+
     fun setFallbackDirect(state: PersistedAppState, direct: Boolean): PersistedAppState =
         state.copy(settings = state.settings.copy(fallbackDirect = direct))
+
+    /**
+     * Settings reorg (Hiddify batch): the two auto-connect switches lived
+     * only in the Home quick-settings sheet; their canonical home is now
+     * Settings → 通用 → 连接, the sheet keeps them as shortcuts (same
+     * value, two entries — the a1 request-log precedent).
+     */
+    fun setAutoReconnect(state: PersistedAppState, enabled: Boolean): PersistedAppState =
+        state.copy(settings = state.settings.copy(autoReconnect = enabled))
+
+    fun setAutoConnectOnLaunch(state: PersistedAppState, enabled: Boolean): PersistedAppState =
+        state.copy(settings = state.settings.copy(autoConnectOnLaunch = enabled))
+
+    /**
+     * G5: background monitoring interval (1–60 min, default 10). Fail-closed
+     * like setDelayTest: out-of-range values keep the old interval. The
+     * slider is D track's UI; the scheduler reading it is E track's.
+     */
+    fun setMonitorInterval(state: PersistedAppState, minutes: Int): PersistedAppState? {
+        if (minutes !in 1..60) return null
+        return state.copy(settings = state.settings.copy(monitorIntervalMinutes = minutes))
+    }
+
+    /**
+     * G3: settings reset — defaults only. Subscriptions, nodes, rules and
+     * per-app lists stay exactly as they are. Onboarding is not a setting:
+     * resetting must not throw the user back into first-run, so the current
+     * onboarding flag is kept. (The caller guards a running VPN the way
+     * applyRestoredState does; see the wiring note in
+     * HIDDIFY-SETTINGS-LOG.md.)
+     */
+    fun resetSettings(state: PersistedAppState): PersistedAppState =
+        state.copy(settings = AppStateStore.defaultSettings().copy(onboardingCompleted = state.settings.onboardingCompleted))
 
     /** Request Log screen's recording switch: Info writes the Xray access log, Warning turns it off. */
     fun setLogLevel(state: PersistedAppState, level: AppLogLevel): PersistedAppState =

@@ -114,14 +114,23 @@ object AutoSelectRunner {
                 compareByDescending<ServerNode> { it.favorite }
                     .thenBy { if (it.latencyMs > 0 && it.stable) it.latencyMs else Int.MAX_VALUE },
             )).distinctBy { it.id }.take(MAX_CHECKED)
-            val latencies = measureLatencies(app, toCheck, state.settings.delayTestUrl, state.settings.delayTestTimeoutSeconds).toMutableMap()
+            // S2/F1: a latency the monitor (or a manual test) just measured
+            // is still a measurement — reuse it instead of re-probing the
+            // same nodes every round. Only freshly probed results are
+            // re-stamped below; cached values keep their original timestamp,
+            // so a round cannot keep a stale result alive by re-saving it.
+            val nowMs = System.currentTimeMillis()
+            val (cached, toMeasure) = toCheck.partition { NodeMonitor.isLatencyFresh(it, state.settings.monitorIntervalMinutes, nowMs) }
+            val measured = measureLatencies(app, toMeasure, state.settings.delayTestUrl, state.settings.delayTestTimeoutSeconds).toMutableMap()
+            val latencies = (measured + cached.associate { it.id to it.latencyMs.takeIf { ms -> ms > 0 } }).toMutableMap()
             // One failed check of the node in use isn't enough to leave it.
             if (current != null && current.id in latencies && latencies[current.id] == null) {
                 latencies[current.id] = runCatching {
                     NodeLatencyTester.measure(app, current, true, state.settings.delayTestUrl, state.settings.delayTestTimeoutSeconds)
                 }.getOrNull()
+                measured[current.id] = latencies[current.id]
             }
-            AppController.edit { StateOps.setNodeLatencies(it, latencies) }
+            AppController.edit { StateOps.setNodeLatencies(it, measured) }
             val measurements = AutoSelectEngine.Measurements(latencies)
 
             if (settings.usesDownload && (!settings.speedOnUnmeteredOnly || NodeSpeedTester.onUnmeteredNetwork(app))) {
@@ -142,7 +151,7 @@ object AutoSelectRunner {
                     "${decision.reason}; переход на ${decision.target.name}",
                 )
             }
-            AppLogManager.append(app, "AUTO", "自动选择：检测 ${latencies.size} 个，可用 ${latencies.count { it.value != null }} 个；$message")
+            AppLogManager.append(app, "AUTO", "自动选择：检测 ${latencies.size} 个（现测 ${measured.size} 个，缓存 ${cached.size} 个），可用 ${latencies.count { it.value != null }} 个；$message")
             _status.update {
                 it.copy(
                     lastCheckAtMs = now,

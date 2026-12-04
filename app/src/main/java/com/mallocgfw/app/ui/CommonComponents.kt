@@ -59,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -859,6 +860,13 @@ internal fun <T> SegmentedControl(
     modifier: Modifier = Modifier,
     /** Track colour: [SurfaceLow] inside a card; the card colour on the bare page. */
     trackColor: Color = SurfaceLow,
+    /**
+     * Options that show but can't be picked (§1.5(b) "最快 N 个": the
+     * top5/10/20 tiers are always listed, greyed out until enough nodes
+     * have a latency result). Disabled segments ignore taps and read as
+     * disabled to TalkBack; they can never be the selected one.
+     */
+    disabledOptions: Set<T> = emptySet(),
 ) {
     Row(
         modifier = modifier
@@ -870,13 +878,14 @@ internal fun <T> SegmentedControl(
     ) {
         options.forEach { (value, label) ->
             val active = value == selected
+            val disabled = value in disabledOptions
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = TouchTarget.Min)
                     .clip(Radius.MediumShape)
                     .background(if (active) Primary else Color.Transparent)
-                    .clickable { if (!active) onSelect(value) }
+                    .clickable(enabled = !disabled) { if (!active) onSelect(value) }
                     // TalkBack: a segment is one of a mutually exclusive
                     // set — announce which is on (was just the label +
                     // "double tap to activate" on every segment).
@@ -886,13 +895,14 @@ internal fun <T> SegmentedControl(
                         // same name (a val can't be assigned): qualify it.
                         this.selected = active
                         role = Role.RadioButton
+                        if (disabled) disabled()
                     }
                     .padding(vertical = 9.dp),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
                     text = label,
-                    color = if (active) AccentContentColor else TextSecondary,
+                    color = if (active) AccentContentColor else if (disabled) TextSecondary.copy(alpha = 0.45f) else TextSecondary,
                     fontSize = TypeScale.Body,
                     lineHeight = TypeScale.BodyLine,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,

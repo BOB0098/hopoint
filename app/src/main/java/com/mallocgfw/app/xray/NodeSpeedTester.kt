@@ -19,7 +19,18 @@ import kotlinx.coroutines.withContext
  * works connected or not and measures the node rather than the current route.
  *
  * At most [AppSettings.speedTestSizeMb] are downloaded, for at most
- * [DURATION_MS]; one test at a time, since parallel downloads share the line.
+ * [DURATION_MS]. Downloads run one at a time — and that is a constraint
+ * of the probe core, not just this mutex: libXray's `DownloadSpeed`
+ * holds `coreServerMu` for the whole call (`xray-patches/
+ * libxray-0002-download-speed.patch`: "it holds the same lock, so probes
+ * and downloads take turns"), so concurrent calls would only queue
+ * behind that lock in the :probe process and trip the client's 33 s
+ * timeout (`LatencyProbeClient.downloadSpeed`: 8 s header + 10 s
+ * duration + 15 s slack). A Kotlin Semaphore here would be fake
+ * parallelism (S4 as specified assumed the mutex was the bottleneck;
+ * it is not — see HIDDIFY-SPEED-B-LOG). Real parallel downloads need
+ * a Go-side change to `DownloadSpeed` first; until then the S4 win is
+ * the 1 MB default, which makes the serial default round far cheaper.
  */
 object NodeSpeedTester {
     const val DURATION_MS = 10_000L

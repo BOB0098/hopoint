@@ -28,7 +28,7 @@ class SpeedTestDialogScreenshotTest {
                     sizeMb = 5,
                     onSizeChange = {},
                     onClearResults = {},
-                    onTestLatency = {},
+                    onTestLatency = { _, _ -> },
                     onTestDownload = { _, _ -> },
                     onDismiss = {},
                 )
@@ -46,7 +46,7 @@ class SpeedTestDialogScreenshotTest {
                     sizeMb = 5,
                     onSizeChange = {},
                     onClearResults = {},
-                    onTestLatency = {},
+                    onTestLatency = { _, _ -> },
                     onTestDownload = { _, _ -> },
                     onDismiss = {},
                 )

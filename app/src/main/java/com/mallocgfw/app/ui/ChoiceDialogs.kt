@@ -4,6 +4,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,13 +39,19 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.rounded.ToggleOn
 import com.mallocgfw.app.model.AppLanguage
 import com.mallocgfw.app.model.DelayTestTimeoutOptionsSeconds
+import com.mallocgfw.app.model.DelayTestUrlPresets
 import com.mallocgfw.app.model.SpeedTestServers
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -69,6 +76,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import com.mallocgfw.app.sync.isValidWebDavServerUrl
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.unit.dp
@@ -109,6 +117,14 @@ internal fun ChoiceDialogFrame(
      * the same as denying). Defaults to [onDismiss].
      */
     onDismissButton: (() -> Unit)? = null,
+    /**
+     * F7 (Hiddify HISTORY.md v5.9.9): long-press the header title to open
+     * the related settings. Null = no long-press (every existing caller).
+     * The header row merges its title + subtitle into one TalkBack node
+     * when this is set, so the long-press is announced on the title.
+     */
+    onTitleLongClick: (() -> Unit)? = null,
+    titleLongClickLabel: String? = null,
     content: @Composable () -> Unit,
 ) {
     // P3-C: one motion language for every dialog built on this frame
@@ -177,7 +193,21 @@ internal fun ChoiceDialogFrame(
                     .verticalScroll(rememberScrollState())
                     .padding(start = Spacing.XXLarge, end = Spacing.XXLarge, top = Spacing.XLarge, bottom = Spacing.XXLarge),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.Large)) {
+                Row(
+                    modifier = if (onTitleLongClick != null) {
+                        Modifier
+                            .semantics(mergeDescendants = true) {}
+                            .combinedClickable(
+                                onClick = {},
+                                onLongClick = onTitleLongClick,
+                                onLongClickLabel = titleLongClickLabel,
+                            )
+                    } else {
+                        Modifier
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
+                ) {
                     Box(
                         modifier = Modifier
                             .size(44.dp)
@@ -361,7 +391,11 @@ internal fun DnsSettingsDialog(
     }
 }
 
+/** G2: sentinel for the "Custom…" item in the delay-test URL preset dropdown (not a URL). */
+private const val DELAY_TEST_URL_CUSTOM = "__custom__"
+
 /** Delay (latency) test settings (a8, FlClash general delayTestTimeout + per-group testUrl): probe address + per-request timeout. */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun DelayTestSettingsDialog(
     initialUrl: String,
@@ -371,6 +405,14 @@ internal fun DelayTestSettingsDialog(
 ) {
     var url by rememberSaveable(initialUrl) { mutableStateOf(initialUrl) }
     var timeoutSeconds by rememberSaveable(initialTimeoutSeconds) { mutableStateOf(initialTimeoutSeconds) }
+    // G2 (Hiddify connection-test-url): a preset dropdown + a Custom item
+    // instead of a bare text field. The saved URL decides the initial
+    // pick: a preset URL selects itself, anything else opens on Custom
+    // with the text field showing the saved value.
+    var preset by rememberSaveable(initialUrl) {
+        mutableStateOf(initialUrl.trim().let { if (it in DelayTestUrlPresets) it else DELAY_TEST_URL_CUSTOM })
+    }
+    var presetMenuExpanded by rememberSaveable { mutableStateOf(false) }
     val urlValid = SpeedTestServers.isValidCustomUrl(url)
     val canSave = urlValid
 
@@ -383,37 +425,109 @@ internal fun DelayTestSettingsDialog(
         onDismiss = onDismiss,
         onSave = { onConfirm(url.trim(), timeoutSeconds) },
     ) {
-        OutlinedTextField(
-            value = url,
-            onValueChange = { url = it },
-            modifier = Modifier.fillMaxWidth(),
-            singleLine = true,
-            textStyle = compactInputTextStyle(),
-            label = { CompactInputLabel(uiText("测速地址", "Test URL", "Адрес проверки")) },
-            placeholder = { CompactInputPlaceholder("http://www.gstatic.com/generate_204") },
-            isError = url.isNotBlank() && !urlValid,
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-            shape = RoundedCornerShape(14.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = SurfaceLow,
-                unfocusedContainerColor = SurfaceLow,
-                errorContainerColor = SurfaceLow,
-                focusedBorderColor = Primary.copy(alpha = 0.4f),
-                unfocusedBorderColor = Color.Transparent,
-                errorBorderColor = Error.copy(alpha = 0.6f),
-                cursorColor = Primary,
-                focusedTextColor = TextPrimary,
-                unfocusedTextColor = TextPrimary,
-            ),
-        )
-        if (url.isNotBlank() && !urlValid) {
-            Text(
-                text = uiText("请输入 http:// 或 https:// 开头的地址。", "Enter an address starting with http:// or https://.", "Введите адрес, начинающийся с http:// или https://."),
-                color = Error,
-                fontSize = TypeScale.Meta,
-                lineHeight = TypeScale.MetaLine,
-                modifier = Modifier.padding(top = Spacing.Small, start = Spacing.XSmall),
+        ExposedDropdownMenuBox(
+            expanded = presetMenuExpanded,
+            onExpandedChange = { presetMenuExpanded = it },
+        ) {
+            OutlinedTextField(
+                value = if (preset == DELAY_TEST_URL_CUSTOM) {
+                    uiText("自定义地址", "Custom URL", "Свой адрес")
+                } else {
+                    preset
+                },
+                onValueChange = {},
+                readOnly = true,
+                modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                singleLine = true,
+                textStyle = compactInputTextStyle(),
+                label = { CompactInputLabel(uiText("测速地址", "Test URL", "Адрес проверки")) },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = presetMenuExpanded) },
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = SurfaceLow,
+                    unfocusedContainerColor = SurfaceLow,
+                    errorContainerColor = SurfaceLow,
+                    focusedBorderColor = Primary.copy(alpha = 0.4f),
+                    unfocusedBorderColor = Color.Transparent,
+                    errorBorderColor = Error.copy(alpha = 0.6f),
+                    cursorColor = Primary,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                ),
             )
+            ExposedDropdownMenu(
+                expanded = presetMenuExpanded,
+                onDismissRequest = { presetMenuExpanded = false },
+            ) {
+                DelayTestUrlPresets.forEach { presetUrl ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = presetUrl,
+                                color = TextPrimary,
+                                fontSize = TypeScale.Meta,
+                                lineHeight = TypeScale.MetaLine,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        onClick = {
+                            preset = presetUrl
+                            url = presetUrl
+                            presetMenuExpanded = false
+                        },
+                    )
+                }
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = uiText("自定义…", "Custom…", "Свой…"),
+                            color = TextPrimary,
+                            fontSize = TypeScale.Meta,
+                            lineHeight = TypeScale.MetaLine,
+                        )
+                    },
+                    onClick = {
+                        preset = DELAY_TEST_URL_CUSTOM
+                        presetMenuExpanded = false
+                    },
+                )
+            }
+        }
+        if (preset == DELAY_TEST_URL_CUSTOM) {
+            Spacer(modifier = Modifier.height(14.dp))
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                textStyle = compactInputTextStyle(),
+                label = { CompactInputLabel(uiText("自定义测速地址", "Custom test URL", "Свой адрес проверки")) },
+                placeholder = { CompactInputPlaceholder("http://www.gstatic.com/generate_204") },
+                isError = url.isNotBlank() && !urlValid,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = SurfaceLow,
+                    unfocusedContainerColor = SurfaceLow,
+                    errorContainerColor = SurfaceLow,
+                    focusedBorderColor = Primary.copy(alpha = 0.4f),
+                    unfocusedBorderColor = Color.Transparent,
+                    errorBorderColor = Error.copy(alpha = 0.6f),
+                    cursorColor = Primary,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                ),
+            )
+            if (url.isNotBlank() && !urlValid) {
+                Text(
+                    text = uiText("请输入 http:// 或 https:// 开头的地址。", "Enter an address starting with http:// or https://.", "Введите адрес, начинающийся с http:// или https://."),
+                    color = Error,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                    modifier = Modifier.padding(top = Spacing.Small, start = Spacing.XSmall),
+                )
+            }
         }
         Spacer(modifier = Modifier.height(14.dp))
         Text(

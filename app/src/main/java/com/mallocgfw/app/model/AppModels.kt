@@ -85,6 +85,13 @@ enum class ProxyMode {
     PerApp,
 }
 
+/** Load-balance strategy for the KeepTop pool (F2, Hiddify parity). */
+enum class LoadBalanceStrategy {
+    RoundRobin,
+    ConsistentHash,
+    Sticky,
+}
+
 enum class AppDnsMode {
     System,
     Remote,
@@ -206,11 +213,13 @@ data class ServerNode(
     val downloadTestedAtMs: Long = 0L,
     /** Learned quality: recent latency tests (successes and failures) for auto-select scoring. Empty on old saves. */
     val qualityHistory: NodeQualityHistory = NodeQualityHistory(),
+    /** Last latency failure, in the probe's own words (F3); null when the last test succeeded or never ran. */
+    val latencyError: String? = null,
 )
 
 /** Keeps [old]'s latency time and download result (the same node, re-imported or edited). */
 fun ServerNode.withMeasurementsOf(old: ServerNode): ServerNode =
-    copy(latencyTestedAtMs = old.latencyTestedAtMs, downloadBps = old.downloadBps, downloadTestedAtMs = old.downloadTestedAtMs, qualityHistory = old.qualityHistory)
+    copy(latencyTestedAtMs = old.latencyTestedAtMs, downloadBps = old.downloadBps, downloadTestedAtMs = old.downloadTestedAtMs, qualityHistory = old.qualityHistory, latencyError = old.latencyError)
 
 /** [ServerNode.downloadBps] of a node whose download test failed. */
 const val DOWNLOAD_FAILED = -1L
@@ -536,6 +545,12 @@ data class AppSettings(
      */
     val delayTestUrl: String = DEFAULT_DELAY_TEST_URL,
     val delayTestTimeoutSeconds: Int = DEFAULT_DELAY_TEST_TIMEOUT_SECONDS,
+    /** Background latency monitoring (S2/F1, Hiddify monitoring): re-test interval in minutes (1–60). */
+    val monitorIntervalMinutes: Int = 10,
+    /** KeepTop (F2): only the fastest N nodes stay in the running config, balanced per the strategy below. */
+    val keepTopEnabled: Boolean = true,
+    val keepTopCount: Int = 5,
+    val loadBalanceStrategy: LoadBalanceStrategy = LoadBalanceStrategy.RoundRobin,
     val autoSelect: AutoSelectSettings = AutoSelectSettings(),
     /** Hand-written full Xray config (a4): on, the core runs [customConfigText] instead of the generated config. */
     val customConfigEnabled: Boolean = false,
@@ -565,16 +580,36 @@ data class AppSettings(
     val developerMode: Boolean = false,
 )
 
-/** First-run default: 5 MB ranks download speed fine (each node is capped
- * at ~10 s anyway) at half the data cost of the old 10 MB; the dialog and
- * Settings still offer up to 100 MB. */
-const val DEFAULT_SPEED_TEST_SIZE_MB = 5
-val SpeedTestSizeOptionsMb = listOf(5, 10, 25, 50, 100)
+/** First-run default: 1 MB (user decision 2026-12-04 17:50, Hiddify
+ * parity — supersedes the 2026-12-04 12:22 decision for 5 MB); each
+ * node is capped at ~10 s anyway, so 1 MB still ranks download speed;
+ * the dialog and Settings still offer up to 100 MB. */
+const val DEFAULT_SPEED_TEST_SIZE_MB = 1
+val SpeedTestSizeOptionsMb = listOf(1, 5, 10, 25, 50, 100)
 
 /** Delay test defaults (a8): the probe address and per-request timeout. */
 const val DEFAULT_DELAY_TEST_URL = "http://www.gstatic.com/generate_204"
 const val DEFAULT_DELAY_TEST_TIMEOUT_SECONDS = 4
 val DelayTestTimeoutOptionsSeconds = listOf(2, 4, 8, 10)
+
+/**
+ * Delay-test probe presets (G2, Hiddify `connection-test-url` candidates,
+ * `config_option_repository.dart:159-171`, copied verbatim — all public
+ * probe addresses). The Hopoint default stays
+ * `http://www.gstatic.com/generate_204`; the list only offers choices.
+ */
+val DelayTestUrlPresets = listOf(
+    "http://connectivitycheck.gstatic.com/generate_204",
+    "http://www.gstatic.com/generate_204",
+    "https://www.gstatic.com/generate_204",
+    "https://redirector.googlevideo.com/generate_204",
+    "http://cp.cloudflare.com",
+    "http://kernel.org",
+    "http://detectportal.firefox.com",
+    "http://captive.apple.com/hotspot-detect.html",
+    "https://1.1.1.1",
+    "http://1.1.1.1",
+)
 
 object SpeedTestServers {
     const val CLOUDFLARE = "cloudflare"

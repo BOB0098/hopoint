@@ -1,6 +1,8 @@
 package com.mallocgfw.app.xray
 
 import com.mallocgfw.app.model.AppGeoRoutingRegion
+import com.mallocgfw.app.model.KeepTopConfig
+import com.mallocgfw.app.model.LoadBalanceStrategy
 import com.mallocgfw.app.model.RuleTargetPolicy
 import com.mallocgfw.app.model.ServerNode
 import com.mallocgfw.app.model.XrayRoutingRule
@@ -580,6 +582,140 @@ class XrayConfigFactoryTest {
             XrayConfigFactory.buildVpn(node = testNode(), geoRoutingRegion = AppGeoRoutingRegion.China, overrideJson = ""),
         )
         assertEquals(normalizedConfig(base.toString()), normalizedConfig(empty.toString()))
+    }
+
+    // ---- F2 KeepTop ----
+
+    private fun keepTopNode(id: String, name: String, frontId: String = "") =
+        testNode().copy(id = id, name = name, preProxyNodeId = frontId)
+
+    private fun keepTopConfig(vararg members: ServerNode, strategy: LoadBalanceStrategy = LoadBalanceStrategy.RoundRobin) =
+        KeepTopConfig(members = members.toList(), strategy = strategy)
+
+    private fun JSONObject.outbounds(): List<JSONObject> =
+        List(getJSONArray("outbounds").length()) { getJSONArray("outbounds").getJSONObject(it) }
+
+    private fun JSONObject.rules(): List<JSONObject> =
+        List(getJSONObject("routing").getJSONArray("rules").length()) { getJSONObject("routing").getJSONArray("rules").getJSONObject(it) }
+
+    @Test
+    fun keepTopOffBuildIsByteIdentical() {
+        // Off means off: explicit null builds exactly what omitting the
+        // parameter builds (modulo the volatile local-proxy ports).
+        val without = XrayConfigFactory.buildVpn(node = testNode(), geoRoutingRegion = AppGeoRoutingRegion.China)
+        val withNull = XrayConfigFactory.buildVpn(node = testNode(), geoRoutingRegion = AppGeoRoutingRegion.China, keepTop = null)
+        assertEquals(normalizedConfig(without), normalizedConfig(withNull))
+        val config = JSONObject(withNull)
+        assertTrue(!config.getJSONObject("routing").has("balancers"))
+        assertTrue(config.outbounds().any { it.optString("tag") == "proxy" })
+        assertTrue(config.outbounds().none { it.optString("tag").startsWith("keeptop-") })
+    }
+
+    @Test
+    fun keepTopPoolBalancesAcrossMembersThroughTheProxyBalancer() {
+        val members = listOf(keepTopNode("n0", "Node 0"), keepTopNode("n1", "Node 1"), keepTopNode("n2", "Node 2"))
+        val config = JSONObject(
+            XrayConfigFactory.buildVpn(
+                node = members[0],
+                availableServers = members,
+                geoRoutingRegion = AppGeoRoutingRegion.China,
+                keepTop = keepTopConfig(*members.toTypedArray()),
+            ),
+        )
+        // No outbound is tagged "proxy" anymore; the balancer owns the tag.
+        val tags = config.outbounds().map { it.optString("tag") }
+        assertTrue(tags.containsAll(listOf("keeptop-0", "keeptop-1", "keeptop-2")))
+        assertTrue(tags.none { it == "proxy" })
+        val balancers = config.getJSONObject("routing").getJSONArray("balancers")
+        assertEquals(1, balancers.length())
+        val balancer = balancers.getJSONObject(0)
+        assertEquals("proxy", balancer.getString("tag"))
+        assertEquals(listOf("keeptop-0", "keeptop-1", "keeptop-2"), List(balancer.getJSONArray("selector").length()) { balancer.getJSONArray("selector").getString(it) })
+        assertEquals("roundRobin", balancer.getJSONObject("strategy").getString("type"))
+        assertEquals("keeptop-0", balancer.getString("fallbackTag"))
+        // Every rule that used to send to the "proxy" outbound now points
+        // at the balancer instead — final catch-all included.
+        val rules = config.rules()
+        assertTrue(rules.none { it.optString("outboundTag") == "proxy" })
+        assertTrue(rules.any { it.optString("balancerTag") == "proxy" })
+        assertEquals("proxy", rules.last().optString("balancerTag"))
+        // The Play rule too (it is a proxy rule, not a direct one).
+        assertTrue(rules.any { it.optString("balancerTag") == "proxy" && it.domainValues().contains("domain:play.googleapis.com") })
+        // QUIC-drop copies point at the blackhole alone, never at the balancer.
+        assertTrue(rules.filter { it.optString("outboundTag") == XrayConfigFactory.QUIC_FALLBACK_TAG }.none { it.has("balancerTag") })
+    }
+
+    @Test
+    fun keepTopStrategyMappingIsHonestAboutApproximations() {
+        // Only RoundRobin has a native Xray strategy; the other two run as
+        // random and say so in the log (XrayCoreManager) and on the nodes page.
+        assertEquals("roundRobin", XrayConfigFactory.balancerStrategyType(LoadBalanceStrategy.RoundRobin))
+        assertEquals("random", XrayConfigFactory.balancerStrategyType(LoadBalanceStrategy.ConsistentHash))
+        assertEquals("random", XrayConfigFactory.balancerStrategyType(LoadBalanceStrategy.Sticky))
+        assertTrue(XrayConfigFactory.isNativeBalancerStrategy(LoadBalanceStrategy.RoundRobin))
+        assertTrue(!XrayConfigFactory.isNativeBalancerStrategy(LoadBalanceStrategy.ConsistentHash))
+        assertTrue(!XrayConfigFactory.isNativeBalancerStrategy(LoadBalanceStrategy.Sticky))
+    }
+
+    @Test
+    fun keepTopPoolMemberKeepsItsPreProxyChain() {
+        val front = keepTopNode("front", "Front")
+        val member = keepTopNode("n0", "Node 0", frontId = "front")
+        val other = keepTopNode("n1", "Node 1")
+        val config = JSONObject(
+            XrayConfigFactory.buildVpn(
+                node = member,
+                availableServers = listOf(member, front, other),
+                geoRoutingRegion = AppGeoRoutingRegion.China,
+                keepTop = keepTopConfig(member, other),
+            ),
+        )
+        val outbounds = config.outbounds()
+        val byTag = outbounds.associateBy { it.optString("tag") }
+        // The front hop is there, dialed through by its member — but its
+        // tag starts with "pre_", so the "keeptop-0" selector can never
+        // pick it up as a pool member (Xray selectors match by prefix).
+        val frontTag = byTag.keys.single { it.startsWith("pre_") }
+        assertEquals("freedom", byTag.getValue(frontTag).optString("protocol"))
+        assertEquals(
+            frontTag,
+            byTag.getValue("keeptop-0").getJSONObject("streamSettings").getJSONObject("sockopt").getString("dialerProxy"),
+        )
+        assertTrue(outbounds.none { it.optString("tag").startsWith("keeptop-") && it.optString("tag") !in setOf("keeptop-0", "keeptop-1") })
+    }
+
+    @Test
+    fun keepTopRemoteDnsDialsThroughThePoolHead() {
+        val members = listOf(keepTopNode("n0", "Node 0"), keepTopNode("n1", "Node 1"))
+        val config = JSONObject(
+            XrayConfigFactory.buildVpn(
+                node = members[0],
+                availableServers = members,
+                geoRoutingRegion = AppGeoRoutingRegion.China,
+                dnsServer = "1.1.1.1",
+                dnsOverProxy = true,
+                keepTop = keepTopConfig(*members.toTypedArray()),
+            ),
+        )
+        // dialerProxy names an outbound, never the balancer: remote DNS
+        // goes through the pool head (the selected node).
+        val dns = config.outbounds().single { it.optString("tag") == "remote-dns-out" }
+        assertEquals("keeptop-0", dns.getJSONObject("streamSettings").getJSONObject("sockopt").getString("dialerProxy"))
+    }
+
+    @Test
+    fun keepTopPlainBuildBalancesToo() {
+        // The standalone core (XrayCoreManager.start) gets the pool as well.
+        val members = listOf(keepTopNode("n0", "Node 0"), keepTopNode("n1", "Node 1"))
+        val config = JSONObject(
+            XrayConfigFactory.build(
+                node = members[0],
+                availableServers = members,
+                keepTop = keepTopConfig(*members.toTypedArray()),
+            ),
+        )
+        assertTrue(config.getJSONObject("routing").has("balancers"))
+        assertTrue(config.rules().any { it.optString("balancerTag") == "proxy" })
     }
 
     /**

@@ -58,4 +58,69 @@ object ConfigBackup {
         val date = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date(nowMs))
         return "hopoint-backup-$date.json"
     }
+
+    /**
+     * Settings keys stripped from an anonymized export: credentials and
+     * anything that can hold secrets. Subscription links and node passwords
+     * never reach this file at all — it holds settings only, no nodes, no
+     * subscriptions, no rule content.
+     */
+    private val ANONYMIZED_SETTINGS_KEYS = setOf(
+        "tailscaleAuthKey",
+        "webDavUsername",
+        "webDavPassword",
+        "webDavServerUrl",
+        "customConfigText",
+    )
+
+    /**
+     * Anonymous settings export (F6, Hiddify ExportSettingsTile): settings
+     * only, with the keys above removed, so the file can be shared for
+     * troubleshooting without leaking anything private. The full backup
+     * ([export]) and WebDAV are untouched.
+     */
+    fun exportSettingsAnonymized(state: PersistedAppState, appVersion: String, nowMs: Long): String {
+        val settings = AppStateStore.serializeState(AppStateStore.normalize(state)).optJSONObject("settings") ?: JSONObject()
+        ANONYMIZED_SETTINGS_KEYS.forEach { settings.remove(it) }
+        return JSONObject()
+            .put("app", APP)
+            .put("format", FORMAT)
+            .put("kind", "settings-anonymous")
+            .put("appVersion", appVersion)
+            .put("exportedAtMs", nowMs)
+            .put("settings", settings)
+            .toString(2)
+    }
+
+    /** A file name such as hopoint-settings-20261124.json. */
+    fun settingsFileName(nowMs: Long): String {
+        val date = java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.US).format(java.util.Date(nowMs))
+        return "hopoint-settings-$date.json"
+    }
+
+    /**
+     * The settings in an anonymized export. Throws with a message for the
+     * user when [text] isn't one. Missing keys — including the stripped
+     * credentials — come back as their defaults through the normal
+     * state parser, so importing never invents a value.
+     */
+    fun parseSettings(text: String): AppSettings {
+        val root = runCatching { JSONObject(text) }.getOrNull()
+            ?: error(tr("这不是有效的设置文件。", "This isn't a valid settings file.", "Это не файл настроек."))
+        if (root.optString("app") != APP || root.optString("kind") != "settings-anonymous") {
+            error(tr("这不是匿名导出的设置文件，请导入从“匿名导出设置”导出的文件。", "This isn't an anonymously exported settings file. Import a file exported from “Anonymous settings export”.", "Это не анонимно экспортированный файл настроек. Импортируйте файл из «Анонимный экспорт настроек»."))
+        }
+        if (root.optInt("format", 0) > FORMAT) {
+            error(
+                tr(
+                    "这份设置来自更新版本的应用，请先升级应用再导入。",
+                    "These settings are from a newer version of the app. Update the app, then import.",
+                    "Эти настройки созданы более новой версией приложения. Обновите приложение и повторите.",
+                ),
+            )
+        }
+        val settingsJson = root.optJSONObject("settings")
+            ?: error(tr("设置文件已损坏，无法读取。", "The settings file is damaged and can't be read.", "Файл настроек повреждён."))
+        return AppStateStore.normalize(AppStateStore.parseState(JSONObject().put("settings", settingsJson))).settings
+    }
 }

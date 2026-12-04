@@ -7,6 +7,9 @@ import com.mallocgfw.app.model.ConfigSource
 import com.mallocgfw.app.model.CustomConfig
 import com.mallocgfw.app.model.DnsInput
 import com.mallocgfw.app.model.EffectiveConfig
+import com.mallocgfw.app.model.KeepTopConfig
+import com.mallocgfw.app.model.KeepTopPool
+import com.mallocgfw.app.model.ManualNodeFactory
 import com.mallocgfw.app.model.PerAppRouting
 import com.mallocgfw.app.model.StreamingMediaManager
 import com.mallocgfw.app.model.StreamingRoutingSetup
@@ -120,6 +123,7 @@ object XrayCoreManager {
         ) { run, localProxy ->
             val state = run.state
             val settings = state.settings
+            val keepTop = selectKeepTop(state, run.server, run.servers) { AppLogManager.append(context, "KEEPTOP", it) }
             // The standalone core (latency probes) always runs the generated
             // config: a probe must measure the node through the real config,
             // and a hand-written VPN config cannot serve as a probe. Custom
@@ -139,6 +143,7 @@ object XrayCoreManager {
                     tailscale = TailscaleRuntimeManager.snapshot.value.routing(settings),
                     fallbackDirect = settings.fallbackDirect,
                     localProxy = localProxy,
+                    keepTop = keepTop,
                     // Per-subscription override (a3): only the subscription
                     // holding the node being started contributes a fragment.
                     overrideJson = state.subscriptions.firstOrNull { it.id == run.server.groupId }?.configOverrideJson.orEmpty(),
@@ -172,6 +177,7 @@ object XrayCoreManager {
         ) { run, localProxy ->
             val state = run.state
             val settings = state.settings
+            val keepTop = selectKeepTop(state, run.server, run.servers) { AppLogManager.append(context, "KEEPTOP", it) }
             val generated = XrayConfigFactory.buildVpn(
                 node = run.server,
                 availableServers = run.servers,
@@ -192,6 +198,7 @@ object XrayCoreManager {
                 dnsOverProxy = dnsOverProxy,
                 encryptedDns = encryptedDns,
                 localProxy = localProxy,
+                keepTop = keepTop,
                 // Per-subscription override (a3): only the subscription
                 // holding the node being started contributes a fragment.
                 overrideJson = state.subscriptions.firstOrNull { it.id == run.server.groupId }?.configOverrideJson.orEmpty(),
@@ -201,6 +208,45 @@ object XrayCoreManager {
             // config runs and the note says why.
             CustomConfig.resolve(settings, generated)
         }
+    }
+
+    /**
+     * The KeepTop pool for this start, from the measurements already saved
+     * on the nodes — no new probes: AutoSelectRunner is the one component
+     * that measures, this only reads what it saved, so a pool rebuild never
+     * repeats a probe. Null means the single-node config (KeepTop off, or
+     * fewer than two usable measured nodes): build()/buildVpn() then output
+     * exactly today's config. [log] records the pool and, when the chosen
+     * strategy has no native Xray equivalent, the approximation — never
+     * silently presented as the real thing.
+     */
+    private fun selectKeepTop(
+        state: com.mallocgfw.app.model.PersistedAppState,
+        server: ServerNode,
+        /** The node list the config is built from ([StartRun.servers]) — the pool must come from it, not from a second load. */
+        servers: List<ServerNode>,
+        log: ((String) -> Unit)? = null,
+    ): KeepTopConfig? {
+        val settings = state.settings
+        val keepTop = KeepTopPool.select(
+            selected = server,
+            servers = servers,
+            settings = settings,
+            usable = { ManualNodeFactory.isRunnable(it) },
+        )
+        log?.let { emit ->
+            if (!settings.keepTopEnabled) return@let
+            if (keepTop == null) {
+                emit(tr("KeepTop 开着，但只有 1 个可用已测节点，暂用单节点连接（先测一轮延迟，凑够 2 个就开始分流）。", "KeepTop is on, but only one usable measured node exists, so this runs as a single node for now (run a latency round; balancing starts once two nodes are measured).", "KeepTop включён, но измерен только один рабочий узел — пока одиночное подключение (запустите проверку задержки; балансировка начнётся, когда будет измерено два узла)."))
+            } else {
+                val names = keepTop.members.joinToString("、") { it.name }
+                val approx = if (!XrayConfigFactory.isNativeBalancerStrategy(keepTop.strategy)) {
+                    tr("（Xray 内核没有 ${keepTop.strategy} 策略，实际按随机分流）", " (Xray has no ${keepTop.strategy} strategy, so traffic is balanced randomly)", " (в Xray нет стратегии ${keepTop.strategy}, трафик распределяется случайно)")
+                } else ""
+                emit(tr("KeepTop：最快的 ${keepTop.members.size} 个节点分流（$names），策略 ${keepTop.strategy}$approx。", "KeepTop: balancing across the fastest ${keepTop.members.size} nodes ($names), strategy ${keepTop.strategy}$approx.", "KeepTop: балансировка по ${keepTop.members.size} самым быстрым узлам ($names), стратегия ${keepTop.strategy}$approx."))
+            }
+        }
+        return keepTop
     }
 
     /** A node that may need a pinned certificate, and the node it dials through. */
@@ -534,6 +580,10 @@ object XrayCoreManager {
                 (dnsServer != null && encryptedDns == null && DnsInput.needsProxy(dnsServer, settings.geoRoutingRegion)),
             encryptedDns = encryptedDns,
             localProxy = LocalProxyRuntime.current() ?: LocalProxyAllocation.ephemeral(),
+            // Same pool the next connect would run (a4 preview is honest
+            // about the config, KeepTop included); no log line here — the
+            // preview opens often, the connect is where it is recorded.
+            keepTop = selectKeepTop(state, server, servers),
         )
         val effective = CustomConfig.resolve(settings, generated)
         val notes = buildList {

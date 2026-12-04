@@ -114,6 +114,8 @@ import com.mallocgfw.app.model.tr
 import com.mallocgfw.app.core.RuleAnalysisCollector
 import com.mallocgfw.app.core.RuleAnalysisReport
 import com.mallocgfw.app.model.mergedSubscriptionGroupNodes
+import com.mallocgfw.app.model.KeepTopPool
+import com.mallocgfw.app.model.LoadBalanceStrategy
 import com.mallocgfw.app.model.RuleTargetPolicy
 import com.mallocgfw.app.model.StreamingMediaManager
 import com.mallocgfw.app.model.subscriptionMergeKey
@@ -128,6 +130,7 @@ import com.mallocgfw.app.update.AppUpdateStatus
 import com.mallocgfw.app.update.AppUpdateUiState
 import com.mallocgfw.app.sync.BackgroundSyncManager
 import com.mallocgfw.app.sync.DailySyncScheduler
+import com.mallocgfw.app.sync.MonitorScheduler
 import com.mallocgfw.app.sync.WebDavBackup
 import com.mallocgfw.app.sync.WebDavBackupScheduler
 import com.mallocgfw.app.sync.SubscriptionReminders
@@ -139,6 +142,7 @@ import com.mallocgfw.app.xray.GeoDataManager
 import com.mallocgfw.app.xray.GeoDataSnapshot
 import com.mallocgfw.app.xray.GeoDataStatus
 import com.mallocgfw.app.xray.NodeLatencyTester
+import com.mallocgfw.app.xray.NodeMonitor
 import com.mallocgfw.app.xray.NodeSpeedTester
 import com.mallocgfw.app.xray.AutoSelectRunner
 import com.mallocgfw.app.xray.TailscaleRuntimeManager
@@ -154,6 +158,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Collections
 
 /**
  * P3-A: shared-element helper. Applies [SharedTransitionScope.sharedElement]
@@ -247,8 +252,27 @@ fun MallocGfwApp(
     var preProxyPickerOwnerNodeId by rememberSaveable { mutableStateOf<String?>(null) }
     var nodeLinkPickerMode by rememberSaveable { mutableStateOf(NodeLinkPickerMode.PreProxy) }
     var showSpeedTestOptions by remember { mutableStateOf(false) }
+    // G1: the Settings → General → Speed test row opens the same dialog
+    // in settings mode (size default only, no test runs).
+    var showSettingsSpeedTestDialog by rememberSaveable { mutableStateOf(false) }
+    // F7 anchor: long-press on the Nodes page jumps to General scrolled
+    // to the Speed test group; consumed by GeneralSettingsScreen.
+    var settingsGeneralScrollTarget by remember { mutableStateOf<String?>(null) }
     var importInput by rememberSaveable { mutableStateOf("") }
     val servers: List<ServerNode> by AppStateView { it.servers }
+    // F2 KeepTop pool preview for the nodes-page footer: the members the
+    // next connect would balance across, from the same saved measurements
+    // the connect path reads (no new probes here). Recomputed when the
+    // nodes or the settings change — the same moments the pool itself
+    // would change.
+    val keepTopPoolSize = remember(servers, selectedServerId, appSettings) {
+        KeepTopPool.select(
+            selected = servers.firstOrNull { it.id == selectedServerId },
+            servers = servers,
+            settings = appSettings,
+            usable = { ManualNodeFactory.isRunnable(it) },
+        )?.members?.size ?: 0
+    }
     val serverGroups: List<ServerGroup> by AppStateView { it.serverGroups }
     val subscriptions: List<SubscriptionItem> by AppStateView { it.subscriptions }
     val ruleSources: List<RuleSourceItem> by AppStateView { it.ruleSources }
@@ -344,13 +368,17 @@ fun MallocGfwApp(
     val homeListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val rulesListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val latencyTestInFlight = remember { mutableStateMapOf<String, Boolean>() }
+    /** S3: nodes whose probe has run 1 s without answering yet — their rows
+     * show "暂无结果" instead of the pre-test state until the real result
+     * lands. Cleared with the in-flight mark in runLatencyTest. */
+    val latencyProvisionalIds = remember { mutableStateMapOf<String, Boolean>() }
     // A group test finishes hundreds of nodes; rebuilding every section for
-    // each of them is what made the list stop responding. Twice a second is
-    // plenty for numbers the user is only glancing at.
+    // each of them is what made the list stop responding. Five times a
+    // second is plenty for numbers the user is only glancing at.
     var lastLatencyWarmAtMs by remember { mutableStateOf(0L) }
     // Same throttle for the download path: it used to rebuild the sections
     // after every single node (one at a time, but a group test is still
-    // dozens of rebuilds); twice a second is plenty there too.
+    // dozens of rebuilds); five times a second is plenty there too.
     var lastDownloadWarmAtMs by remember { mutableStateOf(0L) }
     val downloadTestInFlight = remember { mutableStateMapOf<String, Boolean>() }
     var downloadGroupJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
@@ -624,6 +652,66 @@ fun MallocGfwApp(
         }
     }
 
+    // F6: anonymous settings export / import — settings only, no nodes,
+    // subscriptions, rules or secrets (ConfigBackup strips those keys).
+    val settingsExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val text = com.mallocgfw.app.model.ConfigBackup.exportSettingsAnonymized(currentPersistedState(), APP_DISPLAY_VERSION, System.currentTimeMillis())
+                    val output = context.contentResolver.openOutputStream(uri, "wt") ?: error("openOutputStream returned null")
+                    output.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                }
+            }
+            settingsMessage = result.fold(
+                onSuccess = {
+                    tr(
+                        "设置已导出（不含节点、订阅与密钥）。",
+                        "Settings exported (no nodes, subscriptions or keys).",
+                        "Настройки экспортированы (без узлов, подписок и ключей).",
+                    )
+                },
+                onFailure = { error ->
+                    AppLogManager.append(context, "BACKUP", "设置导出失败", error)
+                    tr("导出失败：${error.message.orEmpty()}", "Export failed: ${error.message.orEmpty()}", "Не удалось экспортировать: ${error.message.orEmpty()}")
+                },
+            )
+        }
+    }
+    val settingsImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val input = context.contentResolver.openInputStream(uri) ?: error("openInputStream returned null")
+                    val bytes = input.use { stream ->
+                        // A settings file is kilobytes; refuse anything absurd.
+                        val buffer = java.io.ByteArrayOutputStream()
+                        val chunk = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = stream.read(chunk)
+                            if (read < 0) break
+                            buffer.write(chunk, 0, read)
+                            if (buffer.size() > 1024 * 1024) error(tr("文件太大，不是设置文件。", "The file is too large to be a settings file.", "Файл слишком большой для файла настроек."))
+                        }
+                        buffer.toByteArray()
+                    }
+                    com.mallocgfw.app.model.ConfigBackup.parseSettings(String(bytes, Charsets.UTF_8))
+                }
+            }.onSuccess { parsed ->
+                AppController.edit { it.copy(settings = parsed) }
+                com.mallocgfw.app.model.AppTextLanguage.apply(parsed.language)
+                settingsMessage = tr("设置已导入。", "Settings imported.", "Настройки импортированы.")
+            }.onFailure { error ->
+                AppLogManager.append(context, "BACKUP", "设置文件读取失败", error)
+                settingsMessage = error.message ?: tr("无法读取设置文件。", "Couldn't read the settings file.", "Не удалось прочитать файл настроек.")
+            }
+        }
+    }
+
     /** Opens the file picker, refusing while a tunnel built from the old state is up. */
     fun pickBackupFile() {
         if (VpnServiceController.isRunning()) {
@@ -651,6 +739,21 @@ fun MallocGfwApp(
             "配置已恢复：${restored.servers.size} 个节点，${restored.subscriptions.size} 个订阅。",
             "Settings restored: ${restored.servers.size} nodes, ${restored.subscriptions.size} subscriptions.",
             "Настройки восстановлены: узлов ${restored.servers.size}, подписок ${restored.subscriptions.size}.",
+        )
+    }
+
+    /** G3: settings reset — defaults only; subscriptions, nodes and rules stay. Guarded like a restore: never swap the settings under a live tunnel. */
+    fun resetAllSettings() {
+        if (VpnServiceController.isRunning()) {
+            settingsMessage = tr("请先断开 VPN，再重置设置。", "Disconnect the VPN first, then reset settings.", "Сначала отключите VPN, затем сбросьте настройки.")
+            return
+        }
+        AppController.edit { StateOps.resetSettings(it) }
+        com.mallocgfw.app.model.AppTextLanguage.apply(AppController.current().settings.language)
+        settingsMessage = tr(
+            "设置已恢复成默认值。订阅、节点和规则都不动。",
+            "Settings reset to defaults. Subscriptions, nodes and rules are untouched.",
+            "Настройки возвращены к значениям по умолчанию. Подписки, узлы и правила не тронуты.",
         )
     }
 
@@ -1895,6 +1998,30 @@ fun MallocGfwApp(
         }
     }
 
+    /** F2 KeepTop switch / strategy: the tunnel only picks it up on start, so a running VPN reconnects. */
+    fun updateKeepTop(enabled: Boolean, strategy: LoadBalanceStrategy) {
+        if (enabled == appSettings.keepTopEnabled && strategy == appSettings.loadBalanceStrategy) return
+        AppController.edit {
+            StateOps.setKeepTopEnabled(StateOps.setLoadBalanceStrategy(it, strategy), enabled)
+        }
+        settingsMessage = if (enabled) {
+            tr(
+                "已开启：连接时用最快的 ${appSettings.keepTopCount} 个节点按 $strategy 分流。",
+                "On: the next connect balances across the fastest ${appSettings.keepTopCount} nodes ($strategy).",
+                "Вкл.: при следующем подключении трафик распределяется по ${appSettings.keepTopCount} самым быстрым узлам ($strategy).",
+            )
+        } else {
+            tr("已关闭：只连当前选中的节点。", "Off: only the selected node is used.", "Выкл.: используется только выбранный узел.")
+        }
+        // Like DNS: a running tunnel rebuilds its config only on start.
+        val activeServer = resolveServerForSettingsReconnect()
+        if (connectionStatus == ConnectionStatus.Connected && activeServer != null) {
+            reconnectVpnForSettingsChange(
+                server = activeServer,
+                message = tr("KeepTop 已更新，正在重连 VPN…", "KeepTop updated. Reconnecting VPN…", "KeepTop обновлён. Переподключение VPN…"),
+            )
+        }
+    }
 
     /** Where unmatched traffic goes in rule mode; reconnects a running VPN so it applies. */
     fun updateFallbackDirect(direct: Boolean) {
@@ -2315,7 +2442,7 @@ fun MallocGfwApp(
                     result.getOrNull()?.let { speed -> if (speed > (fastest?.second ?: 0L)) fastest = node to speed }
                     tested++
                     downloadTestInFlight.remove(node.id)
-                    // Same 500 ms throttle as the latency path: rebuilding
+                    // Same 200 ms throttle as the latency path: rebuilding
                     // the sections after every node is what froze the list.
                     val warmNow = android.os.SystemClock.elapsedRealtime()
                     if (warmNow - lastDownloadWarmAtMs >= LATENCY_WARM_THROTTLE_MS) {
@@ -2400,12 +2527,20 @@ fun MallocGfwApp(
      * in bursts used to recompose the whole nodes list per result and the
      * page stopped scrolling. Single manual tests pass null and keep the
      * immediate edit, the per-result message and the fallback.
+     *
+     * [timeoutSecondsOverride] is the S1 first pass: a group test sweeps
+     * every node with a short timeout first, and only the nodes that timed
+     * out get a second attempt at the settings timeout. Null means the
+     * settings timeout ([appSettings.delayTestTimeoutSeconds]).
+     * [report] also carries the failure, so the caller can tell a timeout
+     * (worth retrying) from a fast failure (not worth retrying).
      */
     suspend fun runLatencyTest(
         nodeId: String,
         allowTemporaryCore: Boolean,
         announce: Boolean,
-        report: ((String, Int?) -> Unit)? = null,
+        timeoutSecondsOverride: Int? = null,
+        report: ((String, Int?, Throwable?) -> Unit)? = null,
     ) {
         val server = servers.firstOrNull { it.id == nodeId }
         if (server == null) {
@@ -2419,19 +2554,24 @@ fun MallocGfwApp(
         var latencyStateChanged = false
         try {
             // a8: the delay-test URL + timeout come from settings; both
-            // the single test and the group test go through here.
+            // the single test and the group test go through here. S1: the
+            // group test's first pass overrides the timeout (short sweep),
+            // the second pass passes null and gets the settings value.
+            // S3: the staged probe reports "no result yet" after 1 s so
+            // the row can say so; the real answer still replaces it.
             runCatching {
-                NodeLatencyTester.measure(
+                NodeLatencyTester.measureStaged(
                     context,
                     server,
                     allowTemporaryCore,
                     appSettings.delayTestUrl,
-                    appSettings.delayTestTimeoutSeconds,
+                    timeoutSecondsOverride ?: appSettings.delayTestTimeoutSeconds,
+                    onProvisional = { latencyProvisionalIds[nodeId] = true },
                 )
             }
                 .onSuccess { latency ->
                     if (report != null) {
-                        report(nodeId, latency)
+                        report(nodeId, latency, null)
                         latencyStateChanged = true
                     } else {
                         val before = servers.firstOrNull { it.id == nodeId }
@@ -2444,12 +2584,16 @@ fun MallocGfwApp(
                     }
                 }
                 .onFailure { error ->
+                    // F3: the probe's own message rides with the failure
+                    // into the node state, so the list and the detail page
+                    // can say why it failed instead of just "failed".
+                    val failureReason = error.message?.take(200)
                     if (report != null) {
-                        report(nodeId, null)
+                        report(nodeId, null, error)
                         latencyStateChanged = true
                     } else {
                         val before = servers.firstOrNull { it.id == nodeId }
-                        AppController.edit { StateOps.setNodeLatency(it, nodeId, null) }
+                        AppController.edit { StateOps.setNodeLatency(it, nodeId, null, failureReason) }
                         if (before != null && before != servers.firstOrNull { it.id == nodeId }) latencyStateChanged = true
                     }
                     val latestIndex = servers.indexOfFirst { it.id == nodeId }
@@ -2487,6 +2631,7 @@ fun MallocGfwApp(
         } finally {
             // Always, or one stuck test keeps its node "testing" for the rest of the session.
             latencyTestInFlight.remove(nodeId)
+            latencyProvisionalIds.remove(nodeId)
             if (latencyStateChanged) {
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (now - lastLatencyWarmAtMs >= LATENCY_WARM_THROTTLE_MS) {
@@ -2526,25 +2671,97 @@ fun MallocGfwApp(
      * A whole group. Bounded: hundreds of nodes tested at once only queue
      * behind each other in the probe process, and a UDP node whose probe
      * can't run must not start and stop the core once per node.
+     *
+     * S8: nodes tested within [LATENCY_RECENT_SKIP_MS] are skipped by
+     * default, so tapping "测延迟" twice doesn't re-run all 332 nodes.
+     * [forceRetest] (the dialog's "强制全测") runs them all anyway.
+     * Pass-2 retries are part of the same run and are never re-filtered
+     * (they were just stamped by pass 1 — filtering them would skip the
+     * retry entirely). Single-node manual tests ([testServerLatency])
+     * never filter: tapping one node always tests that node.
+     *
+     * S1 two passes: the first sweep runs every node with a short
+     * [FIRST_PASS_TIMEOUT_SECONDS] timeout, so the dead majority (a free
+     * subscription is mostly dead nodes) only burns 2 s each instead of
+     * the full settings timeout. Only the nodes that actually timed out
+     * get a second attempt at the settings timeout — a node that failed
+     * fast (refused, DNS failure) fails in milliseconds whatever the
+     * timeout is, so retesting it would only burn time. The two passes run
+     * strictly one after the other: the probe queue coalesces requests
+     * into batches that share the first request's timeout, so mixing
+     * timeouts in one run would cut the long-timeout nodes short.
+     * Both passes share one flush loop and one in-flight window: pass 2's
+     * nodes are re-marked before pass 1's workers finish yielding (this
+     * runs on the Main-dispatcher [scope], so no recomposition can observe
+     * the set empty between passes), which keeps the pin and the bulk
+     * results panel from firing early.
      */
-    fun testGroupLatency(nodeIds: List<String>) {
-        val pending = nodeIds.filter { beginLatencyTest(it) }
-        if (pending.isEmpty()) return
+    fun testGroupLatency(nodeIds: List<String>, forceRetest: Boolean = false) {
+        // S8: partition out the recently tested first — they never reach
+        // beginLatencyTest, so they are not marked in flight either.
+        val nowMs = System.currentTimeMillis()
+        val (recentlyTested, candidates) = if (forceRetest) {
+            emptyList<String>() to nodeIds
+        } else {
+            nodeIds.partition { id ->
+                servers.firstOrNull { it.id == id }
+                    ?.let { it.latencyTestedAtMs > nowMs - LATENCY_RECENT_SKIP_MS } == true
+            }
+        }
+        val skippedRecentCount = recentlyTested.size
+        val pending = candidates.filter { beginLatencyTest(it) }
+        if (pending.isEmpty()) {
+            // Nothing to run: either everything was recently tested (say
+            // so — a silent tap looks broken) or everything is already in
+            // flight (the old silent return, unchanged).
+            if (skippedRecentCount > 0) {
+                runtimeMessage = tr(
+                    "这 $skippedRecentCount 个节点 15 分钟内已测过，已跳过；要全部重测请在测速弹窗里勾选“强制全测”。",
+                    "$skippedRecentCount nodes were tested in the last 15 minutes and were skipped; tick “Force full test” in the speed-test dialog to retest them all.",
+                    "Эти узлы ($skippedRecentCount) уже проверялись за последние 15 минут и пропущены; чтобы проверить все заново, включите «Принудительную проверку» в диалоге.",
+                )
+            }
+            return
+        }
+        // S5: fastest first from the cached latencies (untested
+        // interleaved, failed last), so the user sees the fastest nodes
+        // first instead of waiting for the whole batch in subscription
+        // order. Ids missing from the node list (state drift between the
+        // filter above and this lookup) keep their place at the end
+        // rather than leaking their in-flight mark.
+        val byId = pending.mapNotNull { id -> servers.firstOrNull { it.id == id } }.associateBy { it.id }
+        val ordered = orderNodesForLatencyTest(byId.values.toList()).map { it.id } +
+            pending.filter { it !in byId }
         runtimeMessage = tr("正在检测 ${pending.size} 个节点…", "Testing ${pending.size} nodes…", "Проверка узлов: ${pending.size}…")
         scope.launch {
+            // S7: one DNS answer per hostname for the whole round (both
+            // passes share it — a dead domain resolved in pass 1 is not
+            // re-resolved for its pass-2 retry).
+            NodeLatencyTester.beginDnsRound()
             // Batch the results: hundreds of per-node state edits arriving
             // in bursts recomposed the whole nodes list per result and the
-            // page stopped scrolling. Collect for up to 500 ms (or 10
+            // page stopped scrolling. Collect for up to 200 ms (or 10
             // results) and publish one edit per batch instead; one summary
             // at the end replaces the per-node messages.
             val batched = mutableMapOf<String, Int?>()
-            var tested = 0
-            var failed = 0
+            // F3: a fresh failure reason rides with the batch, so the
+            // list and the detail page can say why a node failed.
+            val batchedErrors = mutableMapOf<String, String?>()
+            // Latest result per node, for the honest end summary: a node
+            // that failed pass 1 and answered pass 2 counts as tested,
+            // not failed (the counters the old code kept could not say that).
+            val latestResults = mutableMapOf<String, Int?>()
             fun flushBatch() {
-                if (batched.isEmpty()) return
-                val batch = batched.toMap()
-                batched.clear()
-                AppController.edit { StateOps.setNodeLatencies(it, batch) }
+                val batch: Map<String, Int?>
+                val errors: Map<String, String?>
+                synchronized(batched) {
+                    if (batched.isEmpty()) return
+                    batch = batched.toMap()
+                    errors = batchedErrors.toMap()
+                    batched.clear()
+                    batchedErrors.clear()
+                }
+                AppController.edit { StateOps.setNodeLatencies(it, batch, errors) }
             }
             val flushJob = scope.launch {
                 while (isActive) {
@@ -2552,35 +2769,80 @@ fun MallocGfwApp(
                     flushBatch()
                 }
             }
-            try {
+            // One pass over [ids] with one timeout. Returns the ids that
+            // timed out (only those are worth a longer second attempt).
+            // The report callback runs on the worker coroutines, so both
+            // maps are guarded; flushBatch takes the same lock.
+            suspend fun runPass(ids: List<String>, timeoutSecondsOverride: Int?): List<String> {
+                val timedOut = Collections.synchronizedSet(mutableSetOf<String>())
                 val queue = Channel<String>(Channel.UNLIMITED)
-                pending.forEach { queue.trySend(it) }
+                ids.forEach { queue.trySend(it) }
                 queue.close()
                 coroutineScope {
-                    repeat(minOf(GROUP_LATENCY_WORKERS, pending.size)) {
+                    repeat(minOf(GROUP_LATENCY_WORKERS, ids.size)) {
                         launch {
                             for (id in queue) {
                                 runLatencyTest(
                                     id,
                                     allowTemporaryCore = false,
                                     announce = false,
-                                ) { nodeId, latency ->
-                                    batched[nodeId] = latency
-                                    tested++
-                                    if (latency == null) failed++
-                                    if (batched.size >= 10) flushBatch()
+                                    timeoutSecondsOverride = timeoutSecondsOverride,
+                                ) { nodeId, latency, error ->
+                                    // F3: the probe's own message rides with
+                                    // the failure into the node state.
+                                    val failureReason = error?.message?.take(200)
+                                    synchronized(batched) {
+                                        batched[nodeId] = latency
+                                        if (latency == null && failureReason != null) batchedErrors[nodeId] = failureReason
+                                    }
+                                    synchronized(latestResults) { latestResults[nodeId] = latency }
+                                    if (NodeLatencyTester.isTimeoutFailure(error)) timedOut += nodeId
+                                    val flushNow = synchronized(batched) { batched.size >= 10 }
+                                    if (flushNow) flushBatch()
                                 }
                             }
                         }
                     }
                 }
+                return timedOut.toList()
+            }
+            try {
+                val firstPassTimeout = FIRST_PASS_TIMEOUT_SECONDS
+                val fullTimeout = appSettings.delayTestTimeoutSeconds
+                val timedOut = runPass(ordered, firstPassTimeout)
+                // A second pass only helps when the settings timeout is
+                // actually longer than the sweep (a user who set 2 s gets
+                // no benefit from re-running at the same 2 s).
+                if (timedOut.isNotEmpty() && fullTimeout > firstPassTimeout) {
+                    val retry = timedOut.filter { beginLatencyTest(it) }
+                    if (retry.isNotEmpty()) {
+                        runtimeMessage = tr(
+                            "第一遍 ${pending.size} 个节点扫完，${timedOut.size} 个超时，正在用 ${fullTimeout} 秒重测…",
+                            "First sweep of ${pending.size} nodes done, ${timedOut.size} timed out, retrying at ${fullTimeout}s…",
+                            "Первый проход: узлов — ${pending.size}, не ответили — ${timedOut.size}, повторная проверка (${fullTimeout} с)…",
+                        )
+                        runPass(retry, null)
+                    }
+                }
             } finally {
+                NodeLatencyTester.endDnsRound()
                 flushJob.cancel()
                 flushBatch()
-                runtimeMessage = if (failed > 0) {
-                    tr("检测完成：$tested 个节点，$failed 个失败。", "Test done: $tested nodes, $failed failed.", "Проверка завершена: узлов — $tested, неудач — $failed.")
-                } else {
-                    tr("检测完成：$tested 个节点。", "Test done: $tested nodes.", "Проверка завершена: узлов — $tested.")
+                val tested = synchronized(latestResults) { latestResults.size }
+                val failed = synchronized(latestResults) { latestResults.count { it.value == null } }
+                runtimeMessage = buildString {
+                    append(
+                        if (failed > 0) {
+                            tr("检测完成：$tested 个节点，$failed 个失败。", "Test done: $tested nodes, $failed failed.", "Проверка завершена: узлов — $tested, неудач — $failed.")
+                        } else {
+                            tr("检测完成：$tested 个节点。", "Test done: $tested nodes.", "Проверка завершена: узлов — $tested.")
+                        },
+                    )
+                    // S8: say how many were skipped, so "检测完成：0 个节点"
+                    // can never hide a run that tested nothing.
+                    if (skippedRecentCount > 0) {
+                        append(tr("另跳过 $skippedRecentCount 个（15 分钟内已测）。", " Skipped $skippedRecentCount more (tested in the last 15 min).", " Пропущено ещё $skippedRecentCount (проверялись за последние 15 мин)."))
+                    }
                 }
                 // One last rebuild so the fastest-node line isn't a second stale.
                 lastLatencyWarmAtMs = 0L
@@ -2764,6 +3026,36 @@ fun MallocGfwApp(
 
     LaunchedEffect(appSettings.webDavAutoBackup) {
         WebDavBackupScheduler.schedule(context, appSettings.webDavAutoBackup)
+    }
+
+    // S2/F1 (Hiddify monitoring), background leg: the periodic round
+    // follows the interval setting; re-enqueueing with UPDATE re-plans
+    // when it changes. WorkManager clamps below 15 minutes (see
+    // MonitorScheduler) — the foreground leg below is what makes
+    // sub-15-minute intervals real.
+    LaunchedEffect(appSettings.monitorIntervalMinutes) {
+        MonitorScheduler.schedule(context, appSettings.monitorIntervalMinutes)
+    }
+
+    // S2/F1, foreground leg: while the app is resumed and the VPN is
+    // connected, tick on the configured interval (1–60 min). Silent:
+    // results land through the stored latency numbers, no snackbar. A
+    // round already running (background worker or an earlier tick) is
+    // skipped by NodeMonitor, and nodes measured within the interval are
+    // skipped by the round itself.
+    var appResumed by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(Unit) {
+        appResumed = true
+        onPauseOrDispose { appResumed = false }
+    }
+    LaunchedEffect(appResumed, connectionStatus, appSettings.monitorIntervalMinutes) {
+        if (!appResumed || connectionStatus != ConnectionStatus.Connected) return@LaunchedEffect
+        val intervalMs = appSettings.monitorIntervalMinutes.coerceIn(1, 60) * 60_000L
+        while (true) {
+            delay(intervalMs)
+            if (!appResumed || connectionStatus != ConnectionStatus.Connected) break
+            NodeMonitor.runRound(context)
+        }
     }
 
     // Also checked on launch and whenever a subscription's usage changes (refresh, sync).
@@ -3056,6 +3348,23 @@ fun MallocGfwApp(
                 },
             )
         }
+
+        // G1: the Settings → General → Speed test row opens the same
+        // dialog in settings mode — size default only, no test runs.
+        if (showSettingsSpeedTestDialog) {
+            NodesSpeedTestDialog(
+                nodes = servers,
+                sizeMb = appSettings.speedTestSizeMb,
+                onSizeChange = { size -> AppController.edit { StateOps.setSpeedTestOptions(it, size, appSettings.speedTestServer) } },
+                onClearResults = { AppController.edit { StateOps.clearTestResults(it) } },
+                // Settings mode never starts a test (onSave guards on
+                // settingsMode), so these are defensive no-ops.
+                onTestLatency = { _, _ -> },
+                onTestDownload = { _, _ -> },
+                onDismiss = { showSettingsSpeedTestDialog = false },
+                settingsMode = true,
+            )
+        }
     }
 
     val selectedServer = servers.firstOrNull { it.id == selectedServerId } ?: servers.firstOrNull()
@@ -3222,6 +3531,7 @@ fun MallocGfwApp(
                             focusPendingSwitchNonce = homeSwitchFocusNonce,
                             coreVersion = xraySnapshot.version,
                             latencyTesting = homeDisplayedServer?.id?.let { latencyTestInFlight[it] == true } == true,
+                            latencyProvisional = homeDisplayedServer?.id?.let { latencyProvisionalIds[it] == true } == true,
                             onToggleConnection = { toggleCore(selectedServer) },
                             onRetestLatency = {
                                 homeDisplayedServer?.id?.let(::testServerLatency)
@@ -3238,6 +3548,14 @@ fun MallocGfwApp(
                                 }
                             },
                             onOpenNodeDetail = { openNodeDetailForServer(selectedServer?.id) },
+                            // F5: "use the fastest" — a manual choice
+                            // (auto-select stops, like tapping a row),
+                            // then the existing connect/switch path.
+                            onSwitchToFastest = { id ->
+                                stopAutoSelectForManualChoice(id)
+                                servers.firstOrNull { it.id == id }?.let { connectOrSwitchServer(it, navigateHomeAfterStart = true) }
+                            },
+                            onRetestNode = ::testServerLatency,
                             onOpenStats = { navigateSecondary(AppScreen.Stats) },
                             onOpenImport = { goToMain(MainTab.Import) },
                             // W3 simplify/home: mode changes go through
@@ -3277,6 +3595,7 @@ fun MallocGfwApp(
                             },
                             onOpenServerDetail = ::openNodeDetailForServer,
                             latencyTestingIds = latencyTestInFlight.keys,
+                            latencyProvisionalIds = latencyProvisionalIds.keys,
                             onTestLatency = ::testServerLatency,
                             onTestGroupLatency = ::testGroupLatency,
                             downloadGroupId = downloadGroupId,
@@ -3284,6 +3603,25 @@ fun MallocGfwApp(
                             speedTestSizeMb = appSettings.speedTestSizeMb,
                             onSpeedTestSizeChange = { size -> AppController.edit { StateOps.setSpeedTestOptions(it, size, appSettings.speedTestServer) } },
                             onClearTestResults = { AppController.edit { StateOps.clearTestResults(it) } },
+                            // F7 (Hiddify HISTORY.md v5.9.9): long-press the
+                            // dialog title or the "测上下行" pill opens the
+                            // speed-test settings — General, scrolled to the
+                            // Speed test group (D track's item key
+                            // "general-speed-test"; GeneralSettingsScreen
+                            // consumes the scroll target once).
+                            onOpenSpeedTestSettings = {
+                                settingsGeneralScrollTarget = "general-speed-test"
+                                navigateSecondary(AppScreen.SettingsGeneral)
+                            },
+                            // F2 KeepTop footer: switch + strategy write
+                            // settings (updateKeepTop reconnects a running
+                            // VPN so the new pool applies at once).
+                            keepTopEnabled = appSettings.keepTopEnabled,
+                            keepTopCount = appSettings.keepTopCount,
+                            loadBalanceStrategy = appSettings.loadBalanceStrategy,
+                            keepTopPoolSize = keepTopPoolSize,
+                            onKeepTopEnabledChange = { enabled -> updateKeepTop(enabled, appSettings.loadBalanceStrategy) },
+                            onLoadBalanceStrategyChange = { strategy -> updateKeepTop(appSettings.keepTopEnabled, strategy) },
                             serversLoading = !serverSectionsWarmed,
                             onTestGroupDownload = ::testGroupDownload,
                             onStopGroupDownload = ::stopGroupDownload,
@@ -3626,6 +3964,14 @@ fun MallocGfwApp(
                             onOpenAdvanced = { navigateSecondary(AppScreen.SettingsAdvanced) },
                             onViewLogs = ::openLogViewer,
                             onOpenRequestLog = ::openRequestLog,
+                            // G3: same full-backup export / restore pair as
+                            // Advanced's backup group (second entry).
+                            onExportBackup = {
+                                runCatching { backupExportLauncher.launch(com.mallocgfw.app.model.ConfigBackup.fileName(System.currentTimeMillis())) }
+                                    .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
+                            },
+                            onImportBackup = { pickBackupFile() },
+                            onResetSettings = ::resetAllSettings,
                         )
 
                         AppScreen.SettingsGeneral -> GeneralSettingsScreen(
@@ -3660,6 +4006,20 @@ fun MallocGfwApp(
                             // flclash-nodes agent is removing it from).
                             onOpenAutoSelect = { navigateSecondary(AppScreen.AutoSelect) },
                             onDelayTestChange = ::updateDelayTestSettings,
+                            onAutoReconnectChange = { enabled -> AppController.edit { StateOps.setAutoReconnect(it, enabled) } },
+                            onAutoConnectChange = { enabled -> AppController.edit { StateOps.setAutoConnectOnLaunch(it, enabled) } },
+                            onOpenSpeedTest = { showSettingsSpeedTestDialog = true },
+                            onMonitorIntervalChange = { minutes ->
+                                // setMonitorInterval is fail-closed (null
+                                // out of 1..60); the slider only produces
+                                // 1..60, so this branch is unreachable in
+                                // practice — kept for honesty.
+                                if (AppController.edit { StateOps.setMonitorInterval(it, minutes) } == null) {
+                                    settingsMessage = tr("间隔不对：请选 1–60 分钟。", "Bad interval: pick 1–60 minutes.", "Неверный интервал: выберите 1–60 мин.")
+                                }
+                            },
+                            scrollToItemKey = settingsGeneralScrollTarget,
+                            onScrollTargetConsumed = { settingsGeneralScrollTarget = null },
                         )
 
                         AppScreen.SettingsAdvanced -> AdvancedSettingsScreen(
@@ -3700,6 +4060,16 @@ fun MallocGfwApp(
                             onOpenCustomConfig = { navigateSecondary(AppScreen.CustomConfig) },
                             onOpenConfigPreview = { navigateSecondary(AppScreen.ConfigPreview) },
                             onOpenDeveloper = { navigateSecondary(AppScreen.Developer) },
+                            proxyMode = proxyMode,
+                            onSelectProxyMode = ::updateProxyMode,
+                            onExportSettingsAnonymized = {
+                                runCatching { settingsExportLauncher.launch(com.mallocgfw.app.model.ConfigBackup.settingsFileName(System.currentTimeMillis())) }
+                                    .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
+                            },
+                            onImportSettingsAnonymized = {
+                                runCatching { settingsImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
+                                    .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
+                            },
                         )
 
                         AppScreen.CustomConfig -> CustomConfigScreen(
@@ -4246,5 +4616,49 @@ private const val BLOCKING_RECONNECT_TIMEOUT_MS = 20_000L
  */
 private const val GROUP_LATENCY_WORKERS = 6
 
-/** Rebuild the node list at most this often while a group test runs. */
-private const val LATENCY_WARM_THROTTLE_MS = 500L
+/** S1: the first sweep's timeout. Dead nodes burn only this long each;
+ * nodes that time out get one retry at the settings timeout. */
+private const val FIRST_PASS_TIMEOUT_SECONDS = 2
+
+/** S8: a batch test skips nodes tested within this window unless the
+ * caller forces a full retest. Shared with the speed-test dialog, which
+ * shows how many of the chosen nodes would be skipped. */
+internal const val LATENCY_RECENT_SKIP_MS = 15 * 60 * 1000L
+
+/**
+ * S5: fastest-first test order, from the cached latencies already in the
+ * node store (no S2 needed: latencyMs/latencyTestedAtMs persist with the
+ * node). Tested nodes go fastest-first; untested nodes are interleaved
+ * evenly through them instead of all piling up at the end; failed nodes
+ * go last. Pure function — no state, no I/O.
+ */
+private fun orderNodesForLatencyTest(nodes: List<ServerNode>): List<ServerNode> {
+    val tested = nodes.filter { it.latencyMs > 0 }.sortedBy { it.latencyMs }
+    val untested = nodes.filter { it.latencyTestedAtMs == 0L }
+    val failed = nodes.filter { it.latencyMs <= 0 && it.latencyTestedAtMs > 0L }
+    if (untested.isEmpty()) return tested + failed
+    if (tested.isEmpty()) return untested + failed
+    val total = tested.size + untested.size
+    // The k-th untested node lands at index ((k+1) * (total+1) /
+    // (untested+1)) - 1, so untested nodes spread evenly through the
+    // tested order instead of bunching at either end. The step
+    // (total+1)/(untested+1) is > 1 while any node is tested, so the
+    // slots are distinct and inside [0, total).
+    val untestedSlots = untested.indices
+        .map { k -> ((k + 1) * (total + 1) / (untested.size + 1)) - 1 }
+        .toSet()
+    val merged = ArrayList<ServerNode>(total)
+    var testedIndex = 0
+    var untestedIndex = 0
+    for (index in 0 until total) {
+        if (index in untestedSlots) merged += untested[untestedIndex++] else merged += tested[testedIndex++]
+    }
+    return merged + failed
+}
+
+/** Rebuild the node list at most this often while a group test runs.
+ * S6: 500 ms -> 200 ms. Still batched (one state edit per batch, at most
+ * five a second), so the 12:46 result-storm fix still holds — only the
+ * refresh rhythm is quicker. The download warm update shares this
+ * constant, so it quickens too. */
+private const val LATENCY_WARM_THROTTLE_MS = 200L

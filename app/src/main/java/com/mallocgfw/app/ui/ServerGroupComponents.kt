@@ -6,6 +6,7 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -200,6 +201,13 @@ internal fun NodesActionRow(
     onTestLatency: () -> Unit,
     onTestDownload: () -> Unit,
     modifier: Modifier = Modifier,
+    /**
+     * F7 (Hiddify HISTORY.md v5.9.9): long-press the "测上下行" pill to
+     * open the speed-test settings. Default no-op keeps other call sites
+     * compiling; the real caller (ServersScreen, wired in MallocGfwApp)
+     * navigates to the Settings page.
+     */
+    onOpenSpeedTestSettings: () -> Unit = {},
 ) {
     Row(
         modifier = modifier.fillMaxWidth(),
@@ -225,6 +233,8 @@ internal fun NodesActionRow(
             icon = Icons.Rounded.Download,
             text = uiText("测上下行", "Test speed", "Скорость"),
             onClick = onTestDownload,
+            onLongClick = onOpenSpeedTestSettings,
+            onLongClickLabel = uiText("打开测速设置", "Open speed test settings", "Открыть настройки проверки скорости"),
         )
     }
 }
@@ -240,13 +250,27 @@ private fun NodesActionPill(
     text: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    /** F7: long-press action (the "测上下行" pill opens the speed-test
+     * settings). Null = tap-only. */
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
 ) {
     Box(
         modifier = modifier
             .height(40.dp)
             .clip(Radius.PillShape)
             .background(SurfaceHigh)
-            .clickable(onClick = onClick)
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        onClick = onClick,
+                        onLongClick = onLongClick,
+                        onLongClickLabel = onLongClickLabel,
+                    )
+                } else {
+                    Modifier.clickable(onClick = onClick)
+                },
+            )
             .padding(horizontal = Spacing.Large),
         contentAlignment = Alignment.Center,
     ) {
@@ -293,6 +317,8 @@ internal fun ServerGridCard(
     server: ServerNode,
     selected: Boolean,
     testing: Boolean,
+    /** S3: the probe has run 1 s without answering yet. */
+    provisional: Boolean = false,
     onSelect: () -> Unit,
     onOpenDetail: () -> Unit,
     onTestLatency: () -> Unit,
@@ -408,7 +434,7 @@ internal fun ServerGridCard(
                 contentAlignment = Alignment.Center,
             ) {
                 when {
-                    testing -> LatencyText(latencyMs = server.latencyMs, testing = true)
+                    testing -> LatencyText(latencyMs = server.latencyMs, testing = true, provisional = provisional)
                     server.latencyMs > 0 && !isStaleLatency -> LatencyText(latencyMs = server.latencyMs)
                     server.latencyMs > 0 -> Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -429,12 +455,15 @@ internal fun ServerGridCard(
                         )
                     }
                     server.latencyTestedAtMs > 0L -> Text(
-                        text = uiText("失败", "Failed", "Ошибка"),
+                        // F3: the stored probe reason in human words
+                        // ("超时" / "握手被拒" / "DNS 失败"), not bare "失败".
+                        text = latencyFailureShortLabel(server.latencyError),
                         color = Error,
                         fontSize = TypeScale.Meta,
                         lineHeight = TypeScale.MetaLine,
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                     else -> Icon(
                         Icons.Rounded.Bolt,

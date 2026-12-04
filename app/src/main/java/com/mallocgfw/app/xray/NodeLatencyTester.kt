@@ -17,8 +17,12 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -37,6 +41,19 @@ object NodeLatencyTester {
     /** Plain HTTP: the time is the node's own handshake plus one round trip, with no second TLS handshake inside. */
     private const val PROBE_URL = "http://www.gstatic.com/generate_204"
     private const val PROBE_TIMEOUT_SECONDS = 4
+
+    /**
+     * S1: a probe that burned its whole timeout without answering. Typed
+     * (not a message string) so the batch path can tell "timed out, worth
+     * one retry with a longer timeout" apart from "failed fast" — a
+     * refused connection or DNS failure fails in milliseconds no matter
+     * how long the timeout is, so retesting those only burns time.
+     */
+    class ProbeTimeoutException(message: String) : IllegalStateException(message)
+
+    /** S1: timeouts are the only failures a longer second pass can rescue. */
+    fun isTimeoutFailure(error: Throwable?): Boolean =
+        error is ProbeTimeoutException || error is TimeoutCancellationException
 
     /** See [probeFailureStreak]. */
     private const val PROBE_COOLDOWN_MS = 30_000L
@@ -57,6 +74,40 @@ object NodeLatencyTester {
 
     /** Direct TCP probes at once; a whole group no longer opens hundreds of connections together. */
     private val directProbePermits = Semaphore(MAX_PARALLEL_DIRECT_PROBES)
+
+    /**
+     * S7: one DNS answer per hostname per batch round. A subscription
+     * full of dead domains used to re-resolve the same hostname for every
+     * node and every attempt; inside a round the first lookup answers
+     * every repeat. Keyed by hostname + whether the direct network does
+     * the resolving (the two paths can answer differently). Only
+     * successful lookups are cached, and the cache never outlives the
+     * round — [beginDnsRound]/[endDnsRound] bracket one group test — so
+     * no stale answer can leak into a later test. Single tests and the
+     * heartbeat never open a round and resolve fresh, as before.
+     */
+    private data class DnsCacheKey(val host: String, val direct: Boolean)
+    private val dnsRoundCache = mutableMapOf<DnsCacheKey, List<InetAddress>>()
+    private var dnsRoundActive = false
+
+    /** S7: opens one batch round for [resolveTargets]. */
+    fun beginDnsRound() {
+        synchronized(dnsRoundCache) {
+            dnsRoundCache.clear()
+            dnsRoundActive = true
+        }
+    }
+
+    /** S7: closes the round opened by [beginDnsRound]. */
+    fun endDnsRound() {
+        synchronized(dnsRoundCache) {
+            dnsRoundCache.clear()
+            dnsRoundActive = false
+        }
+    }
+
+    /** S3: a probe that hasn't answered after this long is "no result yet", not silent. */
+    private const val PROVISIONAL_AFTER_MS = 1_000L
 
     /**
      * A user-started test.
@@ -109,6 +160,30 @@ object NodeLatencyTester {
         } else {
             directProbePermits.withPermit { withTimeout(TOTAL_TIMEOUT_MS) { measureViaDirectPort(context, node) } }
         }
+    }
+
+    /**
+     * S3: staged reporting (Hiddify `on_demand_timeouts` 1s/3s/10s, product
+     * shape only — the probe itself is unchanged). Runs the same real probe
+     * as [measure]; if it hasn't answered after [provisionalAfterMs],
+     * [onProvisional] fires once so the UI can show a "no result yet"
+     * placeholder instead of leaving the row on its pre-test state, and
+     * the real result (or failure) still comes through the return value /
+     * exception. A probe that answers fast never fires the callback.
+     */
+    suspend fun measureStaged(
+        context: Context,
+        node: ServerNode,
+        allowTemporaryCore: Boolean = true,
+        testUrl: String = PROBE_URL,
+        timeoutSeconds: Int = PROBE_TIMEOUT_SECONDS,
+        provisionalAfterMs: Long = PROVISIONAL_AFTER_MS,
+        onProvisional: () -> Unit = {},
+    ): Int = coroutineScope {
+        val deferred = async { measure(context, node, allowTemporaryCore, testUrl, timeoutSeconds) }
+        val answeredQuickly = withTimeoutOrNull(provisionalAfterMs) { deferred.join() } != null
+        if (!answeredQuickly) onProvisional()
+        deferred.await()
     }
 
     /**
@@ -227,7 +302,7 @@ object NodeLatencyTester {
                     )
                     result.delayMs != null -> request.result.complete(result.delayMs)
                     result.timedOut -> request.result.completeExceptionally(
-                        IllegalStateException(tr("节点在 $timeoutSeconds 秒内没有响应。", "The node didn't answer within $timeoutSeconds s.", "Узел не ответил за $timeoutSeconds с.")),
+                        ProbeTimeoutException(tr("节点在 $timeoutSeconds 秒内没有响应。", "The node didn't answer within $timeoutSeconds s.", "Узел не ответил за $timeoutSeconds с.")),
                     )
                     // The outbound couldn't even be built in the probe core:
                     // not a verdict on the node, so the fallback test decides.
@@ -377,6 +452,12 @@ object NodeLatencyTester {
         if (vpnRunning && directNetwork == null) {
             error(tr("当前未找到可用于直连的底层网络，无法在 VPN 开启时直连解析节点域名。", "No underlying network for direct connections, so the node domain can't be resolved while VPN is on.", "Нет базовой сети для прямого подключения: при включённом VPN домен узла разрешить нельзя."))
         }
+        // S7: inside a batch round, a hostname resolved once answers
+        // every repeat from the cache.
+        val dnsKey = DnsCacheKey(address, directNetwork != null)
+        synchronized(dnsRoundCache) {
+            if (dnsRoundActive) dnsRoundCache[dnsKey]?.let { return it }
+        }
         val resolved = runCatching {
             (directNetwork?.getAllByName(address) ?: InetAddress.getAllByName(address)).toList()
         }.recoverCatching { error ->
@@ -385,7 +466,11 @@ object NodeLatencyTester {
             resolveByTemporarilyBindingProcess(context, directNetwork, address)
         }.getOrThrow()
         if (resolved.isEmpty()) error(tr("无法解析节点域名。", "Couldn't resolve the node domain.", "Не удалось разрешить домен узла."))
-        return resolved.sortedByDescending { it is Inet4Address }
+        return resolved.sortedByDescending { it is Inet4Address }.also { sorted ->
+            synchronized(dnsRoundCache) {
+                if (dnsRoundActive) dnsRoundCache[dnsKey] = sorted
+            }
+        }
     }
 
     private fun resolveByTemporarilyBindingProcess(
