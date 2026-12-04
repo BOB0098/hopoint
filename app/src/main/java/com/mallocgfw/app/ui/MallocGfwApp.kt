@@ -16,6 +16,11 @@ import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.rememberSharedContentState
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -146,6 +151,39 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+/**
+ * P3-A: shared-element helper. Applies [SharedTransitionScope.sharedElement]
+ * for [key] only when both scopes are present; otherwise returns the
+ * receiver unchanged, so screens keep working from call sites that do not
+ * pass scopes (and so a mismatched/missing key degrades to the plain page
+ * transition instead of crashing). The scopes never flip null<->non-null
+ * for a given screen instance: MallocGfwApp always passes both, other
+ * call sites always pass neither.
+ *
+ * Keys carry a source prefix ("home" / "servers" / "custom" / "default") so
+ * two lists that can show the same node/rule id never share a key while
+ * both are mounted — e.g. tabbing Home -> Servers must not fling the node
+ * name from the Home card into the Servers row. The detail side takes its
+ * prefix from the screen it was opened from (screenHistory.lastOrNull());
+ * a prefix mismatch simply means no shared element runs.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+internal fun Modifier.sharedElementOrSelf(
+    key: String?,
+    sharedTransitionScope: SharedTransitionScope?,
+    animatedVisibilityScope: AnimatedVisibilityScope?,
+): Modifier {
+    val scope = sharedTransitionScope
+    val visibilityScope = animatedVisibilityScope
+    if (key == null || scope == null || visibilityScope == null) return this
+    val state = scope.rememberSharedContentState(key = key)
+    return with(scope) {
+        sharedElement(state = state, animatedVisibilityScope = visibilityScope)
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun MallocGfwApp(
     launchRequest: MainActivity.LaunchRequest? = null,
@@ -164,6 +202,16 @@ fun MallocGfwApp(
     val unappliedStreamingServices by StreamingMediaManager.unappliedServices.collectAsState()
     var screen by rememberSaveable { mutableStateOf(AppScreen.Launch) }
     var screenHistory by rememberSaveable { mutableStateOf(listOf<AppScreen>()) }
+    // P3-A: direction of the last navigation, read by pageTransitionSpec.
+    // True only for a back navigation (onBack); every forward step
+    // (goToMain / navigateSecondary) clears it. Set after the navigation
+    // itself inside onBack, because onBack routes through goToMain.
+    // P3-A: shared-element key prefix for the detail page, captured when
+    // the detail is opened (not derived from screenHistory, which onBack
+    // has already popped by the time the return transition runs).
+    var nodeDetailSharedPrefix by rememberSaveable { mutableStateOf<String?>(null) }
+    var ruleDetailSharedPrefix by rememberSaveable { mutableStateOf<String?>(null) }
+    var isBackNavigation by remember { mutableStateOf(false) }
     var previousMainTab by rememberSaveable { mutableStateOf(MainTab.Home) }
     // Where "Add nodes" was opened from (Nodes "+", or Home with no nodes yet).
     var importReturnTab by rememberSaveable { mutableStateOf(MainTab.Servers) }
@@ -331,6 +379,7 @@ fun MallocGfwApp(
     }
 
     fun goToMain(tab: MainTab) {
+        isBackNavigation = false
         if (screen == AppScreen.Subscriptions && tab != MainTab.Import) {
             subscriptionMessage = null
         }
@@ -370,6 +419,7 @@ fun MallocGfwApp(
             subscriptionMessage = null
         }
         if (screen == target) return
+        isBackNavigation = false
         previousMainTab = screen.toMainTab(fallback = MainTab.Home)
         screenHistory = screenHistory + screen
         screen = target
@@ -983,16 +1033,17 @@ fun MallocGfwApp(
         // would be Import itself.
         if (screen == AppScreen.Import) {
             goToMain(importReturnTab)
-            return
-        }
-        if (screenHistory.isNotEmpty()) {
+        } else if (screenHistory.isNotEmpty()) {
             val previousScreen = screenHistory.last()
             screenHistory = screenHistory.dropLast(1)
             syncMainTabWithScreen(previousScreen)
             screen = previousScreen
-            return
+        } else {
+            goToMain(previousMainTab)
         }
-        goToMain(previousMainTab)
+        // Every branch above routes through goToMain (which clears the flag),
+        // so set it last: this whole navigation slides back, not forward.
+        isBackNavigation = true
     }
 
     fun rerunDiagnostics() {
@@ -1100,6 +1151,13 @@ fun MallocGfwApp(
 
     fun openNodeDetailForServer(nodeId: String?) {
         val server = servers.firstOrNull { it.id == nodeId } ?: return
+        // P3-A: remember which list opened the detail, so the shared
+        // element matches on the way back too (see nodeDetailSharedPrefix).
+        nodeDetailSharedPrefix = when (screen) {
+            AppScreen.Home -> "home"
+            AppScreen.Servers -> "servers"
+            else -> null
+        }
         selectServerForUi(server.id)
         navigateSecondary(AppScreen.NodeDetail)
     }
@@ -2686,18 +2744,27 @@ LaunchedEffect(Unit) {
 
     // Root page transition (H2, 4.53): tab screens cross-fade and slide a
     // short distance, so a tap reads as moving to a new page rather than the
-    // whole UI teleporting. Same direction both ways — the current navigation
-    // model has no forward/back distinction. The specs are computed here
-    // (motionSpec is @Composable) and only referenced inside the transition
-    // lambda, which is not a composable scope; motionSpec already returns a
-    // 0ms tween under reduced motion, so no separate branch is needed.
+    // whole UI teleporting. Direction-aware (P3-A): forward slides the new
+    // page in from the right (old out to the left); back reverses it (new
+    // in from the left, old out to the right), read from isBackNavigation,
+    // which onBack() sets and every forward step clears. The flag and the
+    // screen change in the same snapshot, so the spec sees the new value.
+    // The specs are computed here (motionSpec is @Composable) and only
+    // referenced inside the transition lambda, which is not a composable
+    // scope; motionSpec already returns a 0ms tween under reduced motion,
+    // so no separate branch is needed.
     val pageFadeEnter: FiniteAnimationSpec<Float> = motionSpec(MotionDuration.Page, MotionEasing.Enter)
     val pageSlideEnter: FiniteAnimationSpec<IntOffset> = motionSpec(MotionDuration.Page, MotionEasing.Enter)
     val pageFadeExit: FiniteAnimationSpec<Float> = motionSpec(MotionDuration.Page * 3 / 5, MotionEasing.Exit)
     val pageSlideExit: FiniteAnimationSpec<IntOffset> = motionSpec(MotionDuration.Page * 3 / 5, MotionEasing.Exit)
     val pageTransitionSpec: AnimatedContentTransitionScope<AppScreen>.() -> ContentTransform = {
-        (fadeIn(animationSpec = pageFadeEnter) + slideInHorizontally(animationSpec = pageSlideEnter) { it / 6 }) togetherWith
-            (fadeOut(animationSpec = pageFadeExit) + slideOutHorizontally(animationSpec = pageSlideExit) { -it / 12 })
+        if (isBackNavigation) {
+            (fadeIn(animationSpec = pageFadeEnter) + slideInHorizontally(animationSpec = pageSlideEnter) { -it / 6 }) togetherWith
+                (fadeOut(animationSpec = pageFadeExit) + slideOutHorizontally(animationSpec = pageSlideExit) { it / 12 })
+        } else {
+            (fadeIn(animationSpec = pageFadeEnter) + slideInHorizontally(animationSpec = pageSlideEnter) { it / 6 }) togetherWith
+                (fadeOut(animationSpec = pageFadeExit) + slideOutHorizontally(animationSpec = pageSlideExit) { -it / 12 })
+        }
     }
 
     CompositionLocalProvider(LocalAppLanguage provides resolvedLanguage) {
@@ -2732,6 +2799,11 @@ LaunchedEffect(Unit) {
                     updateBadge = updateBadge,
                     openedFrom = screenHistory.lastOrNull(),
                 ) { padding ->
+                    // P3-A: shared-element root. The scopes are passed into
+                    // the screens that own a shared pair (Home, NodeDetail,
+                    // Custom/DefaultRules, RuleSourceDetail); other screens
+                    // ignore them. See sharedElementOrSelf above.
+                    SharedTransitionLayout {
                     AnimatedContent(
                         targetState = screen,
                         transitionSpec = pageTransitionSpec,
@@ -2773,7 +2845,11 @@ LaunchedEffect(Unit) {
                                 }
                             },
                             onOpenNodeDetail = { openNodeDetailForServer(selectedServer?.id) },
+                            onOpenStats = { navigateSecondary(AppScreen.Stats) },
                             onOpenImport = { goToMain(MainTab.Import) },
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
+                            sharedKeyPrefix = "home",
                         )
 
                         AppScreen.Servers -> ServersScreen(
@@ -2815,6 +2891,12 @@ LaunchedEffect(Unit) {
                             speedTestSizeMb = appSettings.speedTestSizeMb,
                             onTestGroupDownload = ::testGroupDownload,
                             onStopGroupDownload = ::stopGroupDownload,
+                            // P3 merge wiring: threads the shared-transition scopes into
+                            // ServersScreen -> GroupSectionCard -> ServerCard ("servers"
+                            // prefix matches nodeDetailSharedPrefix on the detail side).
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
+                            sharedKeyPrefix = "servers",
                         )
 
                         AppScreen.AutoSelect -> {
@@ -2922,6 +3004,9 @@ LaunchedEffect(Unit) {
                             onEditLocalNode = { selectedServer?.id?.let(::openLocalNodeEditor) },
                             onDeleteNode = ::removeServerNode,
                             onDeleteGroup = ::removeSubscriptionGroup,
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
+                            sharedKeyPrefix = nodeDetailSharedPrefix,
                         )
 
                         AppScreen.Import -> ImportScreen(
@@ -3273,6 +3358,10 @@ LaunchedEffect(Unit) {
                         AppScreen.Stats -> StatsScreen(
                             padding = padding,
                             onBack = ::onBack,
+                            // P3 merge wiring: matches the HomeStatsCard shared element
+                            // ("stats-home") so the card flies into this header.
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
                         )
 
                         AppScreen.WifiRules -> WifiRulesScreen(
@@ -3429,6 +3518,7 @@ LaunchedEffect(Unit) {
                             onBack = ::onBack,
                             onSelectSource = { sourceId ->
                                 selectedRuleSourceId = sourceId
+                                ruleDetailSharedPrefix = "custom"
                                 navigateSecondary(AppScreen.RuleSourceDetail)
                             },
                             onToggleEnabled = ::toggleRuleSourceEnabled,
@@ -3443,6 +3533,9 @@ LaunchedEffect(Unit) {
                                 ruleEditorKind = RuleSourceKind.RemoteUrl
                                 navigateSecondary(AppScreen.AddRuleSource)
                             },
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
+                            sharedKeyPrefix = "custom",
                         )
 
                         AppScreen.DefaultRules -> DefaultRulesScreen(
@@ -3455,10 +3548,14 @@ LaunchedEffect(Unit) {
                             onBack = ::onBack,
                             onSelectSource = { sourceId ->
                                 selectedRuleSourceId = sourceId
+                                ruleDetailSharedPrefix = "default"
                                 navigateSecondary(AppScreen.RuleSourceDetail)
                             },
                             onToggleEnabled = ::toggleRuleSourceEnabled,
                             onRefreshSource = ::refreshRuleSource,
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
+                            sharedKeyPrefix = "default",
                         )
 
                         AppScreen.RuleSourceDetail -> RuleSourceDetailScreen(
@@ -3474,6 +3571,9 @@ LaunchedEffect(Unit) {
                                 navigateSecondary(AppScreen.AddRuleSource)
                             },
                             onDelete = { selectedRuleSource?.id?.let(::deleteRuleSource) },
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
+                            sharedKeyPrefix = ruleDetailSharedPrefix,
                         )
 
                         AppScreen.AddRuleSource -> AddRuleSourceScreen(
@@ -3491,6 +3591,7 @@ LaunchedEffect(Unit) {
                         else -> Unit
                     }
                     }
+                    } // SharedTransitionLayout
                 }
                 }
             }

@@ -5,6 +5,11 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +27,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -78,10 +84,15 @@ internal fun statsMenuValue(): String? {
     return if (view.running) uiText("${view.active.size} 个连接", if (view.active.size == 1) "1 connection" else "${view.active.size} connections", "Соединений: ${view.active.size}") else null
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun StatsScreen(
     padding: PaddingValues,
     onBack: () -> Unit,
+    // P3 merge wiring: matches the HomeStatsCard shared element ("stats-home").
+    // Null from any other call site. See sharedElementOrSelf in MallocGfwApp.kt.
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
 ) {
     var tab by rememberSaveable { mutableStateOf(StatsTab.Connections) }
     var search by rememberSaveable { mutableStateOf("") }
@@ -114,7 +125,17 @@ internal fun StatsScreen(
         contentPadding = screenPadding(),
         verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
-        item { AppTopBar(title = uiText("统计看板", "Statistics", "Статистика"), onBack = onBack) }
+        item {
+            // P3 merge wiring: the other side of the HomeStatsCard shared element
+            // ("stats-home") — the card flies into this header on open and back.
+            Box(
+                modifier = Modifier.sharedElementOrSelf(
+                    key = "stats-home",
+                    sharedTransitionScope = sharedTransitionScope,
+                    animatedVisibilityScope = animatedVisibilityScope,
+                ),
+            ) { AppTopBar(title = uiText("统计看板", "Statistics", "Статистика"), onBack = onBack) }
+        }
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
                 ModeChip(text = uiText("连接", "Connections", "Соединения"), selected = tab == StatsTab.Connections) { tab = StatsTab.Connections }
@@ -217,16 +238,22 @@ private fun LazyListScope.connectionItems(
     }
     if (shown.isEmpty()) {
         item {
-            Text(
-                text = when {
-                    query.isNotEmpty() -> uiText("没有匹配的连接。", "No matching connections.", "Ничего не найдено.")
-                    showClosed -> uiText("还没有已关闭的连接。", "No closed connections yet.", "Закрытых соединений пока нет.")
-                    else -> uiText("没有活动连接。", "No active connections.", "Нет активных соединений.")
-                },
-                color = TextSecondary,
-                fontSize = TypeScale.Body,
-                modifier = Modifier.padding(horizontal = Spacing.XSmall, vertical = Spacing.Medium),
-            )
+            // P3-B: the empty-filter state fades in instead of popping.
+            AnimatedVisibility(
+                visible = true,
+                enter = fadeIn(animationSpec = motionSpec(MotionDuration.Card)),
+            ) {
+                Text(
+                    text = when {
+                        query.isNotEmpty() -> uiText("没有匹配的连接。", "No matching connections.", "Ничего не найдено.")
+                        showClosed -> uiText("还没有已关闭的连接。", "No closed connections yet.", "Закрытых соединений пока нет.")
+                        else -> uiText("没有活动连接。", "No active connections.", "Нет активных соединений.")
+                    },
+                    color = TextSecondary,
+                    fontSize = TypeScale.Body,
+                    modifier = Modifier.padding(horizontal = Spacing.XSmall, vertical = Spacing.Medium),
+                )
+            }
         }
     }
     items(shown, key = { "conn_${it.connection.id}" }) { item -> ConnectionCard(item, nowMs) }
@@ -241,9 +268,24 @@ private fun Metric(label: String, value: String) {
 }
 
 @Composable
-private fun ConnectionCard(item: LabeledConnection, nowMs: Long) {
+private fun LazyItemScope.ConnectionCard(item: LabeledConnection, nowMs: Long) {
     val c = item.connection
-    SurfaceCard(compact = true) {
+    // P3-B (FLIP): the placement spring glides cards as live connections
+    // appear, disappear and reorder; fade in on add (Card token), shorter
+    // fade out on removal (60% of enter, Exit easing). NOTE for workstream
+    // A: ConnectionCard already carries its own animateItem — do not add
+    // another at the items() call site.
+    SurfaceCard(
+        modifier = Modifier.animateItem(
+            placementSpec = motionSpring(),
+            fadeInSpec = motionSpec(MotionDuration.Card),
+            fadeOutSpec = motionSpec(
+                MotionDuration.Card * MotionDuration.ExitRatioNumerator / MotionDuration.ExitRatioDenominator,
+                MotionEasing.Exit,
+            ),
+        ),
+        compact = true,
+    ) {
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Large), verticalAlignment = Alignment.Top) {
             PackageIcon(item.appKey.takeIf(TrafficLabels::isPackage), size = 36.dp)
             Column(modifier = Modifier.weight(1f)) {

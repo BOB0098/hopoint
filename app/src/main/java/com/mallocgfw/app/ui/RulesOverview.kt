@@ -1,5 +1,8 @@
 package com.mallocgfw.app.ui
 
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -495,6 +498,7 @@ private fun GeoDataCard(snapshot: GeoDataSnapshot, updating: Boolean, justUpdate
 // ---------------------------------------------------------------------------
 
 /** The user's own rule lists (text and URL), with an add button. */
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun CustomRulesScreen(
     padding: PaddingValues,
@@ -508,6 +512,11 @@ internal fun CustomRulesScreen(
     onRefreshSource: (String) -> Unit,
     onAddTextSource: () -> Unit,
     onAddSource: () -> Unit,
+    // P3-A: shared-transition scopes + key prefix ("custom"), null from any
+    // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    sharedKeyPrefix: String? = null,
 ) {
     var addMenu by rememberSaveable { mutableStateOf(false) }
     Box(modifier = Modifier.fillMaxSize().padding(padding)) {
@@ -531,6 +540,9 @@ internal fun CustomRulesScreen(
                                 onClick = { onSelectSource(source.id) },
                                 onToggleEnabled = { onToggleEnabled(source.id) },
                                 onRefresh = { onRefreshSource(source.id) },
+                                sharedTransitionScope = sharedTransitionScope,
+                                animatedVisibilityScope = animatedVisibilityScope,
+                                sharedKeyPrefix = sharedKeyPrefix,
                             )
                         }
                     }
@@ -569,6 +581,7 @@ internal fun CustomRulesScreen(
 }
 
 /** The built-in rule lists, each with its switch. */
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun DefaultRulesScreen(
     padding: PaddingValues,
@@ -581,6 +594,11 @@ internal fun DefaultRulesScreen(
     onSelectSource: (String) -> Unit,
     onToggleEnabled: (String) -> Unit,
     onRefreshSource: (String) -> Unit,
+    // P3-A: shared-transition scopes + key prefix ("default"), null from any
+    // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    sharedKeyPrefix: String? = null,
 ) {
     RuleListScaffold(
         modifier = Modifier.fillMaxSize().padding(padding),
@@ -601,6 +619,9 @@ internal fun DefaultRulesScreen(
                         onToggleEnabled = { onToggleEnabled(source.id) },
                         onRefresh = { onRefreshSource(source.id) },
                         region = region,
+                        sharedTransitionScope = sharedTransitionScope,
+                        animatedVisibilityScope = animatedVisibilityScope,
+                        sharedKeyPrefix = sharedKeyPrefix,
                     )
                 }
             }

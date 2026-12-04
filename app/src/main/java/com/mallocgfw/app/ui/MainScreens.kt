@@ -24,6 +24,9 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.GppGood
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
@@ -100,6 +103,7 @@ import com.mallocgfw.app.xray.NodeLatencyTester
 import com.mallocgfw.app.xray.VpnRuntimeSnapshot
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun HomeScreen(
     padding: PaddingValues,
@@ -116,33 +120,48 @@ internal fun HomeScreen(
     onRetestLatency: () -> Unit,
     onOpenServers: () -> Unit,
     onOpenNodeDetail: () -> Unit,
+    onOpenStats: () -> Unit = {},
     onOpenImport: () -> Unit,
+    // P3-A: shared-transition scopes + key prefix ("home"), null from any
+    // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    sharedKeyPrefix: String? = null,
 ) {
+    // P3-A: the stats card's entrance plays once per process lifetime, not
+    // on every tab return. HomeScreen is disposed when the tab changes
+    // (AnimatedContent swaps the whole screen), so a plain remember would
+    // reset and the card would replay its entrance each time Home is
+    // revisited; rememberSaveable survives inside SaveableStateProvider.
+    var statsEntrancePlayed by rememberSaveable { mutableStateOf(false) }
     val currentRouteHint = currentServer?.ssrCompatibilityLabel()
     val speedTestTimeoutSubtitle = if (currentRouteHint != null) {
         uiText("连接可用可忽略", "Usable connection", "Соединение работает")
     } else {
         uiText("请稍后重试")
     }
-    val downloadRate = when (connectionStatus) {
+    // P3-A: the stats card animates the real byte rates (see HomeStatsCard);
+    // these overrides carry the only non-numeric states ("测速中" /
+    // "测速超时") so the card can show them instead of a number.
+    val downloadRateOverride = when (connectionStatus) {
         ConnectionStatus.Connected,
         ConnectionStatus.Disconnecting -> when {
             vpnSnapshot.speedTestInFlight -> "测速中"
             vpnSnapshot.speedTestTimedOut -> "测速超时"
-            else -> formatRate(vpnSnapshot.rxRateBytesPerSec)
+            else -> null
         }
         ConnectionStatus.Connecting,
-        ConnectionStatus.Disconnected -> "0 B/s"
+        ConnectionStatus.Disconnected -> null
     }
-    val uploadRate = when (connectionStatus) {
+    val uploadRateOverride = when (connectionStatus) {
         ConnectionStatus.Connected,
         ConnectionStatus.Disconnecting -> when {
             vpnSnapshot.speedTestInFlight -> "测速中"
             vpnSnapshot.speedTestTimedOut -> "测速超时"
-            else -> formatRate(vpnSnapshot.txRateBytesPerSec)
+            else -> null
         }
         ConnectionStatus.Connecting,
-        ConnectionStatus.Disconnected -> "0 B/s"
+        ConnectionStatus.Disconnected -> null
     }
     val downloadSubtitle = when (connectionStatus) {
         ConnectionStatus.Connected,
@@ -202,12 +221,16 @@ internal fun HomeScreen(
                 // Eases in on connect: fades in while settling down from just
                 // above and growing to full size; the node card below slides
                 // down to make room (animateItem), and it fades out on disconnect.
-                // Runs once per entering composition (i.e. per connect) —
-                // keyed on the connection state, with no start delay.
-                val appear = remember { Animatable(0f) }
+                // Runs once (statsEntrancePlayed, saved across tab switches):
+                // before P3-A the Animatable reset on every Home revisit, so
+                // the card replayed its entrance on each tab return.
+                val appear = remember { Animatable(if (statsEntrancePlayed) 1f else 0f) }
                 val appearSpec = motionSpring<Float>(dampingRatio = 0.82f, stiffness = Spring.StiffnessLow)
                 LaunchedEffect(connectionStatus) {
-                    appear.animateTo(1f, appearSpec)
+                    if (!statsEntrancePlayed) {
+                        appear.animateTo(1f, appearSpec)
+                        statsEntrancePlayed = true
+                    }
                 }
                 Box(
                     modifier = Modifier
@@ -227,12 +250,18 @@ internal fun HomeScreen(
                         },
                 ) {
                     HomeStatsCard(
-                        downloadRate = downloadRate,
+                        downloadBytesPerSec = vpnSnapshot.rxRateBytesPerSec,
+                        downloadRateOverride = downloadRateOverride,
                         downloadSubtitle = downloadSubtitle,
-                        uploadRate = uploadRate,
+                        uploadBytesPerSec = vpnSnapshot.txRateBytesPerSec,
+                        uploadRateOverride = uploadRateOverride,
                         uploadSubtitle = uploadSubtitle,
                         latencyTesting = latencyTesting,
                         onRefresh = onRetestLatency,
+                        onOpenStats = onOpenStats,
+                        sharedTransitionScope = sharedTransitionScope,
+                        animatedVisibilityScope = animatedVisibilityScope,
+                        sharedKeyPrefix = sharedKeyPrefix,
                     )
                 }
             }
@@ -254,6 +283,9 @@ internal fun HomeScreen(
                     onOpenImport = onOpenImport,
                     onOpenDetail = onOpenNodeDetail,
                     onRetestLatency = onRetestLatency,
+                    sharedTransitionScope = sharedTransitionScope,
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    sharedKeyPrefix = sharedKeyPrefix,
                 )
             }
         }
@@ -445,16 +477,49 @@ private fun ConnectionSubtitle(
     )
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun HomeStatsCard(
-    downloadRate: String,
+    downloadBytesPerSec: Long,
+    downloadRateOverride: String?,
     downloadSubtitle: String,
-    uploadRate: String,
+    uploadBytesPerSec: Long,
+    uploadRateOverride: String?,
     uploadSubtitle: String,
     latencyTesting: Boolean,
     onRefresh: () -> Unit,
+    onOpenStats: () -> Unit = {},
+    // P3-A: shared-transition scopes + key prefix ("home"), null from any
+    // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    sharedKeyPrefix: String? = null,
 ) {
-    SurfaceCard {
+    // P3-A (data expansion, guidelines §2.5): the numbers tween between
+    // their real values — animateFloatAsState retargets on every snapshot
+    // tick, so a rate change reads as a count, not a teleport. Under
+    // reduced motion motionSpec is a 0ms tween, so the value applies
+    // instantly. The "测速中"/"测速超时" overrides are real snapshot states
+    // and replace the number while they hold.
+    val animatedDownloadRate by animateFloatAsState(
+        targetValue = downloadBytesPerSec.toFloat(),
+        animationSpec = motionSpec(MotionDuration.Card),
+        label = "stats-download-rate",
+    )
+    val animatedUploadRate by animateFloatAsState(
+        targetValue = uploadBytesPerSec.toFloat(),
+        animationSpec = motionSpec(MotionDuration.Card),
+        label = "stats-upload-rate",
+    )
+    SurfaceCard(
+        modifier = Modifier
+            .sharedElementOrSelf(
+                key = sharedKeyPrefix?.let { "stats-$it" },
+                sharedTransitionScope = sharedTransitionScope,
+                animatedVisibilityScope = animatedVisibilityScope,
+            )
+            .clickable(onClick = onOpenStats),
+    ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -462,7 +527,7 @@ private fun HomeStatsCard(
             StatCell(
                 icon = Icons.Rounded.ArrowDownward,
                 label = "下载",
-                value = uiText(downloadRate),
+                value = downloadRateOverride ?: formatRate(animatedDownloadRate.toLong()),
                 subtitle = downloadSubtitle,
                 modifier = Modifier
                     .weight(1f)
@@ -477,17 +542,33 @@ private fun HomeStatsCard(
             StatCell(
                 icon = Icons.Rounded.ArrowUpward,
                 label = "上传",
-                value = uiText(uploadRate),
+                value = uploadRateOverride ?: formatRate(animatedUploadRate.toLong()),
                 subtitle = uploadSubtitle,
                 modifier = Modifier
                     .weight(1f)
                     .padding(start = Spacing.XLarge),
             )
-            CompactIconAction(
-                icon = Icons.Rounded.Sync,
-                tint = if (latencyTesting) Primary else TextSecondary,
-                onClick = onRefresh,
-            )
+            // P3-A: the retest control is a real spinner only while a
+            // latency test is actually in flight (latencyTesting); the
+            // moment it clears, the refresh icon is back.
+            if (latencyTesting) {
+                Box(
+                    modifier = Modifier.size(TouchTarget.Min),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        color = Primary,
+                        strokeWidth = 2.dp,
+                    )
+                }
+            } else {
+                CompactIconAction(
+                    icon = Icons.Rounded.Sync,
+                    tint = TextSecondary,
+                    onClick = onRefresh,
+                )
+            }
         }
     }
 }
@@ -527,6 +608,7 @@ private fun StatCell(
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun CurrentNodeCard(
     server: ServerNode?,
@@ -536,6 +618,11 @@ private fun CurrentNodeCard(
     onOpenImport: () -> Unit,
     onOpenDetail: () -> Unit,
     onRetestLatency: () -> Unit,
+    // P3-A: shared-transition scopes + key prefix ("home"), null from any
+    // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    sharedKeyPrefix: String? = null,
 ) {
     GroupedCard {
         if (server == null) {
@@ -555,7 +642,19 @@ private fun CurrentNodeCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
         ) {
-            NodeAvatar(server = server)
+            // P3-A: avatar + name are the shared pair with the detail
+            // header (keys "node-avatar-<prefix>-<id>" / "node-<prefix>-<id>").
+            // The prefix keeps Home's pair distinct from the Servers list's
+            // pair for the same node id (see sharedElementOrSelf).
+            Box(
+                modifier = Modifier.sharedElementOrSelf(
+                    key = sharedKeyPrefix?.let { "node-avatar-$it-${server.id}" },
+                    sharedTransitionScope = sharedTransitionScope,
+                    animatedVisibilityScope = animatedVisibilityScope,
+                ),
+            ) {
+                NodeAvatar(server = server)
+            }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     // Same as the node list: a leading flag is shown by the avatar only.
@@ -568,6 +667,11 @@ private fun CurrentNodeCard(
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.sharedElementOrSelf(
+                        key = sharedKeyPrefix?.let { "node-$it-${server.id}" },
+                        sharedTransitionScope = sharedTransitionScope,
+                        animatedVisibilityScope = animatedVisibilityScope,
+                    ),
                 )
                 Text(
                     text = listOfNotNull(
@@ -702,6 +806,7 @@ internal fun LatencyText(latencyMs: Int, testing: Boolean = false) {
     )
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun ServersScreen(
     padding: PaddingValues,
@@ -735,6 +840,11 @@ internal fun ServersScreen(
     onStopGroupDownload: () -> Unit,
     /** Nodes hidden because the bundled core can't run them (saved by an older build). */
     unsupportedCount: Int = 0,
+    // P3 merge wiring: shared-transition scopes + key prefix ("servers"), null from any
+    // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    sharedKeyPrefix: String? = null,
 ) {
     // Dialog targets survive rotation: only the ids are saved, the
     // objects are resolved back from the current sections (scan 1.13).
@@ -828,6 +938,9 @@ internal fun ServersScreen(
                 downloadProgress = downloadProgress.takeIf { downloadGroupId == section.group.id },
                 onTestGroupDownload = { pendingDownloadGroupId = section.group.id },
                 onStopGroupDownload = onStopGroupDownload,
+                sharedTransitionScope = sharedTransitionScope,
+                animatedVisibilityScope = animatedVisibilityScope,
+                sharedKeyPrefix = sharedKeyPrefix,
             )
         }
     }
@@ -877,6 +990,7 @@ internal fun ServersScreen(
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun NodeDetailScreen(
     padding: PaddingValues,
@@ -901,6 +1015,12 @@ internal fun NodeDetailScreen(
     onDeleteGroup: (String) -> Unit,
     onTestDownload: () -> Unit = {},
     downloadTesting: Boolean = false,
+    // P3-A: shared-transition scopes + key prefix captured when the detail
+    // was opened ("home" / "servers"), null from any other call site.
+    // See sharedElementOrSelf in MallocGfwApp.kt.
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    sharedKeyPrefix: String? = null,
 ) {
     // Dialog/expand state survives rotation (scan 1.13).
     var showDeleteNodeDialog by rememberSaveable { mutableStateOf(false) }
@@ -939,10 +1059,40 @@ internal fun NodeDetailScreen(
             AppTopBar(title = "节点详情", subtitle = "线路信息", onBack = onBack)
         }
         item(key = "detail-header") {
-            ScreenHeader(
-                title = server?.name ?: "暂无节点",
-                subtitle = server?.description ?: "当前没有可查看的节点信息。",
-            )
+            // P3-A: the shared pair with the list row / Home card that
+            // opened this page — avatar flies from the row, title from the
+            // row name (keys "node-avatar-<prefix>-<id>" / "node-<prefix>-<id>").
+            // No server yet: plain header, no shared element.
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
+            ) {
+                if (server != null) {
+                    Box(
+                        modifier = Modifier.sharedElementOrSelf(
+                            key = sharedKeyPrefix?.let { "node-avatar-$it-${server.id}" },
+                            sharedTransitionScope = sharedTransitionScope,
+                            animatedVisibilityScope = animatedVisibilityScope,
+                        ),
+                    ) {
+                        NodeAvatar(server = server)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .sharedElementOrSelf(
+                            key = server?.id?.let { id -> sharedKeyPrefix?.let { "node-$it-$id" } },
+                            sharedTransitionScope = sharedTransitionScope,
+                            animatedVisibilityScope = animatedVisibilityScope,
+                        ),
+                ) {
+                    ScreenHeader(
+                        title = server?.name ?: "暂无节点",
+                        subtitle = server?.description ?: "当前没有可查看的节点信息。",
+                    )
+                }
+            }
         }
         val showPreProxyRow = canSelectPreProxy || preProxyUnsupported
         if (server != null && (showPreProxyRow || canSelectFallback)) {

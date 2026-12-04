@@ -1,6 +1,9 @@
 package com.mallocgfw.app.ui
 
 import android.graphics.drawable.Icon
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -84,6 +87,7 @@ internal fun RuleSourceSectionHeader(
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun RuleSourceCard(
     source: RuleSourceItem,
@@ -93,6 +97,12 @@ internal fun RuleSourceCard(
     onToggleEnabled: () -> Unit,
     onRefresh: () -> Unit,
     region: AppGeoRoutingRegion = AppGeoRoutingRegion.China,
+    // P3-A: shared-transition scopes + key prefix ("custom" / "default"),
+    // null from any other call site. See sharedElementOrSelf in
+    // MallocGfwApp.kt. The card has no icon; only the title is shared.
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    sharedKeyPrefix: String? = null,
 ) {
     // Outside China the home-sites list is the bundled Geo data: nothing to download.
     val geoData = RuleSourceManager.usesGeoData(source, region)
@@ -116,6 +126,12 @@ internal fun RuleSourceCard(
                 fontWeight = FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                // P3-A: shared with the detail header (key "rule-<prefix>-<id>").
+                modifier = Modifier.sharedElementOrSelf(
+                    key = sharedKeyPrefix?.let { "rule-$it-${source.id}" },
+                    sharedTransitionScope = sharedTransitionScope,
+                    animatedVisibilityScope = animatedVisibilityScope,
+                ),
             )
             if (source.systemDefault) {
                 RuleSourceManager.builtInHint(source.id, region)?.let { hint ->

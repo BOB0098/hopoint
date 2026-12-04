@@ -70,6 +70,13 @@ internal fun <T> OptionSheet(
     selected: T? = null,
     footer: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
+    // P3-C: the sheet itself slides up/down on M3's own spring —
+    // rememberModalBottomSheetState takes no animation spec in this BOM,
+    // so the native slide is kept (one entrance per container: the panel
+    // moves, its content is already there). What P3-C aligns here is the
+    // selection feedback below, now on motionSpec so reduced motion
+    // collapses it to instant. Back + scrim tap already dismiss through
+    // onDismissRequest; picking hides first, then reports (close()).
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     fun close(then: () -> Unit = {}) {
@@ -140,10 +147,12 @@ private fun <T> OptionCard(
     val shape = Radius.LargeShape
     val background by animateColorAsState(
         if (selected) Primary.copy(alpha = 0.12f) else ControlSurfaceColor,
+        animationSpec = motionSpec(MotionDuration.Icon, MotionEasing.Enter),
         label = "option-background",
     )
     val borderColor by animateColorAsState(
         if (selected) Primary.copy(alpha = 0.7f) else Color.Transparent,
+        animationSpec = motionSpec(MotionDuration.Icon, MotionEasing.Enter),
         label = "option-border",
     )
     Row(

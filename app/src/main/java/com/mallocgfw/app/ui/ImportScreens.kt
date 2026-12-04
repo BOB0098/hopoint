@@ -1,5 +1,9 @@
 package com.mallocgfw.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.clip
@@ -61,6 +65,10 @@ internal fun ImportScreen(
     onOpenConfirm: () -> Unit,
     onCreateManual: () -> Unit = {},
 ) {
+    // P3-B: read once for the per-row enter specs below (they run inside
+    // forEachIndexed, so the @Composable isReducedMotion() / motionSpec()
+    // calls cannot be made there).
+    val reducedMotion = isReducedMotion()
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -127,7 +135,20 @@ internal fun ImportScreen(
                 GroupedCard {
                     recentImports.forEachIndexed { index, item ->
                         if (index > 0) GroupDivider(startIndent = 58.dp)
-                        ListRow(title = item, icon = Icons.Rounded.Inventory2)
+                        // P3-B: a freshly imported entry fades + slides a
+                        // short distance in (low-frequency, important action).
+                        // No stagger: these rows are few and appear together.
+                        AnimatedVisibility(
+                            visible = true,
+                            enter = fadeIn(
+                                animationSpec = tween(durationMillis = if (reducedMotion) 0 else MotionDuration.Card, easing = MotionEasing.Enter),
+                            ) + slideInVertically(
+                                animationSpec = tween(durationMillis = if (reducedMotion) 0 else MotionDuration.Card, easing = MotionEasing.Enter),
+                                initialOffsetY = { it / 8 },
+                            ),
+                        ) {
+                            ListRow(title = item, icon = Icons.Rounded.Inventory2)
+                        }
                     }
                 }
             }
@@ -352,7 +373,19 @@ internal fun SubscriptionsScreen(
             val refreshable = subscription.autoUpdate && !subscription.sourceUrl.isNullOrBlank()
             val refreshing = refreshingIds.contains(subscription.id)
             val failed = subscription.status.contains("失败")
-            SurfaceCard {
+            // P3-B (FLIP): the placement spring glides rows on insert /
+            // delete / reorder; fade in on add (Card token), shorter fade
+            // out on delete (60% of enter, Exit easing).
+            SurfaceCard(
+                modifier = Modifier.animateItem(
+                    placementSpec = motionSpring(),
+                    fadeInSpec = motionSpec(MotionDuration.Card),
+                    fadeOutSpec = motionSpec(
+                        MotionDuration.Card * MotionDuration.ExitRatioNumerator / MotionDuration.ExitRatioDenominator,
+                        MotionEasing.Exit,
+                    ),
+                ),
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
@@ -449,13 +482,19 @@ internal fun SubscriptionsScreen(
         }
         if (subscriptions.isEmpty()) {
             item {
-                SurfaceCard {
-                    Text(
-                        text = uiText("还没有订阅，可在“节点”页点 + 导入"),
-                        color = TextSecondary,
-                        fontSize = TypeScale.Meta,
-                        lineHeight = TypeScale.MetaLine,
-                    )
+                // P3-B: the empty state fades in instead of popping.
+                AnimatedVisibility(
+                    visible = true,
+                    enter = fadeIn(animationSpec = motionSpec(MotionDuration.Card)),
+                ) {
+                    SurfaceCard {
+                        Text(
+                            text = uiText("还没有订阅，可在“节点”页点 + 导入"),
+                            color = TextSecondary,
+                            fontSize = TypeScale.Meta,
+                            lineHeight = TypeScale.MetaLine,
+                        )
+                    }
                 }
             }
         }

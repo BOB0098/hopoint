@@ -1,5 +1,6 @@
 package com.mallocgfw.app.ui
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -54,14 +55,18 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -83,6 +88,8 @@ import com.mallocgfw.app.ui.theme.SurfaceHigh
 import com.mallocgfw.app.ui.theme.SurfaceLow
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Frame shared by the settings choice dialogs: icon header, content, note, Cancel / Save. */
 @Composable
@@ -107,12 +114,64 @@ internal fun ChoiceDialogFrame(
     onDismissButton: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    // P3-C: one motion language for every dialog built on this frame
+    // (all ChoiceDialogs, ConfirmDeleteDialog, LegacyMigrationDialog and
+    // the AutoSelect pickers). Enter: fade + scale 0.97 -> 1 over
+    // MotionDuration.Sheet with MotionEasing.Enter; exit: the same path
+    // back over ~60% of the enter with MotionEasing.Exit. Both specs go
+    // through motionSpec, so reduced motion collapses them to instant.
+    // The exit runs before the callback fires — the frame stays mounted
+    // for the ~210ms exit, mirroring OptionSheet's hide-then-report
+    // close() — so a dismiss/save tapped twice, or back pressed
+    // mid-exit, only ever fires its callback once. If the host removes
+    // the dialog from outside (not through these callbacks) there is no
+    // exit animation: the Dialog is unmounted, not dismissed.
+    // Back and outside-tap already dismiss through Dialog's
+    // onDismissRequest (DialogProperties defaults); focus return is the
+    // platform Dialog window's own restoration, no manual plumbing.
+    val reducedMotion = isReducedMotion()
+    val dialogExitMs =
+        MotionDuration.Sheet * MotionDuration.ExitRatioNumerator / MotionDuration.ExitRatioDenominator
+    val dialogEnterSpec = motionSpec<Float>(MotionDuration.Sheet, MotionEasing.Enter)
+    val dialogExitSpec = motionSpec<Float>(dialogExitMs, MotionEasing.Exit)
+    var dialogVisible by remember { mutableStateOf(false) }
+    var dialogExiting by remember { mutableStateOf(false) }
+    val dialogScope = rememberCoroutineScope()
+    val dialogAlpha by animateFloatAsState(
+        targetValue = if (dialogVisible) 1f else 0f,
+        animationSpec = if (dialogVisible) dialogEnterSpec else dialogExitSpec,
+        label = "dialog-alpha",
+    )
+    val dialogScale by animateFloatAsState(
+        targetValue = if (dialogVisible) 1f else 0.97f,
+        animationSpec = if (dialogVisible) dialogEnterSpec else dialogExitSpec,
+        label = "dialog-scale",
+    )
+    LaunchedEffect(Unit) { dialogVisible = true }
+    fun exitThen(action: () -> Unit) {
+        if (dialogExiting) return
+        dialogExiting = true
+        dialogVisible = false
+        if (reducedMotion) {
+            action()
+        } else {
+            dialogScope.launch {
+                delay(dialogExitMs.toLong())
+                action()
+            }
+        }
+    }
+    Dialog(onDismissRequest = { exitThen(onDismiss) }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = Spacing.XXLarge)
-                .imePadding(),
+                .imePadding()
+                .graphicsLayer {
+                    alpha = dialogAlpha
+                    scaleX = dialogScale
+                    scaleY = dialogScale
+                },
             shape = Radius.XXLargeShape,
             color = SurfaceHigh,
         ) {
@@ -151,14 +210,14 @@ internal fun ChoiceDialogFrame(
                                 .height(ButtonHeight.Medium)
                                 .clip(Radius.MediumShape)
                                 .background(SurfaceLow)
-                                .clickable(onClick = onDismissButton ?: onDismiss),
+                                .clickable(onClick = { exitThen(onDismissButton ?: onDismiss) }),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(dismissText.ifEmpty { uiText("取消") }, color = TextPrimary, fontSize = TypeScale.Body, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     Box(modifier = Modifier.weight(1f)) {
-                        CompactPrimaryActionButton(text = saveText ?: uiText("保存"), enabled = canSave, onClick = onSave, modifier = Modifier.fillMaxWidth(), containerColor = saveContainerColor)
+                        CompactPrimaryActionButton(text = saveText ?: uiText("保存"), enabled = canSave, onClick = { exitThen(onSave) }, modifier = Modifier.fillMaxWidth(), containerColor = saveContainerColor)
                     }
                 }
             }

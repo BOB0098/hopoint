@@ -1,5 +1,8 @@
 package com.mallocgfw.app.ui
 
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.background
 import com.mallocgfw.app.ui.theme.Success
 import com.mallocgfw.app.model.RuleUrlPresets
@@ -90,6 +93,7 @@ import com.mallocgfw.app.ui.theme.TextSecondary
 import com.mallocgfw.app.ui.theme.Warning
 import com.mallocgfw.app.xray.GeoDataSnapshot
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun RuleSourceDetailScreen(
     padding: PaddingValues,
@@ -100,6 +104,12 @@ internal fun RuleSourceDetailScreen(
     onRefresh: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    // P3-A: shared-transition scopes + key prefix captured when the detail
+    // was opened ("custom" / "default"), null from any other call site.
+    // See sharedElementOrSelf in MallocGfwApp.kt.
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    sharedKeyPrefix: String? = null,
 ) {
     var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
 
@@ -115,10 +125,21 @@ internal fun RuleSourceDetailScreen(
             AppTopBar(title = "规则详情", subtitle = "规则来源", onBack = onBack)
         }
         item {
-            ScreenHeader(
-                title = summary?.metadata?.name ?: "未选择规则源",
-                subtitle = "查看来源和转换结果。",
-            )
+            // P3-A: the shared pair with the RuleSourceCard title that opened
+            // this page (key "rule-<prefix>-<id>"). No summary yet: plain
+            // header, no shared element.
+            Box(
+                modifier = Modifier.sharedElementOrSelf(
+                    key = summary?.metadata?.id?.let { id -> sharedKeyPrefix?.let { "rule-$it-$id" } },
+                    sharedTransitionScope = sharedTransitionScope,
+                    animatedVisibilityScope = animatedVisibilityScope,
+                ),
+            ) {
+                ScreenHeader(
+                    title = summary?.metadata?.name ?: "未选择规则源",
+                    subtitle = "查看来源和转换结果。",
+                )
+            }
         }
         item {
             SurfaceCard {

@@ -2,6 +2,8 @@ package com.mallocgfw.app.ui
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -92,7 +94,19 @@ internal fun LazyListScope.bypassAppItems(
         // pill is a visual indicator only, so there is a single focusable
         // control instead of a card-click plus a pill-click.
         SurfaceCard(
+            // P3-B (FLIP): toggling re-sorts picked apps first — the
+            // placement spring glides the row to its new spot instead of
+            // teleporting it. Fade in/out cover search-filter changes
+            // (enter Card token, exit 60% of enter).
             modifier = Modifier
+                .animateItem(
+                    placementSpec = motionSpring(),
+                    fadeInSpec = motionSpec(MotionDuration.Card),
+                    fadeOutSpec = motionSpec(
+                        MotionDuration.Card * MotionDuration.ExitRatioNumerator / MotionDuration.ExitRatioDenominator,
+                        MotionEasing.Exit,
+                    ),
+                )
                 .semantics(mergeDescendants = true) {}
                 .toggleable(
                     value = on,
@@ -130,7 +144,15 @@ internal fun LazyListScope.bypassAppItems(
         }
     }
     if (shown.isEmpty()) {
-        item(key = "bypass_empty") { NoteBox(text = "没有匹配到应用。") }
+        item(key = "bypass_empty") {
+            // P3-B: the empty-filter state fades in instead of popping.
+            AnimatedVisibility(
+                visible = true,
+                enter = fadeIn(animationSpec = motionSpec(MotionDuration.Card)),
+            ) {
+                NoteBox(text = "没有匹配到应用。")
+            }
+        }
     }
 }
 

@@ -1,6 +1,7 @@
 package com.mallocgfw.app.ui
 
 import android.graphics.drawable.Icon
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -44,9 +45,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -579,6 +584,23 @@ internal fun SearchField(
     onValueChange: (String) -> Unit,
 ) {
     val shape = Radius.MediumShape
+    // P3-B: the field is already full-width, so there is no width to expand
+    // into — focus is shown restrainedly instead: the border fades in and
+    // the search icon tints to Primary, both on the Icon token (200ms,
+    // instant under reduced motion). Typing itself stays instant: no
+    // animation touches the text or the list, so keystrokes never wait on
+    // motion and the list is never rebuilt for the field.
+    var focused by remember { mutableStateOf(false) }
+    val borderColor by animateColorAsState(
+        targetValue = if (focused) Primary.copy(alpha = 0.5f) else Color.Transparent,
+        animationSpec = motionSpec(MotionDuration.Icon),
+        label = "search-focus-border",
+    )
+    val iconTint by animateColorAsState(
+        targetValue = if (focused) Primary else TextSecondary,
+        animationSpec = motionSpec(MotionDuration.Icon),
+        label = "search-focus-icon",
+    )
     BasicTextField(
         value = search,
         onValueChange = onValueChange,
@@ -593,7 +615,11 @@ internal fun SearchField(
             .fillMaxWidth()
             .height(ButtonHeight.Medium)
             .clip(shape)
-            .background(SurfaceTone),
+            .background(SurfaceTone)
+            // 1dp border in both states (transparent when unfocused), so
+            // focusing never shifts layout.
+            .border(1.dp, borderColor, shape)
+            .onFocusChanged { focused = it.isFocused },
         decorationBox = { innerTextField ->
             Row(
                 modifier = Modifier
@@ -604,7 +630,7 @@ internal fun SearchField(
                 Icon(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = null,
-                    tint = TextSecondary,
+                    tint = iconTint,
                     modifier = Modifier.size(19.dp),
                 )
                 Spacer(modifier = Modifier.width(8.dp))

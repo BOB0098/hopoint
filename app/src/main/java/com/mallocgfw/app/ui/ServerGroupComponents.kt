@@ -3,9 +3,13 @@ package com.mallocgfw.app.ui
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.draw.rotate
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.fadeOut
@@ -13,6 +17,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
@@ -24,6 +31,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.animateContentSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -32,6 +40,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -46,6 +55,7 @@ import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.material3.ripple
@@ -77,8 +87,9 @@ import com.mallocgfw.app.ui.theme.SurfaceLow
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-internal fun GroupSectionCard(
+internal fun LazyItemScope.GroupSectionCard(
     section: ServerSection,
     expanded: Boolean,
     selectedServerId: String,
@@ -100,10 +111,35 @@ internal fun GroupSectionCard(
     downloadProgress: String? = null,
     onTestGroupDownload: () -> Unit = {},
     onStopGroupDownload: () -> Unit = {},
+    // P3 merge wiring: shared-transition scopes + key prefix, forwarded to
+    // ServerCard. Null from any other call site. See sharedElementOrSelf
+    // in MallocGfwApp.kt.
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    sharedKeyPrefix: String? = null,
 ) {
     val containsSelectedServer = section.servers.any { it.id == selectedServerId }
     val groupTesting = section.servers.any { latencyTestingIds.contains(it.id) }
     val isLocal = section.group.type == ServerGroupType.Local
+    // P3-B: reduced motion is read once here and reused by the per-row enter
+    // specs below (they run inside forEachIndexed, so the @Composable
+    // isReducedMotion() / motionSpec() calls cannot be made there).
+    val reducedMotion = isReducedMotion()
+    // The node panel's height glides instead of snapping when rows are
+    // added/removed by the search filter. The expand/collapse height itself
+    // is already driven by the expandVertically below, so this spec only
+    // covers content changes inside the panel. IntSize springs need an
+    // explicit visibilityThreshold (motionSpring has no such variant), hence
+    // the raw spring() here with a snap() branch under reduced motion.
+    val panelSizeSpec: FiniteAnimationSpec<IntSize> = if (reducedMotion) {
+        snap()
+    } else {
+        spring(
+            dampingRatio = 0.8f,
+            stiffness = Spring.StiffnessMediumLow,
+            visibilityThreshold = IntSize.VisibilityThreshold,
+        )
+    }
     val fastestLatency = section.servers.mapNotNull { it.latencyMs.takeIf { ms -> ms > 0 } }.minOrNull()
     var menuOpen by remember { mutableStateOf(false) }
     // Pressing the header tints the card's whole coloured area (header and the
@@ -122,6 +158,21 @@ internal fun GroupSectionCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            // P3-B (FLIP): the group card is a lazy item — MainScreens
+            // renders it in items(sections, key = group.id). The placement
+            // spring glides this card and its siblings when a group expands,
+            // when the filter changes the set, or when groups reorder. Fade
+            // specs cover insert/delete: enter is the Card token (275ms),
+            // exit is 60% of that. NOTE for workstream A: do NOT add a
+            // second animateItem at the MainScreens call site.
+            .animateItem(
+                placementSpec = motionSpring(),
+                fadeInSpec = motionSpec(MotionDuration.Card),
+                fadeOutSpec = motionSpec(
+                    MotionDuration.Card * MotionDuration.ExitRatioNumerator / MotionDuration.ExitRatioDenominator,
+                    MotionEasing.Exit,
+                ),
+            )
             .clip(RoundedCornerShape(CardRadius))
             .background(cardColor),
     ) {
@@ -339,34 +390,70 @@ internal fun GroupSectionCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    // P3-B: glides the panel height when the search filter
+                    // adds/removes rows inside it (the expand/collapse
+                    // height is the expandVertically above, not this).
+                    .animateContentSize(animationSpec = panelSizeSpec)
                     .padding(start = Spacing.Medium, end = Spacing.Medium, bottom = Spacing.Medium)
                     .clip(Radius.LargeShape)
                     .background(GroupPanelColor),
             ) {
                 if (section.servers.isEmpty()) {
-                    Text(
-                        text = uiText(
-                            if (isLocal) "还没有节点，点 + 新建或导入" else "没有匹配的节点",
-                        ),
-                        color = TextSecondary,
-                        fontSize = TypeScale.Meta,
-                        lineHeight = TypeScale.MetaLine,
-                        modifier = Modifier.padding(horizontal = Spacing.Medium, vertical = Spacing.ContentPadding),
-                    )
+                    // P3-B: the empty-filter state fades in instead of popping.
+                    AnimatedVisibility(
+                        visible = true,
+                        enter = fadeIn(animationSpec = motionSpec(MotionDuration.Card)),
+                    ) {
+                        Text(
+                            text = uiText(
+                                if (isLocal) "还没有节点，点 + 新建或导入" else "没有匹配的节点",
+                            ),
+                            color = TextSecondary,
+                            fontSize = TypeScale.Meta,
+                            lineHeight = TypeScale.MetaLine,
+                            modifier = Modifier.padding(horizontal = Spacing.Medium, vertical = Spacing.ContentPadding),
+                        )
+                    }
                 } else {
                     section.servers.forEachIndexed { index, server ->
                         if (index > 0) GroupDivider(startIndent = 62.dp)
-                        ServerCard(
-                            server = server,
-                            selected = selectedServerId == server.id,
-                            latencyTesting = latencyTestingIds.contains(server.id),
-                            onClick = { onSelectServer(server.id) },
-                            onOpenDetail = { onOpenServerDetail(server.id) },
-                            onToggleFavorite = { onToggleFavorite(server.id) },
-                            onTestLatency = { onTestLatency(server.id) },
-                            onDelete = null,
-                            downloadTesting = downloadTestingIds.contains(server.id),
-                        )
+                        // P3-B: rows appearing on expand / filter change fade
+                        // + slide a short distance in. Stagger is bounded:
+                        // 30ms per child (MotionDuration.StaggerList), capped
+                        // at 300ms total, 0 under reduced motion. Exits are
+                        // simultaneous and shorter — but a row dropped by the
+                        // filter leaves composition immediately, so no exit
+                        // animation can run for it; the panel's
+                        // animateContentSize + the siblings' animateItem
+                        // placement glide cover the removal instead.
+                        key(server.id) {
+                            val staggerDelay = if (reducedMotion) 0 else (index * MotionDuration.StaggerList).coerceAtMost(300)
+                            val rowEnterDuration = if (reducedMotion) 0 else MotionDuration.Card
+                            AnimatedVisibility(
+                                visible = true,
+                                enter = fadeIn(
+                                    animationSpec = tween(durationMillis = rowEnterDuration, delayMillis = staggerDelay, easing = MotionEasing.Enter),
+                                ) + slideInVertically(
+                                    animationSpec = tween(durationMillis = rowEnterDuration, delayMillis = staggerDelay, easing = MotionEasing.Enter),
+                                    initialOffsetY = { it / 8 },
+                                ),
+                            ) {
+                                ServerCard(
+                                    server = server,
+                                    selected = selectedServerId == server.id,
+                                    latencyTesting = latencyTestingIds.contains(server.id),
+                                    onClick = { onSelectServer(server.id) },
+                                    onOpenDetail = { onOpenServerDetail(server.id) },
+                                    onToggleFavorite = { onToggleFavorite(server.id) },
+                                    onTestLatency = { onTestLatency(server.id) },
+                                    onDelete = null,
+                                    downloadTesting = downloadTestingIds.contains(server.id),
+                                    sharedTransitionScope = sharedTransitionScope,
+                                    animatedVisibilityScope = animatedVisibilityScope,
+                                    sharedKeyPrefix = sharedKeyPrefix,
+                                )
+                            }
+                        }
                     }
                 }
             }

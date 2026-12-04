@@ -1,5 +1,11 @@
 package com.mallocgfw.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -27,6 +33,7 @@ import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FilterAlt
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LockClock
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -57,7 +64,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -600,72 +609,133 @@ private fun AutoSelectStatusCard(
         }
     }
     LaunchedEffect(status.lastCheckAtMs) { now = System.currentTimeMillis() }
+    // P3-C mini-bar (guidelines §02 2.3): the header below — icon, node
+    // name, status line and the live progress row — is the compact bar
+    // and stays composed in both states; tapping it expands the same
+    // card into the full detail (last switch, ranking, Check now) and
+    // back. `expanded` is local UI state only: the runner keeps running
+    // (status is a flow from AutoSelectRunner), expand/collapse never
+    // restarts or resets the test, and the 30s ticker above is outside
+    // the AnimatedVisibility so it is not restarted either. Resting
+    // state is the compact bar; the live spinner + progress line stay
+    // visible in it while a test runs. Detail enter is Card/Enter +
+    // expandVertically; exit is ~60% with Exit easings — all through
+    // motionSpec, so reduced motion makes the size change instant.
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val detailExitMs =
+        MotionDuration.Card * MotionDuration.ExitRatioNumerator / MotionDuration.ExitRatioDenominator
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = motionSpec<Float>(MotionDuration.Icon, MotionEasing.InOut),
+        label = "status-chevron",
+    )
     SurfaceCard {
-        Eyebrow(uiText("状态", "Status", "Состояние"))
-        Spacer(Modifier.height(6.dp))
-        Text(
-            currentNode?.name ?: uiText("还没有选中节点", "No node selected", "Узел не выбран"),
-            color = TextPrimary,
-            fontSize = TypeScale.ListTitle,
-            lineHeight = TypeScale.ListTitleLine,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            buildString {
-                append(if (connected) uiText("正在使用", "In use", "Используется") else uiText("VPN 未连接，连接后开始自动选择", "VPN off: auto-select starts once connected", "VPN выключен: автовыбор начнётся после подключения"))
-                append(" · ")
-                append(uiText("上次检测：", "Last check: ", "Проверка: "))
-                append(agoText(status.lastCheckAtMs, now))
-                if (status.lastCheckAtMs > 0) append(uiText("（${status.working}/${status.checked} 个可用）", " (${status.working}/${status.checked} working)", " (рабочих ${status.working}/${status.checked})"))
-            },
-            color = TextSecondary,
-            fontSize = TypeScale.Meta,
-            lineHeight = TypeScale.MetaLine,
-            modifier = Modifier.padding(top = Spacing.XSmall),
-        )
-        (if (status.checking) status.progress else status.lastMessage)?.let { line ->
-            // While a real test is running, the spinner sits next to the
-            // runner's own progress line (4.35): it never shows a percentage,
-            // because the runner does not report one.
-            Row(
-                modifier = Modifier.padding(top = Spacing.XSmall),
-                horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (status.checking) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(14.dp),
-                        color = Primary,
-                        strokeWidth = 2.dp,
-                    )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(Radius.MediumShape)
+                .clickable(
+                    onClickLabel = if (expanded) {
+                        uiText("收起详情", "Collapse details", "Свернуть")
+                    } else {
+                        uiText("展开详情", "Expand details", "Развернуть")
+                    },
+                    role = Role.Button,
+                    onClick = { expanded = !expanded },
+                ),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Eyebrow(uiText("状态", "Status", "Состояние"))
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    currentNode?.name ?: uiText("还没有选中节点", "No node selected", "Узел не выбран"),
+                    color = TextPrimary,
+                    fontSize = TypeScale.ListTitle,
+                    lineHeight = TypeScale.ListTitleLine,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    buildString {
+                        append(if (connected) uiText("正在使用", "In use", "Используется") else uiText("VPN 未连接，连接后开始自动选择", "VPN off: auto-select starts once connected", "VPN выключен: автовыбор начнётся после подключения"))
+                        append(" · ")
+                        append(uiText("上次检测：", "Last check: ", "Проверка: "))
+                        append(agoText(status.lastCheckAtMs, now))
+                        if (status.lastCheckAtMs > 0) append(uiText("（${status.working}/${status.checked} 个可用）", " (${status.working}/${status.checked} working)", " (рабочих ${status.working}/${status.checked})"))
+                    },
+                    color = TextSecondary,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                    modifier = Modifier.padding(top = Spacing.XSmall),
+                )
+                (if (status.checking) status.progress else status.lastMessage)?.let { line ->
+                    // While a real test is running, the spinner sits next to the
+                    // runner's own progress line (4.35): it never shows a percentage,
+                    // because the runner does not report one.
+                    Row(
+                        modifier = Modifier.padding(top = Spacing.XSmall),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (status.checking) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                color = Primary,
+                                strokeWidth = 2.dp,
+                            )
+                        }
+                        Text(line, color = if (status.checking) Primary else TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine)
+                    }
                 }
-                Text(line, color = if (status.checking) Primary else TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine)
             }
-        }
-        status.lastSwitch?.let { line ->
-            Text(
-                uiText("最近切换（${agoText(status.lastSwitchAtMs, now)}）：$line", "Last switch (${agoText(status.lastSwitchAtMs, now)}): $line", "Последняя смена (${agoText(status.lastSwitchAtMs, now)}): $line"),
-                color = TextSecondary,
-                fontSize = TypeScale.Meta,
-                lineHeight = TypeScale.MetaLine,
-                modifier = Modifier.padding(top = Spacing.XSmall),
+            Icon(
+                Icons.Rounded.KeyboardArrowDown,
+                contentDescription = if (expanded) {
+                    uiText("收起详情", "Collapse details", "Свернуть")
+                } else {
+                    uiText("展开详情", "Expand details", "Развернуть")
+                },
+                tint = TextSecondary,
+                modifier = Modifier
+                    .padding(top = Spacing.XSmall)
+                    .size(24.dp)
+                    .graphicsLayer { rotationZ = chevronRotation },
             )
         }
-        if (status.ranking.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
-            status.ranking.forEachIndexed { index, entry ->
-                RankingRow(index + 1, entry, entry.nodeId == currentNode?.id)
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(animationSpec = motionSpec<Float>(MotionDuration.Card, MotionEasing.Enter)) +
+                expandVertically(animationSpec = motionSpec(MotionDuration.Card, MotionEasing.InOut)),
+            exit = fadeOut(animationSpec = motionSpec<Float>(detailExitMs, MotionEasing.Exit)) +
+                shrinkVertically(animationSpec = motionSpec(detailExitMs, MotionEasing.Exit)),
+        ) {
+            Column {
+                status.lastSwitch?.let { line ->
+                    Text(
+                        uiText("最近切换（${agoText(status.lastSwitchAtMs, now)}）：$line", "Last switch (${agoText(status.lastSwitchAtMs, now)}): $line", "Последняя смена (${agoText(status.lastSwitchAtMs, now)}): $line"),
+                        color = TextSecondary,
+                        fontSize = TypeScale.Meta,
+                        lineHeight = TypeScale.MetaLine,
+                        modifier = Modifier.padding(top = Spacing.XSmall),
+                    )
+                }
+                if (status.ranking.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    status.ranking.forEachIndexed { index, entry ->
+                        RankingRow(index + 1, entry, entry.nodeId == currentNode?.id)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                CompactPrimaryActionButton(
+                    text = if (status.checking) uiText("检测中…", "Checking…", "Проверка…") else uiText("立即检测", "Check now", "Проверить сейчас"),
+                    enabled = !status.checking,
+                    onClick = onCheckNow,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
-        Spacer(Modifier.height(12.dp))
-        CompactPrimaryActionButton(
-            text = if (status.checking) uiText("检测中…", "Checking…", "Проверка…") else uiText("立即检测", "Check now", "Проверить сейчас"),
-            enabled = !status.checking,
-            onClick = onCheckNow,
-            modifier = Modifier.fillMaxWidth(),
-        )
     }
 }
 

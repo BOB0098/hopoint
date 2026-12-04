@@ -37,6 +37,9 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Person
@@ -374,6 +377,7 @@ internal fun AppTopBar(
     )
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun ServerCard(
     server: ServerNode,
@@ -385,6 +389,16 @@ internal fun ServerCard(
     onTestLatency: () -> Unit,
     onDelete: (() -> Unit)? = null,
     downloadTesting: Boolean = false,
+    // P3-A: shared-transition scopes + key prefix ("servers"), null until
+    // the caller threads them through. See sharedElementOrSelf in
+    // MallocGfwApp.kt. NOTE: ServerCard is only rendered by GroupSectionCard
+    // (ServerGroupComponents.kt, workstream B's file), which does not yet
+    // pass these through from ServersScreen — until that one-line
+    // pass-through lands, the Servers-row side of the pair stays inert and
+    // only the Home-card side animates. The detail side is already wired.
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    sharedKeyPrefix: String? = null,
 ) {
     val highlightedPreProxy = server.hasPreProxyConfigured()
     val fallbackConfigured = server.hasFallbackConfigured()
@@ -426,7 +440,18 @@ internal fun ServerCard(
                 )
             }
         } else {
-            NodeAvatar(server = server, size = 32.dp)
+            // P3-A: avatar side of the shared pair with the detail header
+            // (key "node-avatar-<prefix>-<id>"). A selected row shows a
+            // check instead of the avatar, so it has nothing to share.
+            Box(
+                modifier = Modifier.sharedElementOrSelf(
+                    key = sharedKeyPrefix?.let { "node-avatar-$it-${server.id}" },
+                    sharedTransitionScope = sharedTransitionScope,
+                    animatedVisibilityScope = animatedVisibilityScope,
+                ),
+            ) {
+                NodeAvatar(server = server, size = 32.dp)
+            }
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -437,6 +462,12 @@ internal fun ServerCard(
                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                // P3-A: name side of the shared pair ("node-<prefix>-<id>").
+                modifier = Modifier.sharedElementOrSelf(
+                    key = sharedKeyPrefix?.let { "node-$it-${server.id}" },
+                    sharedTransitionScope = sharedTransitionScope,
+                    animatedVisibilityScope = animatedVisibilityScope,
+                ),
             )
             if (subtitle.isNotBlank()) {
                 Text(
