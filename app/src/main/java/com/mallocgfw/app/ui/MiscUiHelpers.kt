@@ -53,7 +53,6 @@ import com.mallocgfw.app.model.ServerGroup
 import com.mallocgfw.app.model.ServerNode
 import com.mallocgfw.app.model.StreamingMediaManager
 import com.mallocgfw.app.model.StreamingRouteSelection
-import com.mallocgfw.app.model.normalizedAppVpnMtu
 import com.mallocgfw.app.ui.theme.Primary
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.xray.XrayCoreStatus
@@ -166,13 +165,15 @@ internal fun Modifier.endFade(width: Dp = 32.dp): Modifier = drawWithCache {
 internal fun AppScreen.toMainTab(fallback: MainTab): MainTab = when (this) {
     AppScreen.Home, AppScreen.QrScanner -> MainTab.Home
     AppScreen.Servers, AppScreen.NodeDetail, AppScreen.LocalNodeBuilder, AppScreen.PreProxyNodePicker, AppScreen.AutoSelect -> MainTab.Servers
+    // Rules screens (Settings → 路由) and the former Me screens are all
+    // Settings sub-routes now (simplify/nav, research §7.1/§7.2).
     AppScreen.Rules, AppScreen.RuleSourceDetail, AppScreen.AddRuleSource,
     AppScreen.CustomRules, AppScreen.DefaultRules,
-    AppScreen.PerApp, AppScreen.PerAppNodePicker, AppScreen.MediaRouting, AppScreen.MediaRoutingNodePicker -> MainTab.Rules
-    AppScreen.Import, AppScreen.ConfirmImport, AppScreen.Subscriptions -> MainTab.Import
-    AppScreen.Me, AppScreen.Diagnostics, AppScreen.Settings, AppScreen.Permission,
+    AppScreen.PerApp, AppScreen.PerAppNodePicker, AppScreen.MediaRouting, AppScreen.MediaRoutingNodePicker,
+    AppScreen.Settings, AppScreen.SettingsGeneral, AppScreen.SettingsAdvanced, AppScreen.Diagnostics, AppScreen.Permission,
     AppScreen.OpenSourceLicenses, AppScreen.About, AppScreen.Mcp, AppScreen.LogViewer,
-    AppScreen.Tailscale, AppScreen.Stats, AppScreen.WifiRules -> MainTab.Me
+    AppScreen.Tailscale, AppScreen.Stats, AppScreen.WifiRules -> MainTab.Settings
+    AppScreen.Import, AppScreen.ConfirmImport, AppScreen.Subscriptions -> MainTab.Import
     else -> fallback
 }
 
@@ -192,15 +193,6 @@ internal fun AppSettings.dnsSummary(): String {
             ?.let { "${it.label} · ${it.host}" }
             ?: customDnsValue.ifBlank { "手动输入" }
     }
-}
-
-internal fun AppSettings.heartbeatSummary(): String {
-    val minutes = heartbeatIntervalMinutes.takeIf { it in HeartbeatIntervalOptionsMinutes } ?: 5
-    return tr("每 $minutes 分钟检测一次，连续 3 次失败切换备用节点。", "Checks every $minutes min and switches to the fallback after 3 failures in a row.", "Проверка каждые $minutes мин; после 3 неудач подряд включается резервный узел.")
-}
-
-internal fun AppSettings.vpnMtuSummary(): String {
-    return tr("当前 ${normalizedAppVpnMtu(vpnMtu)}，更低值可改善移动网、PPPoE 和 QUIC 节点稳定性。", "Currently ${normalizedAppVpnMtu(vpnMtu)}. Lower values can make mobile data, PPPoE and QUIC nodes more stable.", "Сейчас ${normalizedAppVpnMtu(vpnMtu)}. Меньшее значение может повысить стабильность в мобильной сети, PPPoE и для узлов QUIC.")
 }
 
 @ExperimentalGetImage

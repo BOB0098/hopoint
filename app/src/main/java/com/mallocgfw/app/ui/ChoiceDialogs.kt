@@ -23,8 +23,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import com.mallocgfw.app.model.normalizedAppVpnMtu
-import com.mallocgfw.app.model.AppVpnMtuOptions
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Wifi
@@ -37,14 +35,8 @@ import com.mallocgfw.app.R
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.rounded.ToggleOn
-import com.mallocgfw.app.model.AppLogLevel
 import com.mallocgfw.app.model.AppLanguage
 import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material.icons.rounded.BugReport
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Public
@@ -442,64 +434,6 @@ internal fun languageNativeName(language: AppLanguage): String = when (language)
     AppLanguage.Russian -> "Русский"
 }
 
-@Composable
-internal fun LogLevelDialog(
-    selected: AppLogLevel,
-    onDismiss: () -> Unit,
-    onConfirm: (AppLogLevel) -> Unit,
-) {
-    var pendingName by rememberSaveable(selected) { mutableStateOf(selected.name) }
-    val pending = runCatching { AppLogLevel.valueOf(pendingName) }.getOrElse { selected }
-    ChoiceDialogFrame(
-        icon = Icons.Rounded.Description,
-        title = uiText("日志级别", "Log level", "Уровень журналов"),
-        subtitle = uiText("决定内核日志记多详细。平时用“警告”就够了。", "How much detail the core logs. Warning is enough for everyday use.", "Насколько подробно ядро ведёт журнал. Для обычного использования хватит «Предупреждений»."),
-        note = uiText(
-            "下次连接时生效。日志只保存在本机，可在“查看”里浏览。访问日志（连接过的网站）只在“信息”和“调试”级别记录，调回“警告”或“错误”后会在下次连接时清除。",
-            "Applies from the next connection. Logs stay on this phone; open them with View. The access log (sites connected to) is only kept at Info and Debug, and is cleared on the next connection after switching back to Warning or Error.",
-            "Применится при следующем подключении. Журналы хранятся только на телефоне, откройте их через «Просмотр». Журнал доступа (посещённые сайты) ведётся только на уровнях «Информация» и «Отладка» и очищается при следующем подключении после возврата к «Предупреждениям» или «Ошибкам».",
-        ),
-        canSave = true,
-        onDismiss = onDismiss,
-        onSave = { onConfirm(pending) },
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            AppLogLevel.entries.forEach { level ->
-                val (icon, title, hint) = when (level) {
-                    AppLogLevel.Error -> Triple(
-                        Icons.Rounded.ErrorOutline,
-                        uiText("错误", "Error", "Ошибки"),
-                        uiText("只记录出错信息，日志最少。", "Only errors; the smallest log.", "Только ошибки, самый короткий журнал."),
-                    )
-                    AppLogLevel.Warning -> Triple(
-                        Icons.Rounded.WarningAmber,
-                        uiText("警告", "Warning", "Предупреждения"),
-                        uiText("错误加上值得注意的情况，日常使用推荐。", "Errors plus things worth noticing; best for everyday use.", "Ошибки и важные события; для повседневного использования."),
-                    )
-                    AppLogLevel.Info -> Triple(
-                        Icons.Rounded.Info,
-                        uiText("信息", "Info", "Информация"),
-                        uiText("记录更多运行过程，排查连不上、分流不对时用。", "More about what the core does; for connection or routing problems.", "Больше подробностей о работе ядра; для поиска проблем с подключением или маршрутизацией."),
-                    )
-                    AppLogLevel.Debug -> Triple(
-                        Icons.Rounded.BugReport,
-                        uiText("调试", "Debug", "Отладка"),
-                        uiText("记录全部细节，日志增长很快，查完问题记得调回来。", "Every detail; the log grows fast, so switch back when done.", "Все подробности; журнал растёт быстро, верните уровень после проверки."),
-                    )
-                }
-                ChoiceOptionCard(
-                    icon = icon,
-                    title = "$title · ${level.wireValue}",
-                    badge = if (level == AppLogLevel.Warning) uiText("推荐", "Recommended", "Рекомендуется") else null,
-                    subtitle = hint,
-                    selected = pending == level,
-                    onClick = { pendingName = level.name },
-                )
-            }
-        }
-    }
-}
-
 /**
  * Explains the Quick Settings tile before Android's own confirm (which apps
  * can't restyle). On Android 12 and older, where apps can't ask, it shows the
@@ -610,123 +544,6 @@ internal fun QuickTileDialog(
                     }
                     Text(step, color = TextPrimary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine, modifier = Modifier.weight(1f))
                 }
-            }
-        }
-    }
-}
-
-/** Fallback check interval: three explained cards. */
-@Composable
-internal fun HeartbeatIntervalDialog(
-    selectedMinutes: Int,
-    onDismiss: () -> Unit,
-    onConfirm: (Int) -> Unit,
-) {
-    var pending by rememberSaveable(selectedMinutes) {
-        mutableStateOf(selectedMinutes.takeIf { it in HeartbeatIntervalOptionsMinutes } ?: 5)
-    }
-    ChoiceDialogFrame(
-        icon = Icons.Rounded.MonitorHeart,
-        title = uiText("备用节点心跳", "Fallback check", "Проверка резервного узла"),
-        subtitle = uiText(
-            "连接后定时检测当前节点，连续 3 次失败就自动换到它的备用节点。",
-            "While connected, the node is checked regularly; after 3 failures in a row the app switches to its fallback.",
-            "Во время подключения узел регулярно проверяется; после 3 неудач подряд приложение переключается на резервный.",
-        ),
-        note = uiText(
-            "只对设置了备用节点的线路生效（在节点详情里设置）。下一次检测起生效，不用重连。",
-            "Only for nodes with a fallback (set in node details). Applies from the next check; no reconnect needed.",
-            "Только для узлов с резервным (задаётся в деталях узла). Применится со следующей проверки, переподключение не нужно.",
-        ),
-        canSave = true,
-        onDismiss = onDismiss,
-        onSave = { onConfirm(pending) },
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            HeartbeatIntervalOptionsMinutes.forEach { minutes ->
-                val (icon, hint) = when (minutes) {
-                    2 -> Icons.Rounded.Bolt to uiText(
-                        "发现断线最快，最多约 6 分钟切换；检测更频繁，稍费电。",
-                        "Spots outages fastest (switches within about 6 min); checks more often, uses a bit more battery.",
-                        "Быстрее всего замечает сбои (переключение примерно за 6 мин); чаще проверяет, чуть больше расход батареи.",
-                    )
-                    5 -> Icons.Rounded.Schedule to uiText(
-                        "兼顾速度和耗电，最多约 15 分钟切换。",
-                        "Balances speed and battery; switches within about 15 min.",
-                        "Баланс скорости и батареи; переключение примерно за 15 мин.",
-                    )
-                    else -> Icons.Rounded.BatterySaver to uiText(
-                        "最省电，但最多约 30 分钟才会切换。",
-                        "Easiest on the battery, but switching can take about 30 min.",
-                        "Экономнее всего, но переключение может занять около 30 мин.",
-                    )
-                }
-                ChoiceOptionCard(
-                    icon = icon,
-                    title = uiText("每 $minutes 分钟", "Every $minutes min", "Каждые $minutes мин"),
-                    badge = if (minutes == 5) uiText("推荐", "Recommended", "Рекомендуется") else null,
-                    subtitle = hint,
-                    selected = pending == minutes,
-                    onClick = { pending = minutes },
-                )
-            }
-        }
-    }
-}
-
-/** VPN MTU: four explained cards. */
-@Composable
-internal fun VpnMtuDialog(
-    selectedMtu: Int,
-    onDismiss: () -> Unit,
-    onConfirm: (Int) -> Unit,
-) {
-    var pending by rememberSaveable(selectedMtu) { mutableStateOf(normalizedAppVpnMtu(selectedMtu)) }
-    ChoiceDialogFrame(
-        icon = Icons.Rounded.SettingsEthernet,
-        title = "VPN MTU",
-        subtitle = uiText(
-            "每个数据包的最大大小。不清楚就选 1400；网页加载到一半卡住、下载停住时可以调低。",
-            "The largest packet size. Keep 1400 if unsure; lower it if pages stall half-loaded or downloads stop.",
-            "Максимальный размер пакета. Если не уверены, оставьте 1400; уменьшите, если страницы зависают на полпути или загрузки останавливаются.",
-        ),
-        note = uiText("连接中保存会自动重连 VPN 生效。", "Saving while connected reconnects the VPN to apply it.", "При сохранении во время подключения VPN переподключится."),
-        canSave = true,
-        onDismiss = onDismiss,
-        onSave = { onConfirm(pending) },
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            AppVpnMtuOptions.forEach { mtu ->
-                val (icon, title, hint) = when (mtu) {
-                    1400 -> Triple(
-                        Icons.Rounded.Smartphone,
-                        uiText("1400 · 最稳", "1400 · Steadiest", "1400 · Надёжнее всего"),
-                        uiText("移动网络、PPPoE 宽带、Hysteria2 / QUIC 节点，或不确定时用。", "Mobile data, PPPoE broadband, Hysteria2 / QUIC nodes, or when unsure.", "Мобильная сеть, PPPoE, узлы Hysteria2 / QUIC или если не уверены."),
-                    )
-                    1420 -> Triple(
-                        Icons.Rounded.Wifi,
-                        uiText("1420 · 稳妥", "1420 · Safe", "1420 · Безопасно"),
-                        uiText("普通宽带，偶尔出现网页加载一半或下载停住时用。", "Regular broadband that sometimes leaves pages half-loaded or downloads stuck.", "Обычный интернет, когда иногда зависают страницы или загрузки."),
-                    )
-                    1460 -> Triple(
-                        Icons.Rounded.Speed,
-                        uiText("1460 · 偏性能", "1460 · Faster", "1460 · Быстрее"),
-                        uiText("网络稳定、没有卡顿时，可以稍微提升吞吐。", "Stable networks with no stalls; slightly better throughput.", "Стабильная сеть без зависаний; немного выше скорость."),
-                    )
-                    else -> Triple(
-                        Icons.Rounded.Lan,
-                        uiText("1500 · 最大", "1500 · Maximum", "1500 · Максимум"),
-                        uiText("只建议在直连宽带、局域网，或确认线路支持 1500 时用。", "Only for direct broadband, LAN, or links known to carry 1500.", "Только для прямого подключения, локальной сети или линий с поддержкой 1500."),
-                    )
-                }
-                ChoiceOptionCard(
-                    icon = icon,
-                    title = title,
-                    badge = if (mtu == 1400) uiText("推荐", "Recommended", "Рекомендуется") else null,
-                    subtitle = hint,
-                    selected = pending == mtu,
-                    onClick = { pending = mtu },
-                )
             }
         }
     }

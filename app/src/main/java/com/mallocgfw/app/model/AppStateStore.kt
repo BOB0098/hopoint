@@ -27,9 +27,13 @@ object AppStateStore {
 
     fun defaultSettings(): AppSettings {
         return AppSettings(
-            autoConnectOnLaunch = false,
-            autoReconnect = false,
-            dailyAutoUpdate = false,
+            // Baked on (simplify/settings, research §7b items 2–3): a proxy
+            // app that does not restore the last line on launch, reconnect
+            // after a drop, or refresh subscriptions on its own is a broken
+            // default, not a preference — so there is no switch for these.
+            autoConnectOnLaunch = true,
+            autoReconnect = true,
+            dailyAutoUpdate = true,
             showUpdateNotifications = false,
             lightThemeEnabled = false,
             followSystemTheme = true,

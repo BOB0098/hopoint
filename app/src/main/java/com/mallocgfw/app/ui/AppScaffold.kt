@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -27,7 +28,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddCircle
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
@@ -38,7 +38,6 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.NightlightRound
-import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
@@ -135,13 +134,13 @@ internal fun AppScaffold(
                 }
             }
             FloatingTabBar(
-                // Subscription management opens from Me as well as after an
-                // import (Nodes): highlight the tab it was opened from.
+                // Subscription management opens from Nodes as well as after an
+                // import: highlight the tab it was opened from.
                 screen = if (screen == AppScreen.Subscriptions && openedFrom != null) openedFrom else screen,
                 currentTab = currentTab,
                 onSelectTab = onSelectTab,
                 backdrop = backdrop,
-                meBadge = updateBadge,
+                settingsBadge = updateBadge,
                 modifier = Modifier.align(Alignment.BottomCenter),
             )
         }
@@ -165,12 +164,14 @@ private val TabBarBottomMargin = Spacing.Medium
 internal val SelectedRowBackgroundColor: Color
     get() = Primary.copy(alpha = if (IsLightTheme) 0.08f else 0.16f)
 
-/** Import lives behind the "+" on the Nodes tab, so it highlights Nodes. */
+/** Three top-level tabs (simplify/nav, research §7.1): 首页 / 节点 / 设置.
+ * Rules lives under Settings → 路由 and Me is dismantled, so neither
+ * has a tab anymore. Import lives behind the "+" on the Nodes tab, so it
+ * highlights Nodes. Plain Chinese names (research §7.10). */
 private val VisibleTabs = listOf(
     MainTab.Home to GlassTabItem("首页", Icons.Rounded.Home),
     MainTab.Servers to GlassTabItem("节点", Icons.Rounded.Dns),
-    MainTab.Rules to GlassTabItem("规则", Icons.Rounded.Description),
-    MainTab.Me to GlassTabItem("我的", Icons.Rounded.Person),
+    MainTab.Settings to GlassTabItem("设置", Icons.Rounded.Settings),
 )
 
 @Composable
@@ -180,7 +181,7 @@ private fun FloatingTabBar(
     onSelectTab: (MainTab) -> Unit,
     backdrop: Backdrop,
     modifier: Modifier = Modifier,
-    meBadge: Boolean = false,
+    settingsBadge: Boolean = false,
 ) {
     val tabs = VisibleTabs.map { it.first }
     val screenTab = tabs.firstOrNull { tab ->
@@ -190,7 +191,7 @@ private fun FloatingTabBar(
     val selectedIndex = tabs.indexOf(activeTab).coerceAtLeast(0)
     LiquidGlassTabBar(
         items = VisibleTabs.map { (tab, item) ->
-            if (tab == MainTab.Me && meBadge) GlassTabItem(item.label, item.icon, badge = true) else item
+            if (tab == MainTab.Settings && settingsBadge) GlassTabItem(item.label, item.icon, badge = true) else item
         },
         selectedIndex = selectedIndex,
         onSelect = { index -> onSelectTab(tabs[index]) },
@@ -211,15 +212,19 @@ internal fun screenMatchesTab(screen: AppScreen, tab: MainTab): Boolean {
         MainTab.Home -> screen == AppScreen.Home || screen == AppScreen.QrScanner
         MainTab.Servers -> screen == AppScreen.Servers || screen == AppScreen.NodeDetail ||
             screen == AppScreen.LocalNodeBuilder || screen == AppScreen.PreProxyNodePicker || screen == AppScreen.AutoSelect
-        MainTab.Rules -> screen == AppScreen.Rules || screen == AppScreen.RuleSourceDetail || screen == AppScreen.AddRuleSource ||
+        // Settings owns two former top-level destinations as sub-routes:
+        // the Rules screens (Settings → 路由, research §7.1) and the
+        // former Me screens (Settings itself plus its detail screens).
+        MainTab.Settings -> screen == AppScreen.Rules || screen == AppScreen.RuleSourceDetail || screen == AppScreen.AddRuleSource ||
             screen == AppScreen.CustomRules || screen == AppScreen.DefaultRules ||
             screen == AppScreen.PerApp || screen == AppScreen.PerAppNodePicker ||
-            screen == AppScreen.MediaRouting || screen == AppScreen.MediaRoutingNodePicker
-        MainTab.Import -> screen == AppScreen.Import || screen == AppScreen.ConfirmImport || screen == AppScreen.Subscriptions
-        MainTab.Me -> screen == AppScreen.Me || screen == AppScreen.Diagnostics ||
-            screen == AppScreen.Settings || screen == AppScreen.Permission || screen == AppScreen.LogViewer || screen == AppScreen.Update ||
+            screen == AppScreen.MediaRouting || screen == AppScreen.MediaRoutingNodePicker ||
+            screen == AppScreen.Settings || screen == AppScreen.SettingsGeneral ||
+            screen == AppScreen.SettingsAdvanced || screen == AppScreen.Diagnostics ||
+            screen == AppScreen.Permission || screen == AppScreen.LogViewer || screen == AppScreen.Update ||
             screen == AppScreen.OpenSourceLicenses || screen == AppScreen.About || screen == AppScreen.Tailscale || screen == AppScreen.Mcp ||
             screen == AppScreen.Stats || screen == AppScreen.WifiRules
+        MainTab.Import -> screen == AppScreen.Import || screen == AppScreen.ConfirmImport || screen == AppScreen.Subscriptions
     }
 }
 
@@ -227,9 +232,7 @@ internal fun screenHasFixedMainTopBar(screen: AppScreen): Boolean {
     return screen in setOf(
         AppScreen.Home,
         AppScreen.Servers,
-        AppScreen.Rules,
         AppScreen.Import,
-        AppScreen.Me,
     )
 }
 
@@ -265,9 +268,7 @@ internal fun MainTopBar(
     val title = when (screen) {
         AppScreen.Home -> APP_BRAND_NAME
         AppScreen.Servers -> uiText("节点", "Nodes")
-        AppScreen.Rules -> uiText("规则", "Rules")
         AppScreen.Import -> uiText("添加节点", "Add nodes")
-        AppScreen.Me -> uiText("我的", "Me")
         else -> ""
     }
     Row(
@@ -324,6 +325,11 @@ internal fun AppTopBar(
     onBack: (() -> Unit)?,
     onAction: (() -> Unit)? = null,
     actionIcon: ImageVector = Icons.Rounded.Settings,
+    // W4 (subscriptions flat, research §7.6): the subscriptions AppBar needs
+    // TWO actions (sync all + sort) and the old single onAction cannot hold
+    // them. When supplied, this slot renders instead; every existing caller
+    // keeps the single-action / 44dp-spacer behavior unchanged.
+    actions: (@Composable RowScope.() -> Unit)? = null,
 ) {
     // The subtitle is rendered as a second line under the title (scan
     // 1.22): it used to be accepted and silently dropped.
@@ -357,7 +363,9 @@ internal fun AppTopBar(
             }
         },
         actions = {
-            if (onAction != null) {
+            if (actions != null) {
+                actions()
+            } else if (onAction != null) {
                 IconButtonCard(icon = actionIcon, onClick = onAction)
             } else {
                 Spacer(modifier = Modifier.width(44.dp))

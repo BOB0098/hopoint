@@ -1,5 +1,6 @@
 package com.mallocgfw.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
@@ -119,7 +120,9 @@ internal fun RuleSourceDetailScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
+        // Between cards 24dp = 2x the 12dp gaps inside a card
+        // (better-layout: group with space, not lines).
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item {
             AppTopBar(title = "规则详情", subtitle = "规则来源", onBack = onBack)
@@ -273,7 +276,7 @@ internal fun ruleFieldColors() = androidx.compose.material3.OutlinedTextFieldDef
 
 @Composable
 private fun SectionTitle(text: String) {
-    Text(text = text, fontSize = TypeScale.Body, lineHeight = TypeScale.BodyLine, fontWeight = FontWeight.Bold)
+    Text(text = text, fontSize = TypeScale.CardTitle, lineHeight = TypeScale.CardTitleLine, fontWeight = FontWeight.Bold)
 }
 
 @Composable
@@ -403,6 +406,10 @@ internal fun AddRuleSourceScreen(
     onSubmit: (String, String, RuleSourceType, RuleSourceKind, RuleTargetPolicy) -> Unit,
     /** Editing the top-priority rules: fixed name, and a warning on top. */
     topPriority: Boolean = false,
+    /** Called after an exit auto-save, so the caller can toast "已自动保存". */
+    onAutoSaved: () -> Unit = {},
+    /** Delete this source (null when creating a new one: nothing saved yet). Called after the in-screen confirm dialog. */
+    onDelete: (() -> Unit)? = null,
 ) {
     val effectiveKind = if (topPriority) RuleSourceKind.LocalText else editingSource?.sourceKind ?: sourceKind
     val isText = effectiveKind == RuleSourceKind.LocalText
@@ -414,6 +421,7 @@ internal fun AddRuleSourceScreen(
     var policy by rememberSaveable(editingSource?.id) { mutableStateOf(editingSource?.policy ?: RuleTargetPolicy.Proxy) }
     var saveError by rememberSaveable { mutableStateOf<String?>(null) }
     var nodePicker by rememberSaveable { mutableStateOf<NodePickerPurpose?>(null) }
+    var showDeleteDialog by rememberSaveable { mutableStateOf(false) }
     val visibleServers = servers.filterNot { it.hiddenUnsupported }
     val language = LocalAppLanguage.current
 
@@ -449,13 +457,80 @@ internal fun AddRuleSourceScreen(
     var linkCheck by remember { mutableStateOf<LinkCheck>(LinkCheck.Idle) }
     val normalizedUrl = RuleUrlPresets.normalizeUrl(input.text)
 
+    // W4 item 7 (Hiddify RulePage onExit): no Save button — leaving the
+    // editor auto-saves. The initial values are the baseline for "changed";
+    // trySave is the old Save-button logic, moved here unchanged.
+    val initialName = editingSource?.name.orEmpty()
+    val initialInput = if (isText) editingSource?.content.orEmpty() else editingSource?.url.orEmpty()
+    val initialType = editingSource?.type ?: RuleSourceType.Auto
+    val initialPolicy = editingSource?.policy ?: RuleTargetPolicy.Proxy
+    val isDirty = name != initialName || input.text != initialInput || type != initialType || policy != initialPolicy
+    val emptyName = uiText("我的规则", "My rules", "Мои правила")
+    val missingText = uiText("还没有规则，请先添加。", "No rules yet. Add some first.", "Правил пока нет. Сначала добавьте их.")
+    val missingUrl = uiText("请输入规则 URL。")
+    val badUrl = uiText("规则 URL 必须以 http:// 或 https:// 开头。")
+
+    /** Validates and submits; false when there is nothing valid to save (the error is shown inline). */
+    fun trySave(): Boolean {
+        if (isText) {
+            saveError = when {
+                input.text.isBlank() -> missingText
+                validation != null && !validation.valid -> validation.message
+                else -> null
+            }
+            if (saveError != null) return false
+            val finalName = if (topPriority) {
+                "最高优先级规则"
+            } else {
+                name.trim().ifBlank { RuleTextHelper.suggestName(input.text) ?: emptyName }
+            }
+            onSubmit(finalName, input.text, type, effectiveKind, policy)
+            return true
+        } else {
+            val url = normalizedUrl
+            saveError = when {
+                url.isBlank() -> missingUrl
+                !(url.startsWith("http://") || url.startsWith("https://")) -> badUrl
+                else -> null
+            }
+            if (saveError != null) return false
+            val fileName = url.substringAfterLast('/').substringBefore('?').substringBeforeLast('.')
+            val finalName = name.trim().ifBlank { fileName.ifBlank { emptyName } }
+            onSubmit(finalName, url, type, effectiveKind, policy)
+            return true
+        }
+    }
+
+    /**
+     * Back, top-bar or system: unchanged exits as-is; changed + valid
+     * auto-saves and exits (the caller toasts "已自动保存"); changed +
+     * invalid stays on screen with the error, and the bottom row offers an
+     * explicit "放弃修改" way out — nothing is silently discarded.
+     */
+    fun exitAttempt() {
+        if (nodePicker != null) {
+            nodePicker = null
+            return
+        }
+        if (!isDirty) {
+            onBack()
+            return
+        }
+        if (trySave()) onAutoSaved()
+    }
+    // This handler is composed after (deeper than) the root one, so it wins
+    // the system-back press while the editor is open.
+    BackHandler { exitAttempt() }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
+        // Between cards 24dp = 2x the 12dp gaps inside a card
+        // (better-layout: group with space, not lines).
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item {
             AppTopBar(
@@ -465,7 +540,8 @@ internal fun AddRuleSourceScreen(
                     else -> "编辑规则源"
                 },
                 subtitle = if (isText) "本地文本规则" else "规则来源",
-                onBack = onBack,
+                // W4 item 7: back auto-saves (exitAttempt), it never just drops edits.
+                onBack = { exitAttempt() },
             )
         }
         if (topPriority) {
@@ -849,46 +925,69 @@ internal fun AddRuleSourceScreen(
         }
 
         item {
-            saveError?.let {
-                Text(text = it, color = Error, modifier = Modifier.padding(bottom = Spacing.Large))
+            // W4 item 7: no Save button — leaving auto-saves (exitAttempt).
+            // The error only appears when an exit tried to save invalid
+            // content; "放弃修改" next to it is the explicit way out.
+            saveError?.let { error ->
+                Text(text = error, color = Error, modifier = Modifier.padding(bottom = Spacing.Medium))
+                TextAction(
+                    text = uiText("放弃修改并返回", "Discard changes and go back", "Отменить изменения и выйти"),
+                    onClick = onBack,
+                )
             }
-            val emptyName = uiText("我的规则", "My rules", "Мои правила")
-            val missingText = uiText("还没有规则，请先添加。", "No rules yet. Add some first.", "Правил пока нет. Сначала добавьте их.")
-            val missingUrl = uiText("请输入规则 URL。")
-            val badUrl = uiText("规则 URL 必须以 http:// 或 https:// 开头。")
-            ButtonRow(
-                primaryText = "保存",
-                onPrimary = {
-                    if (isText) {
-                        saveError = when {
-                            input.text.isBlank() -> missingText
-                            validation != null && !validation.valid -> validation.message
-                            else -> null
-                        }
-                        if (saveError == null) {
-                            val finalName = if (topPriority) {
-                                "最高优先级规则"
-                            } else {
-                                name.trim().ifBlank { RuleTextHelper.suggestName(input.text) ?: emptyName }
-                            }
-                            onSubmit(finalName, input.text, type, effectiveKind, policy)
-                        }
-                    } else {
-                        val url = normalizedUrl
-                        saveError = when {
-                            url.isBlank() -> missingUrl
-                            !(url.startsWith("http://") || url.startsWith("https://")) -> badUrl
-                            else -> null
-                        }
-                        if (saveError == null) {
-                            val fileName = url.substringAfterLast('/').substringBefore('?').substringBeforeLast('.')
-                            val finalName = name.trim().ifBlank { fileName.ifBlank { emptyName } }
-                            onSubmit(finalName, url, type, effectiveKind, policy)
-                        }
-                    }
+            Text(
+                text = uiText("离开此页时自动保存。", "Saved automatically when you leave this page.", "Сохраняется автоматически при выходе."),
+                color = TextSecondary,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                modifier = Modifier.padding(top = if (saveError != null) Spacing.Large else Spacing.Medium),
+            )
+            // Delete lives here now that the list opens the editor directly
+            // (the detail screen is no longer on the path). New sources show
+            // no row: nothing is saved yet. Wording mirrors the detail screen.
+            if (editingSource != null && onDelete != null) {
+                Spacer(Modifier.height(Spacing.XLarge))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = TouchTarget.Min)
+                        .clip(CircleShape)
+                        .background(Error.copy(alpha = 0.10f))
+                        .clickable { showDeleteDialog = true }
+                        .padding(horizontal = Spacing.ContentPadding),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = uiText(
+                            if (editingSource?.systemDefault == true) "恢复默认" else "删除规则源",
+                            if (editingSource?.systemDefault == true) "Reset to default" else "Delete rule source",
+                            if (editingSource?.systemDefault == true) "Сбросить" else "Удалить источник",
+                        ),
+                        color = Error,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = TypeScale.Meta,
+                        lineHeight = TypeScale.MetaLine,
+                    )
+                }
+            }
+        }
+    }
+
+    if (showDeleteDialog) {
+        editingSource?.let { source ->
+            ConfirmDeleteDialog(
+                title = if (source.systemDefault) "恢复默认规则" else "删除规则源",
+                message = if (source.systemDefault) {
+                    uiText("确认把“${source.name}”恢复为系统默认状态？已缓存的规则统计会被清空。", "Reset \"${source.name}\" to its default state? Cached rule stats will be cleared.", "Сбросить «${source.name}» к состоянию по умолчанию? Кэшированная статистика правил будет очищена.")
+                } else {
+                    uiText("确认删除“${source.name}”？本地保存的转换规则也会一起移除。", "Delete \"${source.name}\"? Its locally saved converted rules will also be removed.", "Удалить «${source.name}»? Локально сохранённые преобразованные правила тоже будут удалены.")
                 },
-                secondaryText = "取消",
-                onSecondary = onBack,
+                confirmText = if (source.systemDefault) "恢复默认" else "删除",
+                onConfirm = {
+                    showDeleteDialog = false
+                    onDelete?.invoke()
+                },
+                onDismiss = { showDeleteDialog = false },
             )
         }
     }
@@ -934,8 +1033,8 @@ private fun RuleLineRow(
             Text(
                 text = view.raw,
                 color = TextSecondary,
-                fontSize = TypeScale.Tiny,
-                lineHeight = TypeScale.TinyLine,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )

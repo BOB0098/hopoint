@@ -34,7 +34,11 @@ enum class AutoRegionMode {
 }
 
 data class AutoSelectSettings(
-    val enabled: Boolean = false,
+    // Baked on (simplify/settings, research §7b item 1): a beginner should
+    // not have to discover auto-select — the fastest node is picked unless
+    // they choose a node by hand (which turns this off) or open the
+    // auto-select screen to turn it off again. Region mode stays Any.
+    val enabled: Boolean = true,
     /** Groups to choose from; empty means all. */
     val groupIds: List<String> = emptyList(),
     val regionMode: AutoRegionMode = AutoRegionMode.Any,

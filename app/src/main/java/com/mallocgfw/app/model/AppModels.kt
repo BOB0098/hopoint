@@ -11,7 +11,6 @@ enum class AppScreen {
     Servers,
     Rules,
     Import,
-    Me,
     NodeDetail,
     ConfirmImport,
     Subscriptions,
@@ -22,6 +21,8 @@ enum class AppScreen {
     PerApp,
     Diagnostics,
     Settings,
+    SettingsGeneral,
+    SettingsAdvanced,
     Tailscale,
     OpenSourceLicenses,
     About,
@@ -41,9 +42,16 @@ enum class AppScreen {
 enum class MainTab {
     Home,
     Servers,
-    Rules,
+    /**
+     * Settings is a top-level tab (simplify/nav, research §7.1): it owns
+     * the former Rules tab's screens (Rules and its detail/editor screens)
+     * and the former Me tab's screens (Settings itself plus Diagnostics,
+     * Permission, LogViewer, Update, Licenses, About, Tailscale, Mcp,
+     * Stats, WifiRules) as sub-routes. Import stays a non-visible tab:
+     * it is opened from the Nodes "+" and Home, never from the bar.
+     */
+    Settings,
     Import,
-    Me,
 }
 
 enum class ConnectionStatus {

@@ -4,6 +4,7 @@ import com.mallocgfw.app.core.AppController
 import com.mallocgfw.app.core.api.CoreApiProvider
 import com.mallocgfw.app.core.api.androidCoreConfig
 import com.mallocgfw.app.core.StateOps
+import com.mallocgfw.app.mcp.McpRuntime
 import android.Manifest
 import android.app.Activity
 import android.app.StatusBarManager
@@ -111,7 +112,6 @@ import com.mallocgfw.app.model.tr
 import com.mallocgfw.app.core.RuleAnalysisCollector
 import com.mallocgfw.app.core.RuleAnalysisReport
 import com.mallocgfw.app.model.mergedSubscriptionGroupNodes
-import com.mallocgfw.app.model.normalizedAppVpnMtu
 import com.mallocgfw.app.model.RuleTargetPolicy
 import com.mallocgfw.app.model.StreamingMediaManager
 import com.mallocgfw.app.model.subscriptionMergeKey
@@ -197,6 +197,7 @@ fun MallocGfwApp(
     val initialState = initialLoad.state
     val xraySnapshot by XrayCoreManager.snapshot.collectAsState()
     val tailscaleSnapshot by TailscaleRuntimeManager.snapshot.collectAsState()
+    val mcpStatus by McpRuntime.status.collectAsState()
     val vpnSnapshot by VpnRuntimeStore.snapshot.collectAsState()
     val unappliedStreamingServices by StreamingMediaManager.unappliedServices.collectAsState()
     var screen by rememberSaveable { mutableStateOf(AppScreen.Launch) }
@@ -396,9 +397,8 @@ fun MallocGfwApp(
         screen = when (tab) {
             MainTab.Home -> AppScreen.Home
             MainTab.Servers -> AppScreen.Servers
-            MainTab.Rules -> AppScreen.Rules
+            MainTab.Settings -> AppScreen.Settings
             MainTab.Import -> AppScreen.Import
-            MainTab.Me -> AppScreen.Me
         }
     }
 
@@ -541,28 +541,6 @@ fun MallocGfwApp(
             blockingReconnectInFlight = false
             blockingReconnectMessage = null
             appSettings = appSettings.copy(resumeConnectionOnLaunch = false)
-        }
-    }
-
-    // Which switch asked for the notification permission.
-    var notificationPermissionForReminders by remember { mutableStateOf(false) }
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (notificationPermissionForReminders) {
-            appSettings = appSettings.copy(subscriptionReminders = granted)
-            settingsMessage = if (granted) {
-                tr("订阅到期提醒已开启。", "Subscription reminders are on.", "Напоминания о подписке включены.")
-            } else {
-                tr("系统未授予通知权限，无法显示订阅提醒。", "Notifications aren't allowed, so subscription reminders can't show.", "Уведомления запрещены, напоминания о подписке не будут показаны.")
-            }
-            return@rememberLauncherForActivityResult
-        }
-        appSettings = appSettings.copy(showUpdateNotifications = granted)
-        settingsMessage = if (granted) {
-            "更新通知已开启。"
-        } else {
-            "系统未授予通知权限，无法显示更新通知。"
         }
     }
 
@@ -968,36 +946,6 @@ fun MallocGfwApp(
         }
     }
 
-    fun setSubscriptionRemindersEnabled(enabled: Boolean) {
-        if (enabled && !SubscriptionReminders.canPostNotifications(context)) {
-            notificationPermissionForReminders = true
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            return
-        }
-        appSettings = appSettings.copy(subscriptionReminders = enabled)
-        settingsMessage = if (enabled) {
-            tr("订阅到期提醒已开启。", "Subscription reminders are on.", "Напоминания о подписке включены.")
-        } else {
-            tr("订阅到期提醒已关闭。", "Subscription reminders are off.", "Напоминания о подписке выключены.")
-        }
-    }
-
-    fun setUpdateNotificationsEnabled(enabled: Boolean) {
-        if (!enabled) {
-            appSettings = appSettings.copy(showUpdateNotifications = false)
-            settingsMessage = "更新通知已关闭。"
-            return
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermissionForReminders = false
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            return
-        }
-        appSettings = appSettings.copy(showUpdateNotifications = true)
-        settingsMessage = "更新通知已开启。"
-    }
 
     val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -1363,11 +1311,86 @@ fun MallocGfwApp(
 
     }
 
+    /**
+     * W4 item 6 (subscriptions flat): the AppBar "sync all" action. Refreshes
+     * every subscription that can be refreshed (auto-update on + a URL);
+     * snapshots and file imports never participate. Each refresh reports its
+     * own result into [subscriptionMessage], same as a single refresh.
+     */
+    fun refreshAllSubscriptions() {
+        val refreshable = subscriptions.filter { it.autoUpdate && !it.sourceUrl.isNullOrBlank() }
+        if (refreshable.isEmpty()) {
+            subscriptionMessage = tr(
+                "没有可同步的订阅：快照和文件导入的订阅不会参与同步。",
+                "Nothing to sync: snapshots and file imports don't sync.",
+                "Синхронизировать нечего: снимки и импорты из файлов не синхронизируются.",
+            )
+            return
+        }
+        subscriptionMessage = tr(
+            "正在同步 ${refreshable.size} 个订阅…",
+            "Syncing ${refreshable.size} subscriptions…",
+            "Синхронизация подписок: ${refreshable.size}…",
+        )
+        refreshable.forEach { refreshSubscription(it.id) }
+    }
+
+    /**
+     * W4 item 6: what uses a subscription, for the delete guard (FlClash
+     * _handleDeleteProfile). Each line is one user-visible consequence of
+     * deleting the group; empty when nothing references it.
+     */
+    fun subscriptionDeleteUsages(groupId: String): List<String> {
+        val groupServers = servers.filter { it.groupId == groupId }
+        if (groupServers.isEmpty()) return emptyList()
+        val groupServerIds = groupServers.map { it.id }.toSet()
+        val usages = mutableListOf<String>()
+        servers.firstOrNull { it.id == selectedServerId }?.takeIf { it.id in groupServerIds }?.let { current ->
+            usages += tr(
+                "当前节点「${current.name}」属于这个订阅，删除后会自动切换到其他节点。",
+                "The current node “${current.name}” is in this subscription; another node will be picked after deletion.",
+                "Текущий узел «${current.name}» в этой подписке; после удаления будет выбран другой.",
+            )
+        }
+        RuleSourceManager.nodeRuleTargets(ruleSources, servers)
+            .filter { it.node.groupId == groupId }
+            .map { RuleSourceManager.displayName(it.source) }
+            .distinct()
+            .forEach { name ->
+                usages += tr(
+                    "规则「$name」指定了这个订阅里的节点，删除后这些规则会默认走代理。",
+                    "Rule “$name” pins nodes from this subscription; those rules will use the proxy by default after deletion.",
+                    "Правило «$name» привязано к узлам этой подписки; после удаления они пойдут через прокси.",
+                )
+            }
+        protectedApps.filter { it.enabled && it.serverId in groupServerIds }.map { it.name }.forEach { name ->
+            usages += tr(
+                "分应用代理里「$name」指定了这个订阅里的节点，删除后会改用当前节点。",
+                "Per-app proxy sends “$name” through a node in this subscription; it will use the current node after deletion.",
+                "В прокси по приложениям «$name» привязано к узлу этой подписки; после удаления будет использоваться текущий узел.",
+            )
+        }
+        val streamingCount = appSettings.streamingSelections.count { it.serverId in groupServerIds }
+        if (streamingCount > 0) {
+            usages += tr(
+                "流媒体分流里有 $streamingCount 项指定了这个订阅里的节点，删除后会改用当前节点。",
+                "$streamingCount media-routing entries use nodes from this subscription; they will use the current node after deletion.",
+                "В маршрутизации медиа $streamingCount записей используют узлы этой подписки; после удаления будет использоваться текущий узел.",
+            )
+        }
+        return usages
+    }
+
     fun removeSubscriptionGroup(groupId: String) {
         AppController.removeNodes { StateOps.removeSubscriptionGroup(it, groupId) } ?: return
         warmServerSections()
         expandedGroups.remove(groupId)
-        if (screen == AppScreen.Subscriptions || screen == AppScreen.NodeDetail) {
+        // W4 item 6 (Hiddify: back Home only when the last subscription is
+        // gone). Deleting one of several stays on the list; NodeDetail still
+        // exits, because the node it showed is gone. Before, any delete from
+        // the subscriptions screen kicked the user out.
+        val noSubscriptionsLeft = AppController.current().serverGroups.none { it.type == ServerGroupType.Subscription }
+        if (noSubscriptionsLeft || screen == AppScreen.NodeDetail) {
             goToMain(MainTab.Servers)
         }
     }
@@ -1632,44 +1655,6 @@ fun MallocGfwApp(
         }
     }
 
-    fun updateVpnMtu(mtu: Int) {
-        val normalizedMtu = normalizedAppVpnMtu(mtu)
-        if (normalizedMtu == appSettings.vpnMtu) {
-            settingsMessage = tr("VPN MTU 已经是 $normalizedMtu。", "VPN MTU is already $normalizedMtu.", "VPN MTU уже равен $normalizedMtu.")
-            return
-        }
-        AppController.edit { StateOps.setMtu(it, normalizedMtu) }
-        val activeServer = resolveServerForSettingsReconnect()
-        if (connectionStatus == ConnectionStatus.Connected && activeServer != null) {
-            settingsMessage = tr("VPN MTU 已设置为 $normalizedMtu，正在重连以生效。", "VPN MTU set to $normalizedMtu. Reconnecting to apply it.", "VPN MTU установлен на $normalizedMtu. Переподключение для применения.")
-            reconnectVpnForSettingsChange(
-                server = activeServer,
-                message = tr("VPN MTU 已设置为 $normalizedMtu，正在重连 VPN…", "VPN MTU set to $normalizedMtu. Reconnecting VPN…", "VPN MTU установлен на $normalizedMtu. Переподключение VPN…"),
-            )
-        } else {
-            settingsMessage = tr("VPN MTU 已设置为 $normalizedMtu，下次连接生效。", "VPN MTU set to $normalizedMtu. Takes effect on the next connection.", "VPN MTU установлен на $normalizedMtu. Вступит в силу при следующем подключении.")
-        }
-    }
-
-    fun updateProxyQuic(enabled: Boolean) {
-        if (enabled == appSettings.proxyQuicEnabled) return
-        AppController.edit { StateOps.setProxyQuic(it, enabled) }
-        val state = if (enabled) {
-            tr("已允许 QUIC 走代理", "QUIC through the proxy is on", "QUIC через прокси включён")
-        } else {
-            tr("国外 QUIC 已改用 TCP", "Foreign QUIC now falls back to TCP", "Зарубежный QUIC теперь переходит на TCP")
-        }
-        val activeServer = resolveServerForSettingsReconnect()
-        if (connectionStatus == ConnectionStatus.Connected && activeServer != null) {
-            settingsMessage = tr("$state，正在重连以生效。", "$state. Reconnecting to apply it.", "$state. Переподключение для применения.")
-            reconnectVpnForSettingsChange(
-                server = activeServer,
-                message = tr("$state，正在重连 VPN…", "$state. Reconnecting VPN…", "$state. Переподключение VPN…"),
-            )
-        } else {
-            settingsMessage = tr("$state，下次连接生效。", "$state. Takes effect on the next connection.", "$state. Вступит в силу при следующем подключении.")
-        }
-    }
 
     /** Where unmatched traffic goes in rule mode; reconnects a running VPN so it applies. */
     fun updateFallbackDirect(direct: Boolean) {
@@ -1747,9 +1732,10 @@ fun MallocGfwApp(
         }
     }
 
-    /** After saving a custom rule: the custom rules list, with Rules underneath. */
+    /** After saving a custom rule: the custom rules list, with Rules underneath (Settings → 路由). */
     fun showCustomRulesAfterSave() {
-        goToMain(MainTab.Rules)
+        goToMain(MainTab.Settings)
+        navigateSecondary(AppScreen.Rules)
         navigateSecondary(AppScreen.CustomRules)
     }
 
@@ -1778,7 +1764,8 @@ fun MallocGfwApp(
         if (editingSourceId == RuleSourceManager.TOP_RULE_ID && ruleSources.none { it.id == editingSourceId }) {
             val draft = RuleSourceManager.createTopRuleDraft(content, type)
             replaceRuleSource(draft.copy(status = RuleSourceStatus.Updating))
-            goToMain(MainTab.Rules)
+            goToMain(MainTab.Settings)
+            navigateSecondary(AppScreen.Rules)
             refreshRuleSource(draft.id)
             return
         }
@@ -1803,7 +1790,10 @@ fun MallocGfwApp(
             lastError = null,
         )
         replaceRuleSource(updated)
-        if (RuleSourceManager.isTopRule(updated) || updated.systemDefault) goToMain(MainTab.Rules) else showCustomRulesAfterSave()
+        if (RuleSourceManager.isTopRule(updated) || updated.systemDefault) {
+            goToMain(MainTab.Settings)
+            navigateSecondary(AppScreen.Rules)
+        } else showCustomRulesAfterSave()
         refreshRuleSource(updated.id)
     }
 
@@ -2387,9 +2377,8 @@ LaunchedEffect(Unit) {
         val mainScreens = setOf(
             AppScreen.Home,
             AppScreen.Servers,
-            AppScreen.Rules,
+            AppScreen.Settings,
             AppScreen.Import,
-            AppScreen.Me,
         )
         if (screen !in mainScreens) return@LaunchedEffect
         if (!appSettings.autoConnectOnLaunch || !appSettings.resumeConnectionOnLaunch) {
@@ -2539,7 +2528,7 @@ LaunchedEffect(Unit) {
     // once at launch, so the app was stuck on it.)
     BackHandler(
         enabled = screen !in setOf(
-            AppScreen.Home, AppScreen.Servers, AppScreen.Rules, AppScreen.Import, AppScreen.Me,
+            AppScreen.Home, AppScreen.Servers, AppScreen.Settings, AppScreen.Import,
             AppScreen.Launch, AppScreen.Onboarding,
         ),
     ) {
@@ -2854,6 +2843,11 @@ LaunchedEffect(Unit) {
                             onOpenNodeDetail = { openNodeDetailForServer(selectedServer?.id) },
                             onOpenStats = { navigateSecondary(AppScreen.Stats) },
                             onOpenImport = { goToMain(MainTab.Import) },
+                            // W3 simplify/home: mode changes go through
+                            // updateProxyMode (reconnects a running VPN);
+                            // subscriptions open the existing screen.
+                            onSelectProxyMode = ::updateProxyMode,
+                            onOpenSubscriptions = { navigateSecondary(AppScreen.Subscriptions) },
                             sharedTransitionScope = this@SharedTransitionLayout,
                             animatedVisibilityScope = this@AnimatedContent,
                             sharedKeyPrefix = "home",
@@ -2892,6 +2886,7 @@ LaunchedEffect(Unit) {
                             onCreateLocalNode = ::openLocalNodeBuilder,
                             autoSelect = appSettings.autoSelect,
                             onOpenAutoSelect = { navigateSecondary(AppScreen.AutoSelect) },
+                            onOpenSubscriptions = { navigateSecondary(AppScreen.Subscriptions) },
                             downloadTestingIds = downloadTestInFlight.keys,
                             downloadGroupId = downloadGroupId,
                             downloadProgress = downloadGroupProgress,
@@ -3098,6 +3093,13 @@ LaunchedEffect(Unit) {
                             onBack = ::onBack,
                             onOpenSettings = { navigateSecondary(AppScreen.Settings) },
                             onDelete = ::removeSubscriptionGroup,
+                            // W4 item 6: the active subscription is the one
+                            // holding the selected node; the screen reveals
+                            // it on entry (FlClash _revealSelected).
+                            activeSubscriptionId = selectedServer?.groupId,
+                            onRefreshAll = ::refreshAllSubscriptions,
+                            onAdd = { navigateSecondary(AppScreen.Import) },
+                            onGetDeleteUsages = ::subscriptionDeleteUsages,
                         )
 
                         AppScreen.PerApp -> PerAppScreen(
@@ -3152,6 +3154,13 @@ LaunchedEffect(Unit) {
                         )
 
                         AppScreen.Settings -> SettingsScreen(
+                            padding = padding,
+                            onBack = ::onBack,
+                            onOpenGeneral = { navigateSecondary(AppScreen.SettingsGeneral) },
+                            onOpenAdvanced = { navigateSecondary(AppScreen.SettingsAdvanced) },
+                        )
+
+                        AppScreen.SettingsGeneral -> GeneralSettingsScreen(
                             onExportBackup = {
                                 runCatching { backupExportLauncher.launch(com.mallocgfw.app.model.ConfigBackup.fileName(System.currentTimeMillis())) }
                                     .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
@@ -3175,60 +3184,39 @@ LaunchedEffect(Unit) {
                             },
                             padding = padding,
                             settings = appSettings,
+                            lightThemeEnabled = lightTheme,
+                            appVersion = APP_DISPLAY_VERSION,
+                            updateBadge = updateBadge,
+                            message = settingsMessage,
+                            onBack = ::onBack,
+                            onLanguageChange = ::updateLanguage,
+                            onToggleTheme = ::toggleThemeMode,
+                            onOpenAbout = { navigateSecondary(AppScreen.About) },
+                        )
+
+                        AppScreen.SettingsAdvanced -> AdvancedSettingsScreen(
+                            padding = padding,
+                            settings = appSettings,
                             coreVersion = xraySnapshot.version,
                             coreAbi = xraySnapshot.abi,
                             coreStatus = xraySnapshot.status,
                             systemVersion = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
                             appVersion = APP_DISPLAY_VERSION,
                             syncInFlight = syncInFlight,
+                            mcpRunning = mcpStatus.running,
                             message = settingsMessage,
                             onBack = ::onBack,
-                            onLanguageChange = ::updateLanguage,
-                            onAutoConnectChange = { enabled ->
-                                appSettings = appSettings.copy(autoConnectOnLaunch = enabled)
-                                settingsMessage = if (enabled) {
-                                    appText("已开启启动后自动连接。", "Auto connect enabled.", resolvedLanguage)
-                                } else {
-                                    appText("已关闭启动后自动连接。", "Auto connect disabled.", resolvedLanguage)
-                                }
-                            },
-                            onAutoReconnectChange = { enabled ->
-                                appSettings = appSettings.copy(autoReconnect = enabled)
-                                settingsMessage = if (enabled) {
-                                    appText("已开启断线自动重连。", "Auto reconnect enabled.", resolvedLanguage)
-                                } else {
-                                    appText("已关闭断线自动重连。", "Auto reconnect disabled.", resolvedLanguage)
-                                }
-                            },
-                            onSpeedTestOptionsChange = { size, server -> AppController.edit { StateOps.setSpeedTestOptions(it, size, server) } },
-                            onHeartbeatIntervalChange = { minutes ->
-                                AppController.edit { StateOps.setHeartbeat(it, minutes) }
-                                settingsMessage = appText("心跳检测间隔已设置为 $minutes 分钟。", "Fallback check interval set to $minutes minutes.", "Интервал проверки резервного узла: $minutes мин.", resolvedLanguage)
-                            },
-                            onVpnMtuChange = ::updateVpnMtu,
-                            onProxyQuicChange = ::updateProxyQuic,
-                            onDailyAutoUpdateChange = { enabled ->
-                                appSettings = appSettings.copy(dailyAutoUpdate = enabled)
-                                settingsMessage = if (enabled) {
-                                    appText("已开启每日自动更新。仅在非计费网络下执行。", "Daily updates enabled on unmetered networks.", resolvedLanguage)
-                                } else {
-                                    appText("已关闭每日自动更新。", "Daily updates disabled.", resolvedLanguage)
-                                }
-                            },
-                            onUpdateNotificationsChange = ::setUpdateNotificationsEnabled,
-                            onSubscriptionRemindersChange = ::setSubscriptionRemindersEnabled,
-                            updateBadge = updateBadge,
                             onSyncNow = ::syncAllResources,
-                            onDnsChange = ::updateDnsSettings,
-                            onLogLevelChange = { level ->
-                                appSettings = appSettings.copy(logLevel = level)
-                                settingsMessage = appText("日志级别已切换为 ${level.displayName}。", "Log level changed to ${level.displayName}.", "Уровень журналов изменён на ${level.displayName}.", resolvedLanguage)
-                            },
-                            onAddQuickSettingsTile = ::requestQuickSettingsTile,
-                            onViewLogs = ::openLogViewer,
-                            onOpenAbout = { navigateSecondary(AppScreen.About) },
-                            onOpenMcp = { navigateSecondary(AppScreen.Mcp) },
+                            onOpenRules = { navigateSecondary(AppScreen.Rules) },
+                            onOpenPerApp = { navigateSecondary(AppScreen.PerApp) },
                             onOpenWifiRules = { navigateSecondary(AppScreen.WifiRules) },
+                            onAddQuickSettingsTile = ::requestQuickSettingsTile,
+                            onDnsChange = ::updateDnsSettings,
+                            onViewLogs = ::openLogViewer,
+                            onOpenDiagnostics = { navigateSecondary(AppScreen.Diagnostics) },
+                            onOpenPermission = { navigateSecondary(AppScreen.Permission) },
+                            onOpenTailscale = { navigateSecondary(AppScreen.Tailscale) },
+                            onOpenMcp = { navigateSecondary(AppScreen.Mcp) },
                         )
 
                         AppScreen.About -> AboutScreen(
@@ -3426,24 +3414,9 @@ LaunchedEffect(Unit) {
                             },
                         )
 
-                        AppScreen.Me -> MeScreen(
-                            padding = padding,
-                            connectionStatus = connectionStatus,
-                            proxyMode = proxyMode,
-                            server = selectedServer,
-                            lightThemeEnabled = lightTheme,
-                            onToggleTheme = ::toggleThemeMode,
-                            onOpenSubscriptions = { navigateSecondary(AppScreen.Subscriptions) },
-                            onOpenDiagnostics = { navigateSecondary(AppScreen.Diagnostics) },
-                            onOpenSettings = { navigateSecondary(AppScreen.Settings) },
-                            onOpenTailscale = { navigateSecondary(AppScreen.Tailscale) },
-                            onOpenStats = { navigateSecondary(AppScreen.Stats) },
-                            onOpenPermission = { navigateSecondary(AppScreen.Permission) },
-                            tailscaleEnabled = appSettings.tailscaleEnabled,
-                            vpnPermissionGranted = vpnPermissionGranted,
-                            updateBadge = updateBadge,
-                        )
-
+                        // Me is dismantled (simplify/nav, research §7.2):
+                        // its rows now live under Settings (W2 wires the
+                        // rows) and on the Nodes page (subscriptions entry).
                         AppScreen.MediaRouting -> MediaRoutingScreen(
                             padding = padding,
                             enabled = appSettings.streamingRoutingEnabled,
@@ -3530,10 +3503,15 @@ LaunchedEffect(Unit) {
                             updatingIds = ruleUpdateInFlight.keys,
                             globalProxyEnabled = appSettings.globalProxyEnabled,
                             onBack = ::onBack,
+                            // W4 item 7: tap goes straight to the editor
+                            // (research §7.7: "点一条进编辑器"). The detail
+                            // screen's refresh already lives on the card.
                             onSelectSource = { sourceId ->
                                 selectedRuleSourceId = sourceId
-                                ruleDetailSharedPrefix = "custom"
-                                navigateSecondary(AppScreen.RuleSourceDetail)
+                                ruleEditorSourceId = sourceId
+                                ruleEditorKind = ruleSources.firstOrNull { it.id == sourceId }?.sourceKind
+                                    ?: RuleSourceKind.RemoteUrl
+                                navigateSecondary(AppScreen.AddRuleSource)
                             },
                             onToggleEnabled = ::toggleRuleSourceEnabled,
                             onRefreshSource = ::refreshRuleSource,
@@ -3562,8 +3540,10 @@ LaunchedEffect(Unit) {
                             onBack = ::onBack,
                             onSelectSource = { sourceId ->
                                 selectedRuleSourceId = sourceId
-                                ruleDetailSharedPrefix = "default"
-                                navigateSecondary(AppScreen.RuleSourceDetail)
+                                ruleEditorSourceId = sourceId
+                                ruleEditorKind = ruleSources.firstOrNull { it.id == sourceId }?.sourceKind
+                                    ?: RuleSourceKind.RemoteUrl
+                                navigateSecondary(AppScreen.AddRuleSource)
                             },
                             onToggleEnabled = ::toggleRuleSourceEnabled,
                             onRefreshSource = ::refreshRuleSource,
@@ -3598,6 +3578,23 @@ LaunchedEffect(Unit) {
                             onBack = ::onBack,
                             onSubmit = { name, content, type, sourceKind, policy ->
                                 saveRuleSourceEdits(ruleEditorSourceId, name, content, type, sourceKind, policy)
+                            },
+                            // W4 item 7: onSubmit is now only reached by an
+                            // exit auto-save (Hiddify autoSave.success), so
+                            // the toast belongs here.
+                            onAutoSaved = {
+                                showAppSnackbar(tr("已自动保存", "Auto-saved", "Автосохранено"))
+                            },
+                            // W4 item 7: delete moved into the editor — the
+                            // detail screen is no longer on the list's path.
+                            onDelete = {
+                                val id = ruleEditorSourceId
+                                val doomed = ruleSources.firstOrNull { source -> source.id == id }
+                                if (id != null && doomed != null) {
+                                    val backToRules = RuleSourceManager.isTopRule(doomed) || doomed.systemDefault
+                                    deleteRuleSource(id)
+                                    if (backToRules) navigateSecondary(AppScreen.Rules) else showCustomRulesAfterSave()
+                                }
                             },
                             topPriority = ruleEditorSourceId == RuleSourceManager.TOP_RULE_ID,
                         )

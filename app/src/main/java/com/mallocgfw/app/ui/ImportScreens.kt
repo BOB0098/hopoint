@@ -10,7 +10,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,20 +23,33 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Inventory2
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mallocgfw.app.model.ImportPreview
@@ -52,6 +64,9 @@ import com.mallocgfw.app.ui.theme.SurfaceLow
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
+
+/** Tabular figures for live-changing values (better-typography). */
+private val tabularNums = TextStyle(fontFeatureSettings = "tnum")
 
 @Composable
 internal fun ImportScreen(
@@ -78,43 +93,49 @@ internal fun ImportScreen(
         verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item {
-            SurfaceCard {
-                OutlinedTextField(
-                    value = input,
-                    onValueChange = onInputChange,
-                    modifier = Modifier.fillMaxWidth(),
-                    textStyle = compactInputTextStyle(),
-                    minLines = 4,
-                    maxLines = 8,
-                    placeholder = { CompactInputPlaceholder("粘贴订阅链接或节点链接（vless:// ss:// …）") },
-                    shape = Radius.MediumShape,
-                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = SurfaceLow,
-                        unfocusedContainerColor = SurfaceLow,
-                        focusedBorderColor = Primary.copy(alpha = 0.5f),
-                        unfocusedBorderColor = Color.Transparent,
-                        cursorColor = Primary,
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary,
-                    ),
-                )
-                if (errorMessage != null) {
-                    Text(
-                        text = errorMessage,
-                        color = Error,
-                        fontSize = TypeScale.Meta,
-                        lineHeight = TypeScale.MetaLine,
-                        modifier = Modifier.padding(top = Spacing.Medium),
+            // Section label (13sp semibold) over the input card, the same
+            // label + card pattern Settings screens use — the tab's first
+            // element is no longer a bare card.
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
+                SectionLabel("粘贴链接")
+                SurfaceCard {
+                    OutlinedTextField(
+                        value = input,
+                        onValueChange = onInputChange,
+                        modifier = Modifier.fillMaxWidth(),
+                        textStyle = compactInputTextStyle(),
+                        minLines = 4,
+                        maxLines = 8,
+                        placeholder = { CompactInputPlaceholder("粘贴订阅链接或节点链接（vless:// ss:// …）") },
+                        shape = Radius.MediumShape,
+                        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = SurfaceLow,
+                            unfocusedContainerColor = SurfaceLow,
+                            focusedBorderColor = Primary.copy(alpha = 0.5f),
+                            unfocusedBorderColor = Color.Transparent,
+                            cursorColor = Primary,
+                            focusedTextColor = TextPrimary,
+                            unfocusedTextColor = TextPrimary,
+                        ),
+                    )
+                    if (errorMessage != null) {
+                        Text(
+                            text = errorMessage,
+                            color = Error,
+                            fontSize = TypeScale.Meta,
+                            lineHeight = TypeScale.MetaLine,
+                            modifier = Modifier.padding(top = Spacing.Medium),
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(Spacing.ContentPadding))
+                    CompactButtonRow(
+                        primaryText = if (importInFlight) "正在解析…" else "解析",
+                        onPrimary = onOpenConfirm,
+                        primaryEnabled = !importInFlight && input.isNotBlank(),
+                        secondaryText = "从文件导入",
+                        onSecondary = onOpenFile,
                     )
                 }
-                Spacer(modifier = Modifier.height(Spacing.ContentPadding))
-                CompactButtonRow(
-                    primaryText = if (importInFlight) "正在解析…" else "解析",
-                    onPrimary = onOpenConfirm,
-                    primaryEnabled = !importInFlight && input.isNotBlank(),
-                    secondaryText = "从文件导入",
-                    onSecondary = onOpenFile,
-                )
             }
         }
         item {
@@ -200,8 +221,12 @@ internal fun ConfirmImportScreen(
                             } else {
                                 preview?.group?.name?.let { uiText(it) } ?: uiText("暂无可导入数据")
                             },
-                            fontSize = TypeScale.CardTitle,
-                            lineHeight = TypeScale.CardTitleLine,
+                            // 20sp ExtraBold (was 17sp): the import subject
+                            // is the most important content on this screen
+                            // and now reads a full step above the 16sp
+                            // setting rows below it.
+                            fontSize = TypeScale.SectionTitle,
+                            lineHeight = TypeScale.SectionTitleLine,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
@@ -301,14 +326,14 @@ private fun SubscriptionUsageBlock(usage: SubscriptionUsage, nowMs: Long) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(4.dp)
+                    .height(Spacing.Medium)
                     .clip(CircleShape)
                     .background(TextSecondary.copy(alpha = 0.18f)),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(fraction)
-                        .height(4.dp)
+                        .height(Spacing.Medium)
                         .clip(CircleShape)
                         .background(if (fraction >= 0.9f) Error else Primary),
                 )
@@ -318,12 +343,29 @@ private fun SubscriptionUsageBlock(usage: SubscriptionUsage, nowMs: Long) {
         Text(
             text = line,
             color = if (warn) Error else TextSecondary,
-            fontSize = TypeScale.Tiny,
-            lineHeight = TypeScale.TinyLine,
+            // 13sp (was 12sp, the scale floor): the usage line is data the
+            // user acts on, not a caption. Tabular digits keep the
+            // "已用 X / Y" figures from shifting as they update.
+            fontSize = TypeScale.Meta,
+            lineHeight = TypeScale.MetaLine,
+            style = tabularNums,
         )
     }
 }
 
+/** Display sort for the flat subscription list. Screen-local only; the persisted order is untouched. */
+private enum class SubscriptionSort { Recent, Name, Nodes }
+
+/**
+ * Subscriptions, flat (research §7.6: FlClash profiles.dart + Hiddify
+ * profiles_page.dart). ONE layer: a flat list of subscription cards (name +
+ * usage + last-update time), an AppBar with two actions (sync all, sort),
+ * a bottom-right add button, and an empty state of illustration + one
+ * sentence + ONE add button. Opening the page auto-scrolls to the currently
+ * active subscription (FlClash _revealSelected). Deleting asks first: the
+ * confirmation lists what uses the subscription (FlClash _handleDeleteProfile)
+ * — never a silent delete.
+ */
 @Composable
 internal fun SubscriptionsScreen(
     padding: PaddingValues,
@@ -336,6 +378,14 @@ internal fun SubscriptionsScreen(
     onBack: () -> Unit,
     onOpenSettings: () -> Unit,
     onDelete: (String) -> Unit,
+    /** The subscription holding the currently selected node; null when nothing is selected. */
+    activeSubscriptionId: String? = null,
+    /** Sync every refreshable subscription at once (AppBar action). */
+    onRefreshAll: () -> Unit = {},
+    /** Bottom-right add button and empty-state button: opens the Import screen. */
+    onAdd: () -> Unit = {},
+    /** What uses a subscription (current node, rules, per-app, media routes), for the delete guard. Empty when nothing uses it. */
+    onGetDeleteUsages: (String) -> List<String> = { emptyList() },
 ) {
     val nowMs by produceState(initialValue = System.currentTimeMillis()) {
         while (true) {
@@ -355,148 +405,334 @@ internal fun SubscriptionsScreen(
             SubscriptionLinkDialog(name = shown.name, url = url, onDismiss = { linkShownId = null })
         }
     }
-    LazyColumn(
+    // Delete guard: the usages are computed once, when the delete is asked
+    // for, not on every recomposition while the dialog is open.
+    var deleteTargetId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteUsages by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
+    val deleteTarget = subscriptions.firstOrNull { it.id == deleteTargetId }
+    // Sort: display-only, default 最近更新 (Hiddify profilesSort =
+    // (lastUpdate, descending)).
+    var sort by rememberSaveable { mutableStateOf(SubscriptionSort.Recent) }
+    val sorted = remember(subscriptions, sort) {
+        when (sort) {
+            SubscriptionSort.Recent -> subscriptions.sortedByDescending { it.updatedAtMs ?: Long.MIN_VALUE }
+            SubscriptionSort.Name -> subscriptions.sortedBy { it.name }
+            SubscriptionSort.Nodes -> subscriptions.sortedByDescending { it.nodes }
+        }
+    }
+    var sortMenuOpen by rememberSaveable { mutableStateOf(false) }
+    val listState = rememberRetainedLazyListState()
+    // One header item (AppBar) + the optional message item sit above the
+    // subscription rows; the reveal offset counts them.
+    val headerCount = if (message.isNullOrBlank()) 1 else 2
+    var revealed by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(sorted, activeSubscriptionId, headerCount) {
+        if (revealed) return@LaunchedEffect
+        val id = activeSubscriptionId ?: run { revealed = true; return@LaunchedEffect }
+        val index = sorted.indexOfFirst { it.id == id }
+        if (index >= 0) {
+            revealed = true
+            listState.scrollToItem(index + headerCount)
+        }
+    }
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .padding(padding),
-        state = rememberRetainedLazyListState(),
-        contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
-        item {
-            AppTopBar(title = "订阅管理", subtitle = "资源中心", onBack = onBack)
-        }
-        if (!message.isNullOrBlank()) {
-            item { NoteBox(text = message) }
-        }
-        items(subscriptions, key = { it.id }) { subscription ->
-            val refreshable = subscription.autoUpdate && !subscription.sourceUrl.isNullOrBlank()
-            val refreshing = refreshingIds.contains(subscription.id)
-            val failed = subscription.status.contains("失败")
-            // P3-B (FLIP): the placement spring glides rows on insert /
-            // delete / reorder; fade in on add (Card token), shorter fade
-            // out on delete (60% of enter, Exit easing).
-            SurfaceCard(
-                modifier = Modifier.animateItem(
-                    placementSpec = motionSpring(),
-                    fadeInSpec = motionSpec(MotionDuration.Card),
-                    fadeOutSpec = motionSpec(
-                        MotionDuration.Card * MotionDuration.ExitRatioNumerator / MotionDuration.ExitRatioDenominator,
-                        MotionEasing.Exit,
-                    ),
-                ),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    RowIcon(icon = Icons.Rounded.Inventory2, tint = if (failed) Error else Primary)
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = uiText(subscription.name),
-                            color = TextPrimary,
-                            fontSize = TypeScale.ListTitle,
-                            lineHeight = TypeScale.ListTitleLine,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = listOf(
-                                uiText("${subscription.nodes} 个节点", "${subscription.nodes} nodes", "Узлов: ${subscription.nodes}"),
-                                uiText(formatRelativeSyncTime(subscription.updatedAtMs, subscription.updatedAt, nowMs)),
-                                uiText(
-                                    when {
-                                        subscription.sourceUrl == null -> "文件导入"
-                                        subscription.autoUpdate -> "订阅链接"
-                                        else -> "快照"
-                                    },
-                                ),
-                            ).joinToString(" · "),
-                            color = TextSecondary,
-                            fontSize = TypeScale.Tiny,
-                            lineHeight = TypeScale.TinyLine,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                    if (refreshing || failed) {
-                        StatusPill(
-                            text = if (refreshing) "刷新中" else subscription.status,
-                            color = if (refreshing) Primary else Error,
-                            background = (if (refreshing) Primary else Error).copy(alpha = 0.12f),
-                            compact = true,
-                        )
-                    }
-                }
-                subscription.usage?.let { usage -> SubscriptionUsageBlock(usage, nowMs) }
-                Spacer(modifier = Modifier.height(Spacing.ContentPadding))
-                // Wraps: four actions don't fit one line in every language.
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.ItemGap, Alignment.Start),
-                    verticalArrangement = Arrangement.spacedBy(Spacing.ItemGap),
-                ) {
-                    subscription.webPageUrl?.let { site ->
-                        TextAction(text = "官网", onClick = { onOpenWebPage(site) })
-                    }
-                    if (!subscription.sourceUrl.isNullOrBlank()) {
-                        TextAction(text = "订阅链接", onClick = { linkShownId = subscription.id })
-                    }
-                    // Links that work only once: stop fetching them, keep the nodes.
-                    if (!subscription.sourceUrl.isNullOrBlank()) {
-                        TextAction(
-                            text = if (subscription.autoUpdate) "不再刷新" else "恢复刷新",
-                            enabled = !refreshing,
-                            onClick = { onSetAutoUpdate(subscription.id, !subscription.autoUpdate) },
-                        )
-                    }
-                    if (refreshable) {
-                        TextAction(
-                            text = if (refreshing) "刷新中…" else "刷新",
-                            enabled = !refreshing,
-                            onClick = { onRefresh(subscription.id) },
-                        )
-                    }
-                    // 48dp hit area (2.5): the old 12x6dp padding was ~29dp tall.
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = TouchTarget.Min)
-                            .clip(CircleShape)
-                            .background(Error.copy(alpha = 0.10f))
-                            .clickable { onDelete(subscription.id) }
-                            .padding(horizontal = Spacing.ContentPadding),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = uiText("删除"),
-                            color = Error,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = TypeScale.Meta,
-                            lineHeight = TypeScale.MetaLine,
-                        )
-                    }
-                }
-            }
-        }
-        if (subscriptions.isEmpty()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            state = listState,
+            contentPadding = screenPadding(),
+            verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
+        ) {
             item {
-                // P3-B: the empty state fades in instead of popping.
-                AnimatedVisibility(
-                    visible = true,
-                    enter = fadeIn(animationSpec = motionSpec(MotionDuration.Card)),
-                ) {
-                    SurfaceCard {
-                        Text(
-                            text = uiText("还没有订阅，可在“节点”页点 + 导入"),
-                            color = TextSecondary,
-                            fontSize = TypeScale.Meta,
-                            lineHeight = TypeScale.MetaLine,
+                AppTopBar(title = "订阅管理", subtitle = "资源中心", onBack = onBack) {
+                    IconButtonCard(
+                        icon = Icons.Rounded.Sync,
+                        contentDescription = uiText("全部同步", "Sync all", "Обновить все"),
+                        onClick = onRefreshAll,
+                    )
+                    Box {
+                        IconButtonCard(
+                            icon = Icons.Rounded.Sort,
+                            contentDescription = uiText("排序", "Sort", "Сортировка"),
+                            onClick = { sortMenuOpen = true },
                         )
+                        DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text(uiText("最近更新", "Recently updated", "Недавние")) },
+                                leadingIcon = if (sort == SubscriptionSort.Recent) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, tint = Primary) }
+                                } else {
+                                    null
+                                },
+                                onClick = { sort = SubscriptionSort.Recent; sortMenuOpen = false },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(uiText("名称", "Name", "Имя")) },
+                                leadingIcon = if (sort == SubscriptionSort.Name) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, tint = Primary) }
+                                } else {
+                                    null
+                                },
+                                onClick = { sort = SubscriptionSort.Name; sortMenuOpen = false },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(uiText("节点数", "Nodes", "Узлы")) },
+                                leadingIcon = if (sort == SubscriptionSort.Nodes) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, tint = Primary) }
+                                } else {
+                                    null
+                                },
+                                onClick = { sort = SubscriptionSort.Nodes; sortMenuOpen = false },
+                            )
+                        }
+                    }
+                }
+            }
+            if (!message.isNullOrBlank()) {
+                item { NoteBox(text = message) }
+            }
+            items(sorted, key = { it.id }) { subscription ->
+                val refreshable = subscription.autoUpdate && !subscription.sourceUrl.isNullOrBlank()
+                val refreshing = refreshingIds.contains(subscription.id)
+                val failed = subscription.status.contains("失败")
+                var menuOpen by rememberSaveable { mutableStateOf(false) }
+                // P3-B (FLIP): the placement spring glides rows on insert /
+                // delete / reorder; fade in on add (Card token), shorter fade
+                // out on delete (60% of enter, Exit easing).
+                SurfaceCard(
+                    modifier = Modifier.animateItem(
+                        placementSpec = motionSpring(),
+                        fadeInSpec = motionSpec(MotionDuration.Card),
+                        fadeOutSpec = motionSpec(
+                            MotionDuration.Card * MotionDuration.ExitRatioNumerator / MotionDuration.ExitRatioDenominator,
+                            MotionEasing.Exit,
+                        ),
+                    ),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RowIcon(icon = Icons.Rounded.Inventory2, tint = if (failed) Error else Primary)
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = uiText(subscription.name),
+                                color = TextPrimary,
+                                fontSize = TypeScale.ListTitle,
+                                lineHeight = TypeScale.ListTitleLine,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                // This line keeps only sync time and source
+                                // type, at 13sp (the scale floor is 12sp)
+                                // with tabular digits.
+                                text = listOf(
+                                    uiText(formatRelativeSyncTime(subscription.updatedAtMs, subscription.updatedAt, nowMs)),
+                                    uiText(
+                                        when {
+                                            subscription.sourceUrl == null -> "文件导入"
+                                            subscription.autoUpdate -> "订阅链接"
+                                            else -> "快照"
+                                        },
+                                    ),
+                                ).joinToString(" · "),
+                                color = TextSecondary,
+                                fontSize = TypeScale.Meta,
+                                lineHeight = TypeScale.MetaLine,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = tabularNums,
+                            )
+                        }
+                        if (refreshing || failed) {
+                            StatusPill(
+                                text = if (refreshing) "刷新中" else subscription.status,
+                                color = if (refreshing) Primary else Error,
+                                background = (if (refreshing) Primary else Error).copy(alpha = 0.12f),
+                                compact = true,
+                            )
+                        } else {
+                            // Trailing numeric state (better-layout "Order by
+                            // importance"): the node count reads as a value
+                            // column instead of hiding inside the 12sp meta
+                            // string. 15sp SemiBold sits below the 16sp title.
+                            Text(
+                                text = uiText("${subscription.nodes} 个节点", "${subscription.nodes} nodes", "Узлов: ${subscription.nodes}"),
+                                color = TextSecondary,
+                                fontSize = TypeScale.Body,
+                                lineHeight = TypeScale.BodyLine,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.End,
+                                style = tabularNums,
+                            )
+                        }
+                        // One visible entry point (⋮) for the secondary
+                        // actions that used to be a 5-action FlowRow under
+                        // every card; the card itself stays name + usage +
+                        // time. 48dp hit area (CompactIconAction).
+                        Box {
+                            CompactIconAction(
+                                icon = Icons.Rounded.MoreVert,
+                                tint = TextSecondary,
+                                contentDescription = uiText("更多操作", "More actions", "Ещё"),
+                                onClick = { menuOpen = true },
+                            )
+                            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                                if (refreshable) {
+                                    DropdownMenuItem(
+                                        text = { Text(uiText(if (refreshing) "刷新中…" else "刷新", "Refresh", "Обновить")) },
+                                        enabled = !refreshing,
+                                        onClick = { menuOpen = false; onRefresh(subscription.id) },
+                                    )
+                                }
+                                if (!subscription.sourceUrl.isNullOrBlank()) {
+                                    DropdownMenuItem(
+                                        text = { Text(uiText("订阅链接", "Subscription link", "Ссылка подписки")) },
+                                        onClick = { menuOpen = false; linkShownId = subscription.id },
+                                    )
+                                }
+                                subscription.webPageUrl?.let { site ->
+                                    DropdownMenuItem(
+                                        text = { Text(uiText("官网", "Website", "Сайт")) },
+                                        onClick = { menuOpen = false; onOpenWebPage(site) },
+                                    )
+                                }
+                                // Links that work only once: stop fetching them, keep the nodes.
+                                if (!subscription.sourceUrl.isNullOrBlank()) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                uiText(
+                                                    if (subscription.autoUpdate) "不再刷新" else "恢复刷新",
+                                                    if (subscription.autoUpdate) "Stop refreshing" else "Resume refresh",
+                                                    if (subscription.autoUpdate) "Не обновлять" else "Возобновить обновление",
+                                                ),
+                                            )
+                                        },
+                                        enabled = !refreshing,
+                                        onClick = { menuOpen = false; onSetAutoUpdate(subscription.id, !subscription.autoUpdate) },
+                                    )
+                                }
+                                DropdownMenuItem(
+                                    text = { Text(uiText("删除", "Delete", "Удалить"), color = Error) },
+                                    onClick = {
+                                        menuOpen = false
+                                        deleteUsages = onGetDeleteUsages(subscription.id)
+                                        deleteTargetId = subscription.id
+                                    },
+                                )
+                            }
+                        }
+                    }
+                    subscription.usage?.let { usage -> SubscriptionUsageBlock(usage, nowMs) }
+                }
+            }
+            if (subscriptions.isEmpty()) {
+                item {
+                    // P3-B: the empty state fades in instead of popping.
+                    // FlClash NullStatus: illustration + one sentence + ONE
+                    // add button; the FAB is hidden while the list is empty
+                    // so this is the only add action.
+                    AnimatedVisibility(
+                        visible = true,
+                        enter = fadeIn(animationSpec = motionSpec(MotionDuration.Card)),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = Spacing.XXXLarge),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(72.dp)
+                                    .clip(CircleShape)
+                                    .background(Primary.copy(alpha = 0.12f)),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Inventory2,
+                                    contentDescription = null,
+                                    tint = Primary,
+                                    modifier = Modifier.size(36.dp),
+                                )
+                            }
+                            Text(
+                                text = uiText(
+                                    "还没有订阅，添加一个就能开始选节点。",
+                                    "No subscriptions yet. Add one to start picking nodes.",
+                                    "Подписок пока нет. Добавьте одну, чтобы выбирать узлы.",
+                                ),
+                                color = TextSecondary,
+                                fontSize = TypeScale.Body,
+                                lineHeight = TypeScale.BodyLine,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = Spacing.XLarge),
+                            )
+                            CompactPrimaryActionButton(
+                                text = uiText("添加订阅", "Add subscription", "Добавить подписку"),
+                                enabled = true,
+                                onClick = onAdd,
+                            )
+                        }
                     }
                 }
             }
         }
+        // Bottom-right add button (Hiddify extended FAB). Hidden while the
+        // list is empty: the empty state owns the single add action there.
+        if (subscriptions.isNotEmpty()) {
+            FloatingActionButton(
+                onClick = onAdd,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = Spacing.XXLarge, bottom = mainScreenPadding().calculateBottomPadding()),
+                containerColor = Primary,
+                contentColor = AccentContentColor,
+            ) {
+                Icon(
+                    Icons.Rounded.Add,
+                    contentDescription = uiText("添加订阅", "Add subscription", "Добавить подписку"),
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+        }
+    }
+
+    deleteTarget?.let { target ->
+        val intro = uiText(
+            "删除「${target.name}」会同时删除其中的 ${target.nodes} 个节点。",
+            "Deleting “${target.name}” also removes its ${target.nodes} nodes.",
+            "Удаление «${target.name}» удалит и её узлы: ${target.nodes}.",
+        )
+        val inUseHeader = uiText("正在使用它：", "It is in use by:", "Сейчас используется:")
+        ConfirmDeleteDialog(
+            title = uiText("删除订阅", "Delete subscription", "Удалить подписку"),
+            message = buildString {
+                append(intro)
+                if (deleteUsages.isNotEmpty()) {
+                    append("\n")
+                    append(inUseHeader)
+                    deleteUsages.forEach { usage -> append("\n• $usage") }
+                }
+            },
+            confirmText = "删除",
+            onConfirm = {
+                deleteTargetId = null
+                onDelete(target.id)
+            },
+            onDismiss = { deleteTargetId = null },
+        )
     }
 }

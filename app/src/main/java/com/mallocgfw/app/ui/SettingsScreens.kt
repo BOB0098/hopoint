@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -30,8 +31,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Sync
@@ -54,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -86,6 +90,9 @@ import com.mallocgfw.app.xray.XrayCoreStatus
 
 private const val PER_APP_TAB_INSTALLED = "__installed__"
 private const val PER_APP_TAB_ALL = "__all__"
+
+/** Tabular figures for live-changing values (better-typography). */
+private val tabularNums = TextStyle(fontFeatureSettings = "tnum")
 
 private fun installedPackageIds(context: android.content.Context, apps: List<ProtectedApp>): Set<String> =
     apps.mapNotNull { app ->
@@ -170,6 +177,9 @@ internal fun PerAppScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
+        // Kept at 16dp, not SectionGap: this is a long app list, and 24dp
+        // between every app card would waste scroll. The section headers
+        // below carry the grouping here instead.
         verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
         item(key = "perapp-topbar") {
@@ -312,7 +322,21 @@ internal fun PerAppScreen(
                     Text(
                         text = "${uiText(category)} · ${sectionApps.count { it.enabled }}/${sectionApps.size}",
                         color = TextSecondary,
+                        // 13sp SemiBold (was the ~16sp default): section
+                        // headers now sit a clear step below the 16sp app
+                        // names (better-typography "Heading sizes
+                        // descend"). Tabular digits keep the "n/m" count
+                        // from shifting; weight + ellipsis keep a long
+                        // category name from pushing the action off at
+                        // 320dp (adaptive "Hold structure until it
+                        // breaks").
+                        fontSize = TypeScale.Meta,
+                        lineHeight = TypeScale.MetaLine,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                        style = tabularNums,
                     )
                     TextAction(
                         text = if (allOn) "全部关闭" else "全部开启",
@@ -342,7 +366,12 @@ internal fun PerAppScreen(
                             GlassBadge(
                                 icon = Icons.Rounded.Apps,
                                 modifier = Modifier.size(44.dp),
-                                innerPadding = Spacing.Large,
+                                // Glyph 22dp (IconSize.Standard) in the
+                                // 44dp badge (was 12dp): the icon now fills
+                                // half its badge instead of looking lost in
+                                // it (better-ui icon sizing / optical
+                                // alignment).
+                                innerPadding = IconSize.Standard,
                             )
                             Column(verticalArrangement = Arrangement.spacedBy(Spacing.XSmall)) {
                                 Text(
@@ -351,6 +380,12 @@ internal fun PerAppScreen(
                                     lineHeight = TypeScale.ListTitleLine,
                                     fontWeight = FontWeight.Bold,
                                     color = if (installed) TextPrimary else TextSecondary,
+                                    // One line, ellipsized (was unbounded):
+                                    // a long app name wraps and stretches
+                                    // the row instead of clipping the
+                                    // toggle at 320dp.
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -422,7 +457,7 @@ internal fun DiagnosticsScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item(key = "diag-topbar") {
             AppTopBar(title = "系统诊断", subtitle = "故障分析", onBack = onBack)
@@ -451,50 +486,67 @@ internal fun DiagnosticsScreen(
 @Composable
 internal fun SettingsScreen(
     padding: PaddingValues,
+    onBack: () -> Unit,
+    onOpenGeneral: () -> Unit,
+    onOpenAdvanced: () -> Unit,
+) {
+    // Two doors only (FlClash-style, research §3.2 / §7 item 3): the landing
+    // shows exactly 通用 and 高级 plus one plain-language line each. No
+    // subtitle — the old "偏好与高级" (research §7 item 10) is gone, and no
+    // row here points at a deleted setting.
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(padding),
+        state = rememberRetainedLazyListState(),
+        contentPadding = screenPadding(),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
+    ) {
+        item(key = "settings-topbar") {
+            AppTopBar(title = uiText("设置"), onBack = onBack)
+        }
+        item(key = "settings-doors") {
+            GroupedCard {
+                ListRow(
+                    title = uiText("通用", "General", "Общие"),
+                    subtitle = uiText("语言、深色模式、备份、关于", "Language, theme, backup, about", "Язык, тема, копия, о приложении"),
+                    icon = Icons.Rounded.Tune,
+                    onClick = onOpenGeneral,
+                )
+                GroupDivider()
+                ListRow(
+                    title = uiText("高级", "Advanced", "Расширенные"),
+                    subtitle = uiText("网络、路由、分应用代理", "Network, routing, per-app proxy", "Сеть, маршрутизация, прокси по приложениям"),
+                    icon = Icons.Rounded.Build,
+                    onClick = onOpenAdvanced,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun GeneralSettingsScreen(
+    padding: PaddingValues,
     settings: AppSettings,
-    coreVersion: String?,
-    coreAbi: String?,
-    coreStatus: XrayCoreStatus,
-    systemVersion: String,
+    lightThemeEnabled: Boolean,
     appVersion: String,
-    syncInFlight: Boolean,
+    updateBadge: Boolean = false,
     message: String?,
     onBack: () -> Unit,
-    onAutoConnectChange: (Boolean) -> Unit,
-    onAutoReconnectChange: (Boolean) -> Unit,
     onLanguageChange: (AppLanguage) -> Unit,
-    onHeartbeatIntervalChange: (Int) -> Unit,
-    onVpnMtuChange: (Int) -> Unit,
-    onProxyQuicChange: (Boolean) -> Unit,
-    onDailyAutoUpdateChange: (Boolean) -> Unit,
-    onUpdateNotificationsChange: (Boolean) -> Unit,
-    onSubscriptionRemindersChange: (Boolean) -> Unit,
-    updateBadge: Boolean = false,
-    onSyncNow: () -> Unit,
-    onDnsChange: (AppDnsMode, String) -> Unit,
-    onLogLevelChange: (AppLogLevel) -> Unit,
-    onAddQuickSettingsTile: () -> Unit,
-    onViewLogs: () -> Unit,
-    onOpenAbout: () -> Unit,
-    onOpenMcp: () -> Unit,
-    onOpenWifiRules: () -> Unit = {},
-    onOpenSystemVpnSettings: () -> Unit = {},
+    onToggleTheme: () -> Unit,
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
-    onSpeedTestOptionsChange: (Int, String) -> Unit = { _, _ -> },
+    onOpenAbout: () -> Unit,
+    onOpenSystemVpnSettings: () -> Unit = {},
     /** The pre-1.0 app's version when it is still installed; null hides the offer. */
     legacyVersion: String? = null,
     onOpenLegacyMigration: () -> Unit = {},
 ) {
     var showAlwaysOnDialog by rememberSaveable { mutableStateOf(false) }
-    var showSpeedTestDialog by rememberSaveable { mutableStateOf(false) }
     var showExportDialog by rememberSaveable { mutableStateOf(false) }
-    var showDnsDialog by rememberSaveable { mutableStateOf(false) }
-    var showLogLevelDialog by rememberSaveable { mutableStateOf(false) }
     var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
-    var showHeartbeatDialog by rememberSaveable { mutableStateOf(false) }
-    var showMtuDialog by rememberSaveable { mutableStateOf(false) }
-    var showQuickTileDialog by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -502,17 +554,17 @@ internal fun SettingsScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
-        item(key = "settings-topbar") {
-            AppTopBar(title = uiText("设置"), subtitle = uiText("偏好与高级"), onBack = onBack)
+        item(key = "general-topbar") {
+            AppTopBar(title = uiText("通用"), onBack = onBack)
         }
         if (!message.isNullOrBlank()) {
-            item(key = "settings-message") {
+            item(key = "general-message") {
                 NoteBox(text = message)
             }
         }
-        item(key = "settings-language") {
+        item(key = "general-language") {
             SettingsGroup(title = uiText("语言")) {
                 SettingActionRow(
                     title = uiText("界面语言"),
@@ -526,22 +578,22 @@ internal fun SettingsScreen(
                 )
             }
         }
-        item(key = "settings-connection") {
-            SettingsGroup(title = "连接设置") {
+        item(key = "general-theme") {
+            SettingsGroup(title = uiText("深色模式")) {
                 SettingToggleRow(
-                    title = "启动后自动连接",
-                    subtitle = "打开应用时恢复上次线路。",
-                    checked = settings.autoConnectOnLaunch,
-                    onToggle = { onAutoConnectChange(!settings.autoConnectOnLaunch) },
+                    title = uiText("深色模式", "Dark mode", "Тёмная тема"),
+                    subtitle = uiText(
+                        "没选过就跟随手机；点一下固定为深色或浅色。",
+                        "Follows the phone until you pick one; tap to pin dark or light.",
+                        "Пока не выбрано — как в телефоне; нажмите, чтобы закрепить тёмную или светлую.",
+                    ),
+                    checked = !lightThemeEnabled,
+                    onToggle = onToggleTheme,
                 )
-                Spacer(Modifier.height(Spacing.Large))
-                SettingToggleRow(
-                    title = "断线自动重连",
-                    subtitle = "断开后重连上次节点。",
-                    checked = settings.autoReconnect,
-                    onToggle = { onAutoReconnectChange(!settings.autoReconnect) },
-                )
-                Spacer(Modifier.height(Spacing.Large))
+            }
+        }
+        item(key = "general-always-on") {
+            SettingsGroup(title = uiText("开机自动连接", "Connect on boot", "Подключение при загрузке")) {
                 SettingActionRow(
                     title = uiText("开机自动连接", "Connect on boot", "Подключение при загрузке"),
                     subtitle = uiText(
@@ -552,91 +604,9 @@ internal fun SettingsScreen(
                     actionText = uiText("设置", "Set up", "Настроить"),
                     onAction = { showAlwaysOnDialog = true },
                 )
-                Spacer(Modifier.height(Spacing.Large))
-                SettingActionRow(
-                    title = uiText("按 Wi-Fi 自动连接或断开", "Auto by Wi-Fi", "Авто по Wi-Fi"),
-                    subtitle = wifiRulesSummary(),
-                    actionText = uiText("设置", "Set up", "Настроить"),
-                    onAction = onOpenWifiRules,
-                )
-                Spacer(Modifier.height(Spacing.Large))
-                SettingActionRow(
-                    title = "备用节点心跳",
-                    subtitle = settings.heartbeatSummary(),
-                    actionText = "设置",
-                    onAction = { showHeartbeatDialog = true },
-                )
-                Spacer(Modifier.height(Spacing.Large))
-                SettingActionRow(
-                    title = uiText("下载测速", "Download test", "Проверка загрузки"),
-                    subtitle = uiText(
-                        "每个节点最多下载 ${settings.speedTestSizeMb} MB · ${speedTestServerLabel(settings.speedTestServer)}",
-                        "Up to ${settings.speedTestSizeMb} MB per node · ${speedTestServerLabel(settings.speedTestServer)}",
-                        "До ${settings.speedTestSizeMb} МБ на узел · ${speedTestServerLabel(settings.speedTestServer)}",
-                    ),
-                    actionText = uiText("设置", "Set up", "Настроить"),
-                    onAction = { showSpeedTestDialog = true },
-                )
-                Spacer(Modifier.height(Spacing.Large))
-                SettingActionRow(
-                    title = "VPN MTU",
-                    subtitle = settings.vpnMtuSummary(),
-                    actionText = "设置",
-                    onAction = { showMtuDialog = true },
-                )
-                Spacer(Modifier.height(Spacing.Large))
-                SettingToggleRow(
-                    title = "允许 QUIC 走代理",
-                    subtitle = "适合 Hysteria2、TUIC 节点。关闭时国外 QUIC 改用 TCP，更稳定。",
-                    checked = settings.proxyQuicEnabled,
-                    onToggle = { onProxyQuicChange(!settings.proxyQuicEnabled) },
-                )
-                Spacer(Modifier.height(Spacing.Large))
-                SettingActionRow(
-                    title = "快捷开关",
-                    subtitle = "添加到系统下拉菜单。",
-                    actionText = "添加",
-                    onAction = { showQuickTileDialog = true },
-                )
             }
         }
-        item(key = "settings-subscription") {
-            SettingsGroup(title = "订阅与更新") {
-                SettingToggleRow(
-                    title = "每日自动更新",
-                    subtitle = "非计费网络下自动刷新。",
-                    checked = settings.dailyAutoUpdate,
-                    onToggle = { onDailyAutoUpdateChange(!settings.dailyAutoUpdate) },
-                )
-                Spacer(Modifier.height(Spacing.Large))
-                SettingActionRow(
-                    title = "规则资源同步",
-                    subtitle = if (syncInFlight) {
-                        "正在后台同步。"
-                    } else {
-                        "同步订阅、规则和 Geo。"
-                    },
-                    actionText = if (syncInFlight) "同步中" else "同步",
-                    onAction = onSyncNow,
-                    actionEnabled = !syncInFlight,
-                )
-                Spacer(Modifier.height(Spacing.Large))
-                SettingToggleRow(
-                    title = "同步完成通知",
-                    subtitle = "订阅和规则同步完成后，在通知栏提示结果。",
-                    checked = settings.showUpdateNotifications,
-                    onToggle = { onUpdateNotificationsChange(!settings.showUpdateNotifications) },
-                )
-                Spacer(Modifier.height(Spacing.Large))
-                SettingToggleRow(
-                    title = "订阅到期提醒",
-                    subtitle = "订阅 3 天内到期或流量用了 90% 时，在通知栏提醒。",
-                    checked = settings.subscriptionReminders,
-                    onToggle = { onSubscriptionRemindersChange(!settings.subscriptionReminders) },
-                )
-            }
-        }
-        item(key = "settings-backup") {
+        item(key = "general-backup") {
             SettingsGroup(title = uiText("备份与恢复", "Backup and restore", "Резервная копия")) {
                 SettingDualActionRow(
                     title = uiText("配置备份", "Settings backup", "Копия настроек"),
@@ -665,54 +635,7 @@ internal fun SettingsScreen(
                 }
             }
         }
-        item(key = "settings-mcp") {
-            SettingsGroup(title = uiText("AI 远程控制", "AI remote control", "Удалённое управление ИИ")) {
-                SettingActionRow(
-                    title = uiText("AI 远程控制（MCP）", "AI remote control (MCP)", "Удалённое управление ИИ (MCP)"),
-                    subtitle = mcpSettingsSubtitle(),
-                    actionText = uiText("进入", "Open", "Открыть"),
-                    onAction = onOpenMcp,
-                )
-            }
-        }
-        item(key = "settings-advanced") {
-            SettingsGroup(title = "高级设置") {
-                SettingActionRow(
-                    title = "自定义 DNS",
-                    subtitle = uiText("当前 ${settings.dnsSummary()}。", "Current ${uiText(settings.dnsSummary())}.", "Сейчас ${uiText(settings.dnsSummary())}."),
-                    actionText = "编辑",
-                    onAction = { showDnsDialog = true },
-                )
-                Spacer(Modifier.height(Spacing.Large))
-                SettingDualActionRow(
-                    title = "日志级别",
-                    subtitle = uiText("当前 ${settings.logLevel.displayName}。", "Current ${settings.logLevel.displayName}.", "Сейчас ${settings.logLevel.displayName}."),
-                    primaryActionText = "调整",
-                    onPrimaryAction = { showLogLevelDialog = true },
-                    secondaryActionText = "查看",
-                    onSecondaryAction = onViewLogs,
-                )
-                Spacer(Modifier.height(Spacing.Large))
-                SettingInfoRow(
-                    title = "核心资产",
-                    subtitle = buildString {
-                        append(uiText("官方编译产物 · "))
-                        append((coreVersion ?: "Xray").trim())
-                        append(" · ")
-                        append(coreAbi ?: uiText("未初始化"))
-                        append(" · ")
-                        append(uiText(coreStatus.label()))
-                        append('\n')
-                        append(systemVersion)
-                        append(" · ")
-                        append(APP_BRAND_NAME)
-                        append(' ')
-                        append(appVersion)
-                    },
-                )
-            }
-        }
-        item(key = "settings-about") {
+        item(key = "general-about") {
             SettingsGroup(title = uiText("关于", "About", "О приложении")) {
                 SettingActionRow(
                     title = uiText("关于 $APP_BRAND_NAME", "About $APP_BRAND_NAME", "О $APP_BRAND_NAME"),
@@ -749,6 +672,175 @@ internal fun SettingsScreen(
         )
     }
 
+    if (showLanguageDialog) {
+        LanguageDialog(
+            selected = settings.language,
+            onDismiss = { showLanguageDialog = false },
+            onConfirm = { language ->
+                onLanguageChange(language)
+                showLanguageDialog = false
+            },
+        )
+    }
+}
+
+@Composable
+internal fun AdvancedSettingsScreen(
+    padding: PaddingValues,
+    settings: AppSettings,
+    coreVersion: String?,
+    coreAbi: String?,
+    coreStatus: XrayCoreStatus,
+    systemVersion: String,
+    appVersion: String,
+    syncInFlight: Boolean,
+    mcpRunning: Boolean,
+    message: String?,
+    onBack: () -> Unit,
+    onSyncNow: () -> Unit,
+    onOpenRules: () -> Unit,
+    onOpenPerApp: () -> Unit,
+    onOpenWifiRules: () -> Unit = {},
+    onAddQuickSettingsTile: () -> Unit,
+    onDnsChange: (AppDnsMode, String) -> Unit,
+    onViewLogs: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    onOpenPermission: () -> Unit,
+    onOpenTailscale: () -> Unit,
+    onOpenMcp: () -> Unit,
+) {
+    var showDnsDialog by rememberSaveable { mutableStateOf(false) }
+    var showQuickTileDialog by rememberSaveable { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(padding),
+        state = rememberRetainedLazyListState(),
+        contentPadding = screenPadding(),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
+    ) {
+        item(key = "advanced-topbar") {
+            AppTopBar(title = uiText("高级"), onBack = onBack)
+        }
+        if (!message.isNullOrBlank()) {
+            item(key = "advanced-message") {
+                NoteBox(text = message)
+            }
+        }
+        item(key = "advanced-network") {
+            SettingsGroup(title = uiText("网络", "Network", "Сеть")) {
+                SettingActionRow(
+                    title = "自定义 DNS",
+                    subtitle = uiText("当前 ${settings.dnsSummary()}。", "Current ${uiText(settings.dnsSummary())}.", "Сейчас ${uiText(settings.dnsSummary())}."),
+                    actionText = "编辑",
+                    onAction = { showDnsDialog = true },
+                )
+                Spacer(Modifier.height(Spacing.Large))
+                SettingActionRow(
+                    title = uiText("按 Wi-Fi 自动连接或断开", "Auto by Wi-Fi", "Авто по Wi-Fi"),
+                    subtitle = wifiRulesSummary(),
+                    actionText = uiText("设置", "Set up", "Настроить"),
+                    onAction = onOpenWifiRules,
+                )
+                Spacer(Modifier.height(Spacing.Large))
+                SettingActionRow(
+                    title = "快捷开关",
+                    subtitle = "添加到系统下拉菜单。",
+                    actionText = "添加",
+                    onAction = { showQuickTileDialog = true },
+                )
+                Spacer(Modifier.height(Spacing.Large))
+                SettingActionRow(
+                    title = "Tailscale",
+                    subtitle = if (settings.tailscaleEnabled) uiText("内网穿透与出口节点。", "Tailnet access and exit nodes.", "Доступ к tailnet и выходные узлы.") else uiText("未启用，点击进入设置。", "Not enabled — tap to set up.", "Не включено — нажмите для настройки."),
+                    actionText = uiText("进入", "Open", "Открыть"),
+                    onAction = onOpenTailscale,
+                )
+                if (mcpRunning) {
+                    Spacer(Modifier.height(Spacing.Large))
+                    SettingActionRow(
+                        title = uiText("AI 远程控制（MCP）", "AI remote control (MCP)", "Удалённое управление ИИ (MCP)"),
+                        subtitle = mcpSettingsSubtitle(),
+                        actionText = uiText("进入", "Open", "Открыть"),
+                        onAction = onOpenMcp,
+                    )
+                }
+            }
+        }
+        item(key = "advanced-rules") {
+            SettingsGroup(title = uiText("规则", "Rules", "Правила")) {
+                SettingActionRow(
+                    title = uiText("路由", "Routing", "Маршрутизация"),
+                    subtitle = uiText("哪些网站直连、哪些走代理。", "Which sites go direct and which use the proxy.", "Какие сайты напрямую, а какие через прокси."),
+                    actionText = uiText("进入", "Open", "Открыть"),
+                    onAction = onOpenRules,
+                )
+                Spacer(Modifier.height(Spacing.Large))
+                SettingActionRow(
+                    title = uiText("分应用代理", "Per-app proxy", "Прокси по приложениям"),
+                    subtitle = uiText("选哪些应用走代理。", "Choose which apps use the proxy.", "Выберите приложения, которые идут через прокси."),
+                    actionText = uiText("进入", "Open", "Открыть"),
+                    onAction = onOpenPerApp,
+                )
+                Spacer(Modifier.height(Spacing.Large))
+                SettingActionRow(
+                    title = "规则资源同步",
+                    subtitle = if (syncInFlight) {
+                        "正在后台同步。"
+                    } else {
+                        "同步订阅、规则和 Geo。"
+                    },
+                    actionText = if (syncInFlight) "同步中" else "同步",
+                    onAction = onSyncNow,
+                    actionEnabled = !syncInFlight,
+                )
+            }
+        }
+        item(key = "advanced-interface") {
+            SettingsGroup(title = uiText("界面", "Interface", "Интерфейс")) {
+                SettingActionRow(
+                    title = uiText("查看日志", "View logs", "Просмотр журналов"),
+                    subtitle = uiText("本机保存的运行日志。", "Logs saved on this phone.", "Журналы, сохранённые на телефоне."),
+                    actionText = uiText("查看", "Open", "Открыть"),
+                    onAction = onViewLogs,
+                )
+                Spacer(Modifier.height(Spacing.Large))
+                SettingActionRow(
+                    title = uiText("系统诊断", "System diagnostics", "Системная диагностика"),
+                    subtitle = uiText("故障分析与连接检查。", "Fault analysis and connection checks.", "Анализ неисправностей и проверка соединения."),
+                    actionText = uiText("进入", "Open", "Открыть"),
+                    onAction = onOpenDiagnostics,
+                )
+                Spacer(Modifier.height(Spacing.Large))
+                SettingActionRow(
+                    title = uiText("VPN 权限", "VPN permission", "Разрешение VPN"),
+                    subtitle = uiText("系统 VPN 授权状态。", "System VPN authorization status.", "Статус разрешения системного VPN."),
+                    actionText = uiText("进入", "Open", "Открыть"),
+                    onAction = onOpenPermission,
+                )
+                Spacer(Modifier.height(Spacing.Large))
+                SettingInfoRow(
+                    title = "核心资产",
+                    subtitle = buildString {
+                        append(uiText("官方编译产物 · "))
+                        append((coreVersion ?: "Xray").trim())
+                        append(" · ")
+                        append(coreAbi ?: uiText("未初始化"))
+                        append(" · ")
+                        append(uiText(coreStatus.label()))
+                        append('\n')
+                        append(systemVersion)
+                        append(" · ")
+                        append(APP_BRAND_NAME)
+                        append(' ')
+                        append(appVersion)
+                    },
+                )
+            }
+        }
+    }
+
     if (showDnsDialog) {
         DnsSettingsDialog(
             initialMode = settings.dnsMode,
@@ -773,62 +865,6 @@ internal fun SettingsScreen(
             },
         )
     }
-
-    if (showLanguageDialog) {
-        LanguageDialog(
-            selected = settings.language,
-            onDismiss = { showLanguageDialog = false },
-            onConfirm = { language ->
-                onLanguageChange(language)
-                showLanguageDialog = false
-            },
-        )
-    }
-
-    if (showLogLevelDialog) {
-        LogLevelDialog(
-            selected = settings.logLevel,
-            onDismiss = { showLogLevelDialog = false },
-            onConfirm = { level ->
-                onLogLevelChange(level)
-                showLogLevelDialog = false
-            },
-        )
-    }
-
-    if (showSpeedTestDialog) {
-        SpeedTestOptionsDialog(
-            sizeMb = settings.speedTestSizeMb,
-            server = settings.speedTestServer,
-            onDismiss = { showSpeedTestDialog = false },
-            onSave = { size, server ->
-                showSpeedTestDialog = false
-                onSpeedTestOptionsChange(size, server)
-            },
-        )
-    }
-
-    if (showHeartbeatDialog) {
-        HeartbeatIntervalDialog(
-            selectedMinutes = settings.heartbeatIntervalMinutes,
-            onDismiss = { showHeartbeatDialog = false },
-            onConfirm = { minutes ->
-                onHeartbeatIntervalChange(minutes)
-                showHeartbeatDialog = false
-            },
-        )
-    }
-
-    if (showMtuDialog) {
-        VpnMtuDialog(
-            selectedMtu = settings.vpnMtu,
-            onDismiss = { showMtuDialog = false },
-            onConfirm = { mtu ->
-                onVpnMtuChange(mtu)
-                showMtuDialog = false
-            },
-        )
-    }
 }
 
 @Composable
@@ -842,7 +878,7 @@ internal fun OpenSourceLicensesScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item {
             AppTopBar(title = "开源许可", subtitle = "Third-party notices", onBack = onBack)
@@ -928,7 +964,7 @@ internal fun UpdateScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item {
             AppTopBar(title = "检查更新", subtitle = "GitHub Release", onBack = onBack)
@@ -1013,6 +1049,13 @@ private fun UpdateStatusContent(
         Text(
             text = "${formatByteCount(state.downloadedBytes)} / ${formatByteCount(total)}",
             color = TextSecondary,
+            // 13sp tabular (was the ~16sp default): a changing byte
+            // count, so its digits must not shift as it updates.
+            fontSize = TypeScale.Meta,
+            lineHeight = TypeScale.MetaLine,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = tabularNums,
         )
     }
 }
@@ -1046,6 +1089,9 @@ private fun ReleaseNotes(
                 text = info.body.ifBlank { emptyReleaseNotes },
                 color = TextPrimary,
                 fontFamily = FontFamily.Default,
+                // On the type scale (was the ~16sp Material default).
+                fontSize = TypeScale.Body,
+                lineHeight = TypeScale.BodyLine,
             )
         }
     }
@@ -1140,7 +1186,7 @@ internal fun MediaRoutingScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item {
             AppTopBar(title = "流媒体分流", subtitle = "按服务指定出口", onBack = onBack)
@@ -1280,7 +1326,7 @@ internal fun MediaRoutingNodePickerScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item {
             AppTopBar(
@@ -1385,7 +1431,7 @@ internal fun PerAppNodePickerScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item {
             AppTopBar(title = app?.name ?: uiText("选择节点"), subtitle = uiText("分应用代理", "Per-app proxy", "Прокси по приложениям"), onBack = onBack)
@@ -1459,7 +1505,10 @@ internal fun MediaRoutingGroupCard(
     onToggleGroup: () -> Unit,
     onSelectServer: (String) -> Unit,
 ) {
-    val headerShape = Radius.XXLargeShape
+    // Ripple clip matches the card's own 20dp corner (was 28dp): the
+    // pressed ripple no longer rounds past the card edge (better-ui
+    // "Outer radius = inner radius + padding").
+    val headerShape = RoundedCornerShape(CardRadius)
     val interactionSource = remember { MutableInteractionSource() }
     SurfaceCard {
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -1475,6 +1524,10 @@ internal fun MediaRoutingGroupCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    // 48dp hit area (was content height, ~25dp: pill +
+                    // title only) so the group header is a real touch
+                    // target (better-accessibility "Minimum hit area").
+                    .heightIn(min = TouchTarget.Min)
                     .clickable(
                         interactionSource = interactionSource,
                         indication = null,
@@ -1507,7 +1560,16 @@ internal fun MediaRoutingGroupCard(
                     Text(
                         text = uiText("${section.servers.size} 个节点"),
                         color = TextSecondary,
-                        modifier = Modifier.padding(top = Spacing.Medium),
+                        // 13sp (was the ~16sp default): the count is
+                        // metadata under the 16sp ExtraBold group name, not
+                        // a second title (better-typography "Heading sizes
+                        // descend"). Tabular digits; tighter 4dp gap above.
+                        fontSize = TypeScale.Meta,
+                        lineHeight = TypeScale.MetaLine,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = Spacing.XSmall),
+                        style = tabularNums,
                     )
                 }
                 Icon(
@@ -1541,13 +1603,30 @@ internal fun LogViewerScreen(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
 ) {
+    // The log level lives here now, as a display filter (research §7b item
+    // 8; Hiddify: "only next to the logs does it make sense"). The Xray
+    // level itself stays baked at Warning — there is no setting for it any
+    // more. Xray error lines carry a bracketed level ("[Warning]",
+    // "[Error]" …); plain app lines carry none and only show under 全部.
+    var filterName by rememberSaveable { mutableStateOf<String?>(null) }
+    val filter = filterName?.let { runCatching { AppLogLevel.valueOf(it) }.getOrNull() }
+    val shownLogs = remember(logs, filter) {
+        if (filter == null) {
+            logs
+        } else {
+            val marker = "[${filter.wireValue}]"
+            logs.lines().filter { line ->
+                line.isBlank() || line.startsWith("=====") || line.contains(marker, ignoreCase = true)
+            }.joinToString("\n")
+        }
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item {
             AppTopBar(
@@ -1558,11 +1637,40 @@ internal fun LogViewerScreen(
                 actionIcon = Icons.Rounded.Sync,
             )
         }
+        item(key = "logviewer-filter") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
+            ) {
+                ChoiceChip(
+                    text = uiText("全部", "All", "Все"),
+                    selected = filter == null,
+                    onClick = { filterName = null },
+                )
+                AppLogLevel.entries.forEach { level ->
+                    val label = when (level) {
+                        AppLogLevel.Error -> uiText("错误", "Error", "Ошибки")
+                        AppLogLevel.Warning -> uiText("警告", "Warning", "Предупреждения")
+                        AppLogLevel.Info -> uiText("信息", "Info", "Информация")
+                        AppLogLevel.Debug -> uiText("调试", "Debug", "Отладка")
+                    }
+                    ChoiceChip(
+                        text = label,
+                        selected = filter == level,
+                        onClick = { filterName = level.name },
+                    )
+                }
+                // Trailing peek: the last chip can run past the edge.
+                Spacer(Modifier.width(Spacing.XLarge))
+            }
+        }
         item {
             SurfaceCard {
                 SelectionContainer {
                     Text(
-                        text = logs.ifBlank { "暂无日志。" },
+                        text = shownLogs.ifBlank { "暂无日志。" },
                         color = TextPrimary,
                         fontFamily = FontFamily.Monospace,
                         fontSize = TypeScale.Code,
@@ -1572,10 +1680,4 @@ internal fun LogViewerScreen(
             }
         }
     }
-}
-
-internal fun speedTestServerLabel(value: String): String = when (value) {
-    com.mallocgfw.app.model.SpeedTestServers.CLOUDFLARE -> "Cloudflare"
-    com.mallocgfw.app.model.SpeedTestServers.CACHEFLY -> "CacheFly"
-    else -> runCatching { java.net.URI(value).host }.getOrNull() ?: value
 }

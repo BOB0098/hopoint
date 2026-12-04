@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.stickyHeader
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -55,6 +54,7 @@ import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -62,11 +62,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.ui.draw.clip
-import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
@@ -105,6 +102,7 @@ import com.mallocgfw.app.model.ProxyMode
 import com.mallocgfw.app.model.ServerGroup
 import com.mallocgfw.app.model.NodeFlags
 import com.mallocgfw.app.model.ServerNode
+import com.mallocgfw.app.model.SubscriptionItem
 import com.mallocgfw.app.model.ServerGroupType
 import com.mallocgfw.app.model.ssrCompatibilityLabel
 import com.mallocgfw.app.ui.theme.Primary
@@ -147,18 +145,50 @@ internal fun HomeScreen(
     onOpenNodeDetail: () -> Unit,
     onOpenStats: () -> Unit = {},
     onOpenImport: () -> Unit,
+    // W3 simplify/home: the mode change goes through MallocGfwApp's
+    // updateProxyMode (reconnects a running VPN); a plain state write
+    // would leave the running tunnel on the old mode.
+    onSelectProxyMode: (ProxyMode) -> Unit = {},
+    onOpenSubscriptions: () -> Unit = {},
     // P3-A: shared-transition scopes + key prefix ("home"), null from any
     // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     sharedKeyPrefix: String? = null,
 ) {
-    // P3-A: the stats card's entrance plays once per process lifetime, not
-    // on every tab return. HomeScreen is disposed when the tab changes
-    // (AnimatedContent swaps the whole screen), so a plain remember would
-    // reset and the card would replay its entrance each time Home is
-    // revisited; rememberSaveable survives inside SaveableStateProvider.
-    var statsEntrancePlayed by rememberSaveable { mutableStateOf(false) }
+    // W3 simplify/home (research §7 items 4, 9; §2.2, §5.3/§5.4): Home is
+    // FlClash's five phone-default dashboard cards, in FlClash's order
+    // (config.dart:199-211) — current outbound (with the start button),
+    // network speed, outbound mode, subscription, proxy groups. The VPN
+    // switch and the diagnostic cards (service status, connection stats,
+    // memory, intranet IP) do not appear by default; Hopoint has no
+    // dashboard editor, so there is no path that adds them on first run —
+    // they stay reachable where they already live (Stats screen,
+    // Settings, Diagnostics). No dashboard editor is exposed on first
+    // run: install → add subscription → connect works with zero
+    // arrangement.
+    //
+    // The start card is IRREMOVABLE (FlClash widget_registry.dart:64-66:
+    // "It holds the start button, which has nowhere else to go"). It is
+    // the one item rendered unconditionally below — in the empty state as
+    // well as with content — and any future dashboard editor must exclude
+    // its key ("home-current-outbound") from what it can hide or reorder.
+    // There is no removal toggle for it anywhere in the app.
+    val subscriptions: List<SubscriptionItem> by AppStateView { it.subscriptions }
+    val serverGroups: List<ServerGroup> by AppStateView { it.serverGroups }
+    val servers: List<ServerNode> by AppStateView { it.servers }
+    // The quick-settings sheet's two switches write plain settings, the
+    // same copy the Settings screen writes (MallocGfwApp onAutoReconnect /
+    // onAutoConnect); the mode change instead goes through
+    // onSelectProxyMode → updateProxyMode (see the parameter above).
+    var appSettings by AppStateField({ it.settings }) { s, v -> s.copy(settings = v) }
+    var showQuickSettings by rememberSaveable { mutableStateOf(false) }
+    // §7 item 8 (conditional visibility): a lone empty Local group is not
+    // content — first run ships it with zero servers and zero
+    // subscriptions (FakeRepository), so "nothing yet" means no servers
+    // AND no subscriptions, and the home shows the empty state: the start
+    // card alone, whose node row is the single add action.
+    val hasContent = servers.isNotEmpty() || subscriptions.isNotEmpty()
     val currentRouteHint = currentServer?.ssrCompatibilityLabel()
     val speedTestTimeoutSubtitle = if (currentRouteHint != null) {
         uiText("连接可用可忽略", "Usable connection", "Соединение работает")
@@ -211,7 +241,9 @@ internal fun HomeScreen(
 
     LaunchedEffect(focusPendingSwitchNonce, pendingServer?.id) {
         if (focusPendingSwitchNonce == 0 || pendingServer == null) return@LaunchedEffect
-        val cardIndex = 3
+        // The pending banner lives in the current-outbound card, item 0
+        // (was index 3 before the home was restructured into five cards).
+        val cardIndex = 0
         listState.animateScrollToItem(cardIndex)
         val cardInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == cardIndex } ?: return@LaunchedEffect
         val viewportHeight = listState.layoutInfo.viewportEndOffset - listState.layoutInfo.viewportStartOffset
@@ -222,8 +254,14 @@ internal fun HomeScreen(
         }
     }
 
-    val connected = connectionStatus == ConnectionStatus.Connected ||
-        connectionStatus == ConnectionStatus.Disconnecting
+    // §7 item 8: with no connection the speed card shows its idle state,
+    // not zeros dressed as data — "—" instead of "0 B/s", with the
+    // "等待连接" subtitle the disconnected branch above already computes.
+    // Disconnecting still carries real rates, so it is not idle.
+    val speedIdle = connectionStatus == ConnectionStatus.Disconnected ||
+        connectionStatus == ConnectionStatus.Connecting
+    val downloadRateDisplay = downloadRateOverride ?: if (speedIdle) "—" else null
+    val uploadRateDisplay = uploadRateOverride ?: if (speedIdle) "—" else null
 
     // Groups are 24.dp apart (better-layout: "Group with space, not
     // lines" — the gap between groups is at least 2x the 12.dp gap within
@@ -237,71 +275,27 @@ internal fun HomeScreen(
         contentPadding = mainScreenPadding(),
         verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
-        item(key = "home-connect") {
-            ConnectHero(
-                connectionStatus = connectionStatus,
-                proxyMode = proxyMode,
-                connectedAtMs = vpnSnapshot.connectedAtMs,
-                onToggleConnection = onToggleConnection,
-            )
-        }
-        if (connected) {
-            item(key = "home-stats") {
-                // Eases in on connect: fades in while settling down from just
-                // above and growing to full size; the node card below slides
-                // down to make room (animateItem), and it fades out on disconnect.
-                // Runs once (statsEntrancePlayed, saved across tab switches):
-                // before P3-A the Animatable reset on every Home revisit, so
-                // the card replayed its entrance on each tab return.
-                val appear = remember { Animatable(if (statsEntrancePlayed) 1f else 0f) }
-                val appearSpec = motionSpring<Float>(dampingRatio = 0.82f, stiffness = Spring.StiffnessLow)
-                LaunchedEffect(connectionStatus) {
-                    if (!statsEntrancePlayed) {
-                        appear.animateTo(1f, appearSpec)
-                        statsEntrancePlayed = true
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .animateItem(
-                            fadeInSpec = null,
-                            placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                            fadeOutSpec = motionSpec(220, MotionEasing.Exit),
-                        )
-                        .graphicsLayer {
-                            val p = appear.value
-                            alpha = p.coerceIn(0f, 1f)
-                            translationY = (1f - p) * -18.dp.toPx()
-                            val scale = 0.94f + 0.06f * p
-                            scaleX = scale
-                            scaleY = scale
-                            transformOrigin = TransformOrigin(0.5f, 0f)
-                        },
-                ) {
-                    HomeStatsCard(
-                        downloadBytesPerSec = vpnSnapshot.rxRateBytesPerSec,
-                        downloadRateOverride = downloadRateOverride,
-                        downloadSubtitle = downloadSubtitle,
-                        uploadBytesPerSec = vpnSnapshot.txRateBytesPerSec,
-                        uploadRateOverride = uploadRateOverride,
-                        uploadSubtitle = uploadSubtitle,
-                        latencyTesting = latencyTesting,
-                        onRefresh = onRetestLatency,
-                        onOpenStats = onOpenStats,
-                        sharedTransitionScope = sharedTransitionScope,
-                        animatedVisibilityScope = animatedVisibilityScope,
-                        sharedKeyPrefix = sharedKeyPrefix,
-                    )
-                }
-            }
-        }
-        item(key = "home-current-node-card") {
+        // The five cards, in FlClash's phone-default order
+        // (config.dart:199-211): current outbound, network speed,
+        // outbound mode, subscription, proxy groups. The current-outbound
+        // item is unconditional — it is the irremovable start card
+        // (§5.4); the rest appear only when there is something to show
+        // (§7 item 8). With nothing imported yet (no servers, no
+        // subscriptions) the home is just the start card, whose node row
+        // is the single add action — not an empty dashboard.
+        item(key = "home-current-outbound") {
             // Intra-group 8.dp (label to card) against the 24.dp between
             // groups: the label belongs to this card, the gaps say so.
             Column(
                 modifier = Modifier.animateItem(placementSpec = spring(stiffness = Spring.StiffnessMediumLow)),
                 verticalArrangement = Arrangement.spacedBy(Spacing.Medium),
             ) {
+                ConnectHero(
+                    connectionStatus = connectionStatus,
+                    proxyMode = proxyMode,
+                    connectedAtMs = vpnSnapshot.connectedAtMs,
+                    onToggleConnection = onToggleConnection,
+                )
                 SectionLabel("当前节点")
                 pendingServer?.let { server ->
                     PendingSwitchBanner(serverName = server.name, onClick = onOpenServers)
@@ -320,6 +314,75 @@ internal fun HomeScreen(
                 )
             }
         }
+        if (hasContent) {
+            // Network speed, always present once there is content: the
+            // card no longer mounts on connect and unmounts on disconnect.
+            // The P3-A entrance this replaces replayed on every Home
+            // revisit before rememberSaveable, and the mount/unmount
+            // itself shoved the node card down on every connect. The
+            // numbers still tween between real values inside
+            // HomeStatsCard; only the idle state is new (see above).
+            item(key = "home-speed") {
+                HomeStatsCard(
+                    downloadBytesPerSec = vpnSnapshot.rxRateBytesPerSec,
+                    downloadRateOverride = downloadRateDisplay,
+                    downloadSubtitle = downloadSubtitle,
+                    uploadBytesPerSec = vpnSnapshot.txRateBytesPerSec,
+                    uploadRateOverride = uploadRateDisplay,
+                    uploadSubtitle = uploadSubtitle,
+                    latencyTesting = latencyTesting,
+                    onRefresh = onRetestLatency,
+                    onOpenStats = onOpenStats,
+                    sharedTransitionScope = sharedTransitionScope,
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    sharedKeyPrefix = sharedKeyPrefix,
+                )
+            }
+            item(key = "home-mode") {
+                OutboundModeCard(
+                    proxyMode = proxyMode,
+                    onOpenQuickSettings = { showQuickSettings = true },
+                )
+            }
+            if (subscriptions.isNotEmpty()) {
+                item(key = "home-subscription") {
+                    SubscriptionCard(
+                        subscriptions = subscriptions,
+                        currentServer = currentServer,
+                        serverGroups = serverGroups,
+                        onOpenSubscriptions = onOpenSubscriptions,
+                    )
+                }
+            }
+            if (servers.isNotEmpty()) {
+                item(key = "home-groups") {
+                    ProxyGroupsCard(
+                        serverGroups = serverGroups,
+                        servers = servers,
+                        currentServer = currentServer,
+                        onOpenServers = onOpenServers,
+                    )
+                }
+            }
+            item(key = "home-quick-settings") {
+                HomeQuickSettingsLabel(onClick = { showQuickSettings = true })
+            }
+        }
+    }
+    if (showQuickSettings) {
+        HomeQuickSettingsSheet(
+            proxyMode = proxyMode,
+            autoReconnect = appSettings.autoReconnect,
+            autoConnectOnLaunch = appSettings.autoConnectOnLaunch,
+            onSelectProxyMode = onSelectProxyMode,
+            onAutoReconnectChange = { enabled ->
+                appSettings = appSettings.copy(autoReconnect = enabled)
+            },
+            onAutoConnectChange = { enabled ->
+                appSettings = appSettings.copy(autoConnectOnLaunch = enabled)
+            },
+            onDismiss = { showQuickSettings = false },
+        )
     }
 }
 
@@ -657,6 +720,243 @@ private fun StatCell(
     }
 }
 
+/**
+ * Outbound-mode card (research §7 item 4: FlClash `outboundMode`, third
+ * of the five phone-default cards). The mode is a card, not a setting
+ * buried in Settings: tapping it opens the quick-settings sheet (§7
+ * item 9), where the mode is picked. The descriptions are the app's own
+ * words — Global: SettingsScreens "全局代理模式下，所有应用都经过
+ * VPN"; PerApp: updateProxyMode "只代理指定应用".
+ */
+@Composable
+private fun OutboundModeCard(
+    proxyMode: ProxyMode,
+    onOpenQuickSettings: () -> Unit,
+) {
+    GroupedCard {
+        ListRow(
+            title = uiText("出站模式", "Outbound mode"),
+            subtitle = proxyModeDescription(proxyMode),
+            value = uiText(proxyModeText(proxyMode)),
+            icon = Icons.Rounded.SwapHoriz,
+            onClick = onOpenQuickSettings,
+        )
+    }
+}
+
+@Composable
+private fun proxyModeDescription(mode: ProxyMode): String = when (mode) {
+    ProxyMode.Smart -> uiText("按规则自动分流", "Routes by rules automatically")
+    ProxyMode.Global -> uiText("所有流量都走代理", "All traffic goes through the proxy")
+    ProxyMode.PerApp -> uiText("只代理选中的应用", "Only the picked apps use the proxy")
+}
+
+@Composable
+private fun proxyModeTitle(mode: ProxyMode): String = when (mode) {
+    ProxyMode.Smart -> uiText("智能分流", "Smart routing")
+    ProxyMode.Global -> uiText("全局代理", "Global proxy")
+    ProxyMode.PerApp -> uiText("分应用代理", "Per-app proxy")
+}
+
+/**
+ * Subscription card (research §7 item 4: FlClash `profiles`, fourth of
+ * the five phone-default cards). Shows the subscription the current node
+ * belongs to — matched by group name, falling back to the first
+ * subscription when the node is local or the match fails — with the
+ * traffic/expiry the provider last reported, computed the same way as
+ * ImportScreens' SubscriptionUsageBlock. Hidden when there are no
+ * subscriptions at all (§7 item 8: nothing to show stays hidden); a
+ * local-only setup has no subscription card. Tapping opens the
+ * subscriptions screen.
+ */
+@Composable
+private fun SubscriptionCard(
+    subscriptions: List<SubscriptionItem>,
+    currentServer: ServerNode?,
+    serverGroups: List<ServerGroup>,
+    onOpenSubscriptions: () -> Unit,
+) {
+    val shown = currentServer?.let { server ->
+        val groupName = serverGroups.firstOrNull { it.id == server.groupId }?.name
+        subscriptions.firstOrNull { it.name == groupName }
+    } ?: subscriptions.firstOrNull() ?: return
+    val usage = shown.usage
+    val nowMs = System.currentTimeMillis()
+    val traffic = usage?.let {
+        val used = it.usedBytes
+        val limit = it.limitBytes
+        when {
+            used != null && limit != null -> uiText(
+                "已用 ${formatDataSize(used)} / ${formatDataSize(limit)}",
+                "${formatDataSize(used)} of ${formatDataSize(limit)} used",
+            )
+            used != null -> uiText("已用 ${formatDataSize(used)}", "${formatDataSize(used)} used")
+            limit != null -> uiText("总流量 ${formatDataSize(limit)}", "${formatDataSize(limit)} total")
+            else -> null
+        }
+    }
+    val expiry = usage?.expiresAtSec?.let { expireSec ->
+        val daysLeft = ((expireSec * 1000L - nowMs) / 86_400_000L).toInt()
+        when {
+            usage.isExpired(nowMs) -> uiText("已到期", "Expired")
+            daysLeft < 1 -> uiText("今天到期", "Expires today")
+            else -> uiText("剩 $daysLeft 天到期", "Expires in $daysLeft days")
+        }
+    }
+    val baseSubtitle = listOfNotNull(traffic, expiry).joinToString(" · ").ifBlank {
+        uiText("${shown.nodes} 个节点", "${shown.nodes} nodes")
+    }
+    val subtitle = if (subscriptions.size > 1) {
+        "$baseSubtitle · ${uiText("共 ${subscriptions.size} 个订阅", "${subscriptions.size} subscriptions")}"
+    } else {
+        baseSubtitle
+    }
+    GroupedCard {
+        ListRow(
+            title = shown.name,
+            subtitle = subtitle,
+            icon = Icons.Rounded.Inventory2,
+            onClick = onOpenSubscriptions,
+        )
+    }
+}
+
+/**
+ * Proxy-groups card (research §7 item 4: FlClash `proxyGroups`, fifth
+ * of the five phone-default cards). Hopoint's groups are its
+ * subscription/local groups (ServerGroup), so the card counts those —
+ * only groups that actually hold nodes, so first run's lone empty Local
+ * group is not counted. Tapping opens the node list.
+ */
+@Composable
+private fun ProxyGroupsCard(
+    serverGroups: List<ServerGroup>,
+    servers: List<ServerNode>,
+    currentServer: ServerNode?,
+    onOpenServers: () -> Unit,
+) {
+    val groupsWithNodes = serverGroups.count { group -> servers.any { it.groupId == group.id } }
+    val currentGroup = currentServer?.let { server ->
+        serverGroups.firstOrNull { it.id == server.groupId }?.name
+    }
+    val subtitle = listOfNotNull(
+        uiText("$groupsWithNodes 个分组 · ${servers.size} 个节点", "$groupsWithNodes groups · ${servers.size} nodes"),
+        currentGroup?.let { uiText("当前：$it", "Current: $it") },
+    ).joinToString(" · ")
+    GroupedCard {
+        ListRow(
+            title = uiText("代理组", "Proxy groups"),
+            subtitle = subtitle,
+            icon = Icons.Rounded.Apps,
+            onClick = onOpenServers,
+        )
+    }
+}
+
+/**
+ * The home-bottom quick-settings label (research §7 item 9; Hiddify
+ * home_page.dart: a 32.dp label at the bottom of Home). A small centered
+ * row, not a card — it opens the sheet, it is not a dashboard card.
+ * 48.dp touch target (better-accessibility); only shown once there is
+ * content to configure (§7 item 8).
+ */
+@Composable
+private fun HomeQuickSettingsLabel(onClick: () -> Unit) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = TouchTarget.Min)
+            .clickable(onClick = onClick),
+        horizontalArrangement = Arrangement.Center,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // Decorative: the label text beside it is the accessible name.
+        Icon(
+            imageVector = Icons.Rounded.Tune,
+            contentDescription = null,
+            tint = TextSecondary,
+            modifier = Modifier.size(IconSize.Small),
+        )
+        Spacer(modifier = Modifier.width(Spacing.Small))
+        Text(
+            text = uiText("快速设置", "Quick settings"),
+            color = TextSecondary,
+            fontSize = TypeScale.Meta,
+            lineHeight = TypeScale.MetaLine,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}
+
+/**
+ * Quick-settings sheet (research §7 item 9; Hiddify's home-bottom
+ * "快速设置" bottom sheet). What Hiddify puts in it, mapped onto what
+ * Hopoint actually has:
+ * - service mode → outbound mode (ProxyMode Smart/Global/PerApp):
+ *   Hopoint's transport is always the VPN; the mode is the routing
+ *   mode, and it is picked here so it can change without entering
+ *   Settings. Changing it goes through updateProxyMode, which
+ *   reconnects a running VPN.
+ * - connection sharing → OMITTED: Hopoint has no allow-LAN listener
+ *   and no such setting; inventing a switch would be a fake value.
+ * - common switches → the two plain settings the Settings screen
+ *   already offers (auto-reconnect, auto-connect on launch), written
+ *   with the same copy and the same words. Nothing here is simulated:
+ *   every row reads and writes real state.
+ * Built on the existing OptionSheet (mode options + footer toggles), so
+ * the sheet behavior (slide, scrim, back) is the shared one.
+ */
+@Composable
+private fun HomeQuickSettingsSheet(
+    proxyMode: ProxyMode,
+    autoReconnect: Boolean,
+    autoConnectOnLaunch: Boolean,
+    onSelectProxyMode: (ProxyMode) -> Unit,
+    onAutoReconnectChange: (Boolean) -> Unit,
+    onAutoConnectChange: (Boolean) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    OptionSheet(
+        title = uiText("快速设置", "Quick settings"),
+        subtitle = uiText("出站模式与常用开关，不用进设置页也能改。", "Outbound mode and common switches, without opening Settings."),
+        options = listOf(
+            SheetOption(
+                value = ProxyMode.Smart,
+                title = proxyModeTitle(ProxyMode.Smart),
+                description = proxyModeDescription(ProxyMode.Smart),
+            ),
+            SheetOption(
+                value = ProxyMode.Global,
+                title = proxyModeTitle(ProxyMode.Global),
+                description = proxyModeDescription(ProxyMode.Global),
+            ),
+            SheetOption(
+                value = ProxyMode.PerApp,
+                title = proxyModeTitle(ProxyMode.PerApp),
+                description = proxyModeDescription(ProxyMode.PerApp),
+            ),
+        ),
+        selected = proxyMode,
+        onDismiss = onDismiss,
+        onSelect = onSelectProxyMode,
+        footer = {
+            GroupDivider()
+            SettingToggleRow(
+                title = "断线自动重连",
+                subtitle = "断开后重连上次节点。",
+                checked = autoReconnect,
+                onToggle = { onAutoReconnectChange(!autoReconnect) },
+            )
+            SettingToggleRow(
+                title = "启动后自动连接",
+                subtitle = "打开应用时恢复上次线路。",
+                checked = autoConnectOnLaunch,
+                onToggle = { onAutoConnectChange(!autoConnectOnLaunch) },
+            )
+        },
+    )
+}
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun CurrentNodeCard(
@@ -913,6 +1213,10 @@ internal fun ServersScreen(
     onCreateLocalNode: () -> Unit,
     autoSelect: com.mallocgfw.app.model.AutoSelectSettings,
     onOpenAutoSelect: () -> Unit,
+    /** Subscriptions entry under the summary card (simplify/nav): Me is
+     * gone, so subscription management is reached from here. Default
+     * no-op keeps any other call site compiling. */
+    onOpenSubscriptions: () -> Unit = {},
     downloadTestingIds: Set<String>,
     downloadGroupId: String?,
     downloadProgress: String?,
@@ -941,6 +1245,9 @@ internal fun ServersScreen(
     // UiFormatting.kt) and by the legacy filter (normally "all"), so the
     // header describes the working set the list shows.
     val allNodes = remember(sections) { sections.flatMap { it.servers } }
+    // Subscriptions on this page (simplify/nav): how many subscription
+    // groups feed the list — the "订阅管理" row shows only when > 0.
+    val subscriptionCount = remember(sections) { sections.count { it.group.type == ServerGroupType.Subscription } }
     val hiddenCount = remember(sections) { sections.sumOf { it.hiddenUnsupportedNodeCount } }
     val totalCount = allNodes.size + hiddenCount
     // setNodeLatencies stamps latencyTestedAtMs on every attempt (success or
@@ -1069,6 +1376,8 @@ internal fun ServersScreen(
                     showUnsupported = showUnsupported,
                     showCount = showCount,
                     showNoMatch = showNoMatch,
+                    showSubscriptions = subscriptionCount > 0,
+                    showSearchControls = !showEmpty,
                 ),
             )
         }
@@ -1114,6 +1423,25 @@ internal fun ServersScreen(
                 modifier = Modifier.padding(bottom = Spacing.XXLarge),
             )
         }
+        // Subscriptions live here now that Me is gone (simplify/nav,
+        // research §7.2): one row under the summary card, shown only
+        // when there is at least one subscription to manage (§7.8 — an
+        // entry with nothing to show stays hidden). With zero
+        // subscriptions the empty state below carries the add path
+        // (top "+" import / 新建节点); a subscription import lands on
+        // the Subscriptions screen, so the row appears after the first
+        // subscription exists.
+        if (subscriptionCount > 0) {
+            item(key = "servers-subscriptions") {
+                ListRow(
+                    title = uiText("订阅管理", "Subscriptions", "Подписки"),
+                    value = uiText("$subscriptionCount 个订阅", "$subscriptionCount subscriptions", "Подписок: $subscriptionCount"),
+                    icon = Icons.Rounded.Inventory2,
+                    onClick = onOpenSubscriptions,
+                    modifier = Modifier.padding(bottom = Spacing.XXLarge),
+                )
+            }
+        }
         // Auto-select is one setting row, not a card competing with the
         // list: a bare ListRow (its title already sits on the shared
         // 32.dp text axis — 16.dp list padding + 16.dp row padding —
@@ -1133,6 +1461,12 @@ internal fun ServersScreen(
         // No source dropdown: the FlClash sections replace it. No
         // five-chip FilterRow either (it stays in CommonComponents.kt,
         // unused by this screen now).
+        // Conditional visibility (research §7.8): with no nodes at all
+        // the page shows the empty state below, not a search field +
+        // filter controls for an empty list. The controls return as soon
+        // as there is anything to search or filter (showEmpty requires
+        // the search blank, so hiding the field loses no typed query).
+        if (!showEmpty) {
         item(key = "servers-search-controls") {
             Column(
                 verticalArrangement = Arrangement.spacedBy(Spacing.ItemGap),
@@ -1244,6 +1578,7 @@ internal fun ServersScreen(
                     )
                 }
             }
+        }
         }
         if (showLoading) {
             item(key = "servers-loading") {
@@ -1557,11 +1892,13 @@ private fun sortSectionNodes(
  * Lazy-list index of a section's sticky header, as a pure function of
  * which conditional items are shown — locate() scrolls to exactly this.
  *
- * Item order (fixed): 0 status header, 1 auto-select row, 2 search +
- * controls, then one slot each for loading / empty / unsupported /
- * count / no-match (only when shown), then 2 items per displayed
- * section: header + rows. So header(sectionIndex) =
- * 3 + (conditional items shown) + sectionIndex * 2.
+ * Item order: 0 status header, 1 subscriptions row (only when there is
+ * at least one subscription), 2 auto-select row, 3 search + controls
+ * (hidden when the empty state shows), then one slot each for loading /
+ * empty / unsupported / count / no-match (only when shown), then 2 items
+ * per displayed section: header + rows. So header(sectionIndex) =
+ * 2 + (subscriptions row) + (search + controls) + (conditional items
+ * shown) + sectionIndex * 2.
  */
 private fun serversSectionHeaderIndex(
     sectionIndex: Int,
@@ -1570,8 +1907,12 @@ private fun serversSectionHeaderIndex(
     showUnsupported: Boolean,
     showCount: Boolean,
     showNoMatch: Boolean,
+    showSubscriptions: Boolean,
+    showSearchControls: Boolean,
 ): Int {
-    var index = 3
+    var index = 2
+    if (showSubscriptions) index++
+    if (showSearchControls) index++
     if (showLoading) index++
     if (showEmpty) index++
     if (showUnsupported) index++
