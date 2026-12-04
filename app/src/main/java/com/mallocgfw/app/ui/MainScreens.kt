@@ -1654,6 +1654,11 @@ internal fun ServersScreen(
      * dialog always tests the current group's visible rows. */
     speedTestDialogOpen: Boolean = false,
     onSpeedTestDialogChange: (Boolean) -> Unit = {},
+    /** One-tap latency (FlClash bolt): MallocGfwApp bumps this nonce on
+     * every bolt tap; the effect below runs the dialog's latency path for
+     * the same visible rows. Default 0 keeps other call sites
+     * (screenshots) unchanged. */
+    oneTapLatencyNonce: Int = 0,
     // P3 merge wiring: shared-transition scopes + key prefix ("servers"), null from any
     // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -1747,6 +1752,21 @@ internal fun ServersScreen(
             pinnedNodeId = pinnedNodeId,
             pinnedIndex = pinnedIndex,
         )
+    }
+    // One-tap latency (FlClash bolt): the top-bar bolt's tap bumps
+    // oneTapLatencyNonce in MallocGfwApp. This runs the exact path the
+    // speed-test dialog's "延迟" Start runs — bulkTestPending arms the
+    // results panel's auto-open (the LaunchedEffect above), and
+    // onTestGroupLatency runs the batch probe. beginLatencyTest skips
+    // nodes already in flight, so a tap during a run is a no-op; the
+    // guard is the same one the dialog relies on, not a second copy.
+    // Empty group: nothing to test, no pending flag (a stale pending flag
+    // would auto-open the panel when some later, unrelated test ends).
+    LaunchedEffect(oneTapLatencyNonce) {
+        if (oneTapLatencyNonce > 0 && visible.isNotEmpty()) {
+            bulkTestPending = true
+            onTestGroupLatency(visible.map { it.id })
+        }
     }
     // Per-group scroll memory (FlClash ProxiesTabView PageStorageKey):
     // each group keeps its own grid position, restored on switch-back
@@ -2061,8 +2081,9 @@ private fun sortSectionNodes(
 /**
  * Status summary at the top of the nodes page (Hiddify model): tested /
  * total with a progress bar, available / unavailable / untested counts,
- * fastest latency, and live test progress. The speed-test entry lives in
- * the top bar (the bolt next to "+"), not here — one test entry only.
+ * fastest latency, and live test progress. The speed-test entries live
+ * in the top bar (the bolt next to "+": tap = one-tap latency,
+ * long-press = full dialog), not here.
  * Every number comes from the caller's state — nothing is fabricated.
  * Deliberately no mode chip: Hiddify's KeepTop card carries a run-mode
  * chip ("最快 N 个" / "全部" / "手动选的"), but Hopoint has no keep-top

@@ -241,6 +241,12 @@ fun MallocGfwApp(
     // top-bar bolt (AppScaffold, outside the screen) can open it. The
     // dialog always tests the current group's visible rows.
     var serversSpeedTestOpen by rememberSaveable { mutableStateOf(false) }
+    // One-tap latency (FlClash bolt): the top-bar bolt's tap bumps this
+    // nonce; ServersScreen runs the dialog's latency path for the current
+    // group's visible rows. rememberSaveable like the other nonces
+    // (homeSwitchFocusNonce): restoring the same value does not re-fire
+    // the effect, so a rotation never re-starts a test.
+    var oneTapLatencyNonce by rememberSaveable { mutableIntStateOf(0) }
     var selectedRuleSourceId by rememberSaveable {
         mutableStateOf(initialState.ruleSources.firstOrNull()?.id.orEmpty())
     }
@@ -3192,11 +3198,15 @@ fun MallocGfwApp(
                     onSelectTab = ::goToMain,
                     onToggleTheme = ::toggleThemeMode,
                     onOpenScan = ::scanSubscriptionQr,
-                    // Nodes top-bar bolt (FlClash proxies.dart bolt): opens
-                    // the existing speed-test dialog for the current group.
-                    // The dialog's Start is disabled with no nodes, so the
+                    // Nodes top-bar bolt (FlClash proxies.dart bolt): tap
+                    // is a one-tap latency test of the current group (no
+                    // dialog — ServersScreen runs the dialog's latency
+                    // path on the nonce); long-press opens the existing
+                    // speed-test dialog for the current group. The
+                    // dialog's Start is disabled with no nodes, so the
                     // bolt needs no enabled state of its own.
                     onOpenSpeedTest = { serversSpeedTestOpen = true },
+                    onOneTapLatencyTest = { oneTapLatencyNonce++ },
                     onBack = ::onBack,
                     updateBadge = updateBadge,
                     openedFrom = screenHistory.lastOrNull(),
@@ -3301,6 +3311,10 @@ fun MallocGfwApp(
                             // group's visible rows.
                             speedTestDialogOpen = serversSpeedTestOpen,
                             onSpeedTestDialogChange = { serversSpeedTestOpen = it },
+                            // One-tap latency: the top-bar bolt's tap bumps
+                            // this nonce; ServersScreen runs the dialog's
+                            // latency path for the same visible rows.
+                            oneTapLatencyNonce = oneTapLatencyNonce,
                             // "连最快": a manual choice (auto-select stops,
                             // like tapping a row), then the existing
                             // connect/switch path; after starting it lands

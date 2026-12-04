@@ -106,8 +106,12 @@ internal fun AppScaffold(
     onToggleTheme: () -> Unit,
     onOpenScan: () -> Unit,
     onOpenImport: () -> Unit = { onSelectTab(MainTab.Import) },
-    /** Nodes top bar: the lightning button opens the speed-test dialog. */
+    /** Nodes top bar: long-press the lightning button opens the
+     * speed-test dialog. */
     onOpenSpeedTest: () -> Unit = {},
+    /** Nodes top bar: tap the lightning for a one-tap latency test of
+     * the current group (FlClash bolt), no dialog. */
+    onOneTapLatencyTest: () -> Unit = {},
     onBack: () -> Unit = {},
     updateBadge: Boolean = false,
     /** The page this one was opened from, for pages reachable from more than one tab. */
@@ -133,6 +137,7 @@ internal fun AppScaffold(
                         onOpenScan = onOpenScan,
                         onOpenImport = onOpenImport,
                         onOpenSpeedTest = onOpenSpeedTest,
+                        onOneTapLatencyTest = onOneTapLatencyTest,
                         onBack = onBack,
                     )
                 }
@@ -250,6 +255,7 @@ internal fun FixedMainTopBar(
     onOpenScan: () -> Unit,
     onOpenImport: () -> Unit,
     onOpenSpeedTest: () -> Unit = {},
+    onOneTapLatencyTest: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     Box(
@@ -262,6 +268,7 @@ internal fun FixedMainTopBar(
             onOpenScan = onOpenScan,
             onOpenImport = onOpenImport,
             onOpenSpeedTest = onOpenSpeedTest,
+            onOneTapLatencyTest = onOneTapLatencyTest,
             onBack = onBack,
         )
     }
@@ -274,6 +281,7 @@ internal fun MainTopBar(
     onOpenScan: () -> Unit,
     onOpenImport: () -> Unit,
     onOpenSpeedTest: () -> Unit = {},
+    onOneTapLatencyTest: () -> Unit = {},
     onBack: () -> Unit = {},
 ) {
     val title = when (screen) {
@@ -331,13 +339,17 @@ internal fun MainTopBar(
                     onClick = onOpenScan,
                 )
                 AppScreen.Servers -> {
-                    // Speed test (FlClash proxies.dart bolt): the only
-                    // test entry now — the summary card's 测速 button is
-                    // gone. The "+" stays the rightmost, primary action.
+                    // Speed test (FlClash proxies.dart bolt): tap = one-tap
+                    // latency test of the current group, no dialog;
+                    // long-press opens the full speed-test dialog
+                    // (latency / download / both). The "+" stays the
+                    // rightmost, primary action.
                     IconButtonCard(
                         icon = Icons.Rounded.Bolt,
-                        contentDescription = uiText("测速", "Test", "Проверить"),
-                        onClick = onOpenSpeedTest,
+                        contentDescription = uiText("测延迟，长按打开完整测速", "Test latency; long-press for full speed test", "Проверить задержку; долгое нажатие — полный тест"),
+                        onClick = onOneTapLatencyTest,
+                        onLongClick = onOpenSpeedTest,
+                        onLongClickLabel = uiText("完整测速", "Full speed test", "Полный тест"),
                     )
                     // The subscriptions entry used to be a "订阅" button
                     // here; it is now the 4th bottom tab (2026-12-04,

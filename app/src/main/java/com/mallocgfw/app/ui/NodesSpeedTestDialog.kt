@@ -84,8 +84,11 @@ internal fun NodesSpeedTestDialog(
     onDismiss: () -> Unit,
 ) {
     val byLatency = remember(nodes) { nodes.filter { it.latencyMs > 0 && it.stable }.sortedBy { it.latencyMs } }
-    // Dialog choice survives rotation (scan 1.13).
-    var testType by rememberSaveable { mutableStateOf("both") }
+    // Dialog choice survives rotation (scan 1.13). Default is latency-only
+    // (user decision 2026-12-04): the first Start costs almost no data;
+    // download is an explicit choice. The one-tap bolt is the FlClash
+    // path for latency; this dialog is the Hiddify path for download.
+    var testType by rememberSaveable { mutableStateOf("latency") }
     var chosenSizeMb by rememberSaveable(sizeMb) { mutableStateOf(sizeMb) }
     // Default scope follows what is actually available, fastest-first:
     // "top20" when at least 20 nodes have a latency result (the
