@@ -64,9 +64,9 @@ internal fun DeveloperScreen(
                 ListRow(
                     title = uiText("开发者模式", "Developer mode", "Режим разработчика"),
                     subtitle = uiText(
-                        "开启后，高级设置里出现系统诊断、运行时预览与开发者入口；关闭后它们再次隐藏。自定义配置不受开发者模式影响。",
-                        "When on, the Advanced page shows the system diagnostics, runtime preview and developer entries; when off they hide again. Custom config is not affected by developer mode.",
-                        "Когда включено, на странице «Дополнительно» появляются системная диагностика, предпросмотр и запись для разработчиков; при отключении они снова скрываются. Пользовательская конфигурация от режима разработчика не зависит.",
+                        "开启后，高级设置里出现系统诊断、运行时预览与开发者入口。",
+                        "When on, the Advanced page shows the diagnostics, runtime preview and developer entries.",
+                        "Когда включено, на странице «Дополнительно» появляются диагностика, предпросмотр и запись для разработчиков.",
                     ),
                     showChevron = false,
                     trailing = {
@@ -125,9 +125,9 @@ internal fun DeveloperScreen(
         item(key = "developer-log-note") {
             Text(
                 text = uiText(
-                    "切换级别后，如已连接会重连一次，下次连接时生效。",
-                    "Switching levels reconnects once if connected, and applies from the next connection otherwise.",
-                    "Смена уровня переподключает VPN, если он активен, иначе вступит в силу со следующего подключения.",
+                    "切换级别后，如已连接会重连一次，下次连接时生效。自定义配置不受开发者模式影响。",
+                    "Switching levels reconnects once if connected, and applies from the next connection otherwise. Custom config is not affected by developer mode.",
+                    "Смена уровня переподключает VPN, если он активен, иначе вступит в силу со следующего подключения. Пользовательская конфигурация от режима разработчика не зависит.",
                 ),
                 color = TextSecondary,
                 fontSize = TypeScale.Meta,

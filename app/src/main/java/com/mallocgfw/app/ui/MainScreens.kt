@@ -393,11 +393,19 @@ internal fun HomeScreen(
             // starts it on connect, stops it on disconnect); the card only
             // asks it to poll live via touch(), the same contract the Stats
             // screen uses. Tap opens the full list on the Stats screen.
-            item(key = "home-connections") {
-                HomeLiveConnectionsCard(
-                    connectionStatus = connectionStatus,
-                    onOpenStats = onOpenStats,
-                )
+            // Mounted only while connected/disconnecting: disconnected,
+            // the card is a pure placeholder ("no connections yet") at the
+            // bottom of the most common home state. Mount/unmount only
+            // changes the list tail length.
+            if (connectionStatus == ConnectionStatus.Connected ||
+                connectionStatus == ConnectionStatus.Disconnecting
+            ) {
+                item(key = "home-connections") {
+                    HomeLiveConnectionsCard(
+                        connectionStatus = connectionStatus,
+                        onOpenStats = onOpenStats,
+                    )
+                }
             }
             // a7: traffic totals (FlClash dashboard traffic widget shows
             // the running total under the live speed): today + cumulative

@@ -912,7 +912,7 @@ internal fun AdvancedSettingsScreen(
             // Hand-written full Xray config + runtime preview (a4, FlClash
             // custom profile / preview): the editor replaces the generated
             // config wholesale; the preview shows what the core runs.
-            SettingsGroup(title = uiText("配置", "Config", "Конфигурация"), contentPadding = SettingsRowGroupPadding) {
+            SettingsGroup(title = uiText("高级配置", "Advanced config", "Расширенная конфигурация"), contentPadding = SettingsRowGroupPadding) {
                 SettingActionRow(
                     title = uiText("自定义配置", "Custom config", "Пользовательская конфигурация"),
                     subtitle = if (settings.customConfigEnabled) {

@@ -677,6 +677,7 @@ internal fun SubscriptionsScreen(
                                 val measurer = rememberTextMeasurer()
                                 val name = uiText(subscription.name)
                                 val chip = subscription.usage?.let { expiryChip(it, nowMs) }
+                                val hasOverride = subscription.configOverrideJson.isNotBlank()
                                 val showChip = if (chip == null) {
                                     false
                                 } else {
@@ -700,7 +701,24 @@ internal fun SubscriptionsScreen(
                                             constraints = Constraints(maxWidth = Constraints.Infinity),
                                         ).size.width.toFloat() + with(density) { (Spacing.Medium * 2 + Spacing.Small).toPx() }
                                     }
-                                    maxWidthPx - chipWidthPx >= min(titleWidthPx, maxWidthPx / 2f)
+                                    // The override pill sits in the same row
+                                    // after the chip, so it eats width too:
+                                    // same measure, 0 when there is no
+                                    // override to show.
+                                    val overridePillWidthPx = if (!hasOverride) {
+                                        0f
+                                    } else {
+                                        val overrideText = uiText("覆写", "Override", "Переопр.")
+                                        remember(overrideText, measurer) {
+                                            measurer.measure(
+                                                text = AnnotatedString(overrideText),
+                                                style = TextStyle(fontSize = TypeScale.Tiny, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                                                maxLines = 1,
+                                                constraints = Constraints(maxWidth = Constraints.Infinity),
+                                            ).size.width.toFloat() + with(density) { (Spacing.Medium * 2 + Spacing.Small).toPx() }
+                                        }
+                                    }
+                                    maxWidthPx - chipWidthPx - overridePillWidthPx >= min(titleWidthPx, maxWidthPx / 2f)
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
@@ -733,17 +751,20 @@ internal fun SubscriptionsScreen(
                                             )
                                         }
                                     }
-                                }
-                                // Per-subscription override active (a3):
-                                // visible on the card so a patched
-                                // subscription never looks untouched.
-                                if (subscription.configOverrideJson.isNotBlank()) {
-                                    StatusPill(
-                                        text = uiText("覆写", "Override", "Переопр."),
-                                        color = Primary,
-                                        background = Primary.copy(alpha = 0.12f),
-                                        compact = true,
-                                    )
+                                    // Per-subscription override active (a3):
+                                    // the pill lives in the title row next
+                                    // to the expiry chip, so an overridden
+                                    // card stays the same height as a plain
+                                    // one; the name has weight(1f) +
+                                    // Ellipsis, so the pill never wraps.
+                                    if (hasOverride) {
+                                        StatusPill(
+                                            text = uiText("覆写", "Override", "Переопр."),
+                                            color = Primary,
+                                            background = Primary.copy(alpha = 0.12f),
+                                            compact = true,
+                                        )
+                                    }
                                 }
                             }
                             Text(

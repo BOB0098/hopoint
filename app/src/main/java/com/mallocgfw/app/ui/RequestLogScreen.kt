@@ -4,8 +4,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -151,13 +153,17 @@ internal fun RequestLogContent(
     onRefresh: () -> Unit,
     onClear: () -> Unit,
 ) {
+    // Rows are dense (0.dp): each row carries its own Small vertical
+    // padding plus a GroupDivider, so a screen fits 6–7 requests. The
+    // 24dp SectionGap is a GROUP gap and only separates the header
+    // sections (top bar / switch card / count caption) via spacers.
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
+        verticalArrangement = Arrangement.spacedBy(0.dp),
     ) {
         item(key = "request-log-topbar") {
             AppTopBar(
@@ -177,6 +183,9 @@ internal fun RequestLogContent(
                     )
                 },
             )
+        }
+        item(key = "request-log-gap-1") {
+            Spacer(modifier = Modifier.fillMaxWidth().height(Spacing.SectionGap))
         }
         item(key = "request-log-recording") {
             SurfaceCard {
@@ -210,6 +219,9 @@ internal fun RequestLogContent(
                     )
                 }
             }
+        }
+        item(key = "request-log-gap-2") {
+            Spacer(modifier = Modifier.fillMaxWidth().height(Spacing.SectionGap))
         }
         if (entries.isEmpty()) {
             item(key = "request-log-empty") {
@@ -253,6 +265,9 @@ internal fun RequestLogContent(
                         lineHeight = TypeScale.MetaLine,
                     )
                 }
+            }
+            item(key = "request-log-gap-3") {
+                Spacer(modifier = Modifier.fillMaxWidth().height(Spacing.SectionGap))
             }
             // File-order index is the stable key: new lines only append,
             // so existing rows keep their key across polls.
