@@ -320,15 +320,18 @@ internal fun OnboardingScreen(
 
 @Composable
 private fun PageDots(count: Int, current: Int) {
+    // uiText is @Composable, so it cannot run inside the semantics block
+    // below (a plain lambda); resolve it here and pass the plain String in.
+    val dotsDescription = uiText(
+        "第 ${current + 1} 页，共 $count 页",
+        "Page ${current + 1} of $count",
+        "Страница ${current + 1} из $count",
+    )
     Row(
         // TalkBack reads the page position from the row; the dots
         // themselves are decorative indicators, not targets.
         modifier = Modifier.semantics {
-            contentDescription = uiText(
-                "第 ${current + 1} 页，共 $count 页",
-                "Page ${current + 1} of $count",
-                "Страница ${current + 1} из $count",
-            )
+            contentDescription = dotsDescription
         },
         horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
         verticalAlignment = Alignment.CenterVertically,

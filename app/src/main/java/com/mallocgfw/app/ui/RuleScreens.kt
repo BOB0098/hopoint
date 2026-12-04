@@ -61,6 +61,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.AnnotatedString
@@ -656,6 +657,9 @@ internal fun AddRuleSourceScreen(
                     animationSpec = motionSpec(MotionDuration.Icon),
                     label = "advanced-chevron",
                 )
+                // uiText is @Composable, so it cannot run inside the semantics
+                // block below (a plain lambda); resolve it here instead.
+                val advancedStateDescription = if (advancedOpen) uiText("已展开", "Expanded", "Развёрнуто") else uiText("已收起", "Collapsed", "Свёрнуто")
                 SurfaceCard {
                     Row(
                         modifier = Modifier
@@ -664,7 +668,7 @@ internal fun AddRuleSourceScreen(
                             .clickable { advancedOpen = !advancedOpen }
                             .semantics {
                                 role = Role.Button
-                                stateDescription = if (advancedOpen) uiText("已展开", "Expanded", "Развёрнуто") else uiText("已收起", "Collapsed", "Свёрнуто")
+                                stateDescription = advancedStateDescription
                             },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween,

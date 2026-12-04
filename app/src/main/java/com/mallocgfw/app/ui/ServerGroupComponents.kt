@@ -61,6 +61,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -115,6 +116,9 @@ internal fun GroupSectionCard(
         animationSpec = motionSpec(if (headerPressed) MotionDuration.Press else MotionDuration.Card),
         label = "group-card-press",
     )
+    // uiText is @Composable, so it cannot run inside the semantics block
+    // below (a plain lambda); resolve it here and pass the plain String in.
+    val headerStateDescription = uiText(if (expanded) "已展开" else "已收起", if (expanded) "Expanded" else "Collapsed")
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -129,7 +133,7 @@ internal fun GroupSectionCard(
                 // Expanded state is announced, not just shown by the chevron (2.21).
                 .semantics {
                     role = Role.Button
-                    stateDescription = uiText(if (expanded) "已展开" else "已收起", if (expanded) "Expanded" else "Collapsed")
+                    stateDescription = headerStateDescription
                 }
                 .heightIn(min = TouchTarget.Min)
                 // Default ripple restored (2.18): the pressed tint below still

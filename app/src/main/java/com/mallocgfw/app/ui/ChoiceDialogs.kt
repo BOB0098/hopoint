@@ -683,13 +683,13 @@ internal fun ChoiceOptionCard(
     badge: String? = null,
 ) {
     val shape = Radius.LargeShape
-    // Renamed so the semantics block below reads the parameter, not the
-    // receiver's own `selected` property.
+    // `selected` here must target the semantics receiver's property, not the
+    // `selected` function parameter above — hence the `this.` qualifier.
     val isSelected = selected
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .semantics { selected = isSelected }
+            .semantics { this.selected = isSelected }
             .clip(shape)
             .background(if (selected) Primary.copy(alpha = if (IsLightTheme) 0.10f else 0.16f) else SurfaceLow)
             .border(1.5.dp, if (selected) Primary.copy(alpha = 0.7f) else Color.Transparent, shape)

@@ -81,9 +81,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.foundation.focusable
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusable
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -94,8 +94,8 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.dialog
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -245,6 +245,13 @@ internal fun RuleAnalysisSlider(
             unlocked && engaged -> KnobFace.Done
             else -> KnobFace.Idle
         }
+        // uiText is @Composable, so it cannot run inside the semantics block
+        // below (a plain lambda); resolve it here and pass the plain String in.
+        val knobDescription = when (face) {
+            KnobFace.Busy -> uiText("分析中", "Analyzing", "Анализ")
+            KnobFace.Done -> uiText("分析完成", "Analysis done", "Анализ завершён")
+            KnobFace.Idle -> uiText("滑动分析当前规则", "Slide to analyze your rules", "Проведите для анализа правил")
+        }
 
         // The knob.
         Box(
@@ -256,11 +263,7 @@ internal fun RuleAnalysisSlider(
                 .background(Primary)
                 .semantics {
                     liveRegion = LiveRegionMode.Polite
-                    contentDescription = when (face) {
-                        KnobFace.Busy -> uiText("分析中", "Analyzing", "Анализ")
-                        KnobFace.Done -> uiText("分析完成", "Analysis done", "Анализ завершён")
-                        KnobFace.Idle -> uiText("滑动分析当前规则", "Slide to analyze your rules", "Проведите для анализа правил")
-                    }
+                    contentDescription = knobDescription
                 }
                 .draggable(
                     enabled = !analyzing && !unlocked,
@@ -353,7 +356,9 @@ internal fun RuleAnalysisReportOverlay(
                 }
                 .focusRequester(focusRequester)
                 .focusable()
-                .semantics { role = Role.Dialog }
+                // Role.Dialog does not exist in Compose; the dialog role is
+                // expressed with the IsDialog semantics property instead.
+                .semantics { dialog() }
                 // Swallow taps so only the scrim closes the card.
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
         ) {
