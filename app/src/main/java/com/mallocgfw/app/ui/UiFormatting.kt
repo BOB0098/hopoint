@@ -1,5 +1,6 @@
 package com.mallocgfw.app.ui
 
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import com.mallocgfw.app.model.ConnectionStatus
 import com.mallocgfw.app.model.DiagnosticStep
