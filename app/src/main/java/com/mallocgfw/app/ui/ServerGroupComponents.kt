@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
@@ -106,7 +105,6 @@ internal fun GroupSectionHeader(
     onStopGroupDownload: () -> Unit,
     onRefreshGroup: () -> Unit,
     onDeleteGroup: (ServerGroup) -> Unit,
-    onCreateLocalNode: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val selectedServer = section.servers.firstOrNull { it.id == selectedServerId }
@@ -279,16 +277,11 @@ internal fun GroupSectionHeader(
                         },
                     )
                 }
-                if (isLocal) {
-                    DropdownMenuItem(
-                        text = { Text(uiText("新建节点"), color = TextPrimary) },
-                        leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, tint = Primary) },
-                        onClick = {
-                            menuOpen = false
-                            onCreateLocalNode()
-                        },
-                    )
-                } else {
+                // Manual nodes live in Settings now (Settings → 高级 →
+                // 手动节点): the Local group never renders on the Nodes
+                // page, so its "新建节点" entry is gone with it. Only
+                // subscription groups get menu actions here.
+                if (!isLocal) {
                     DropdownMenuItem(
                         text = {
                             Text(

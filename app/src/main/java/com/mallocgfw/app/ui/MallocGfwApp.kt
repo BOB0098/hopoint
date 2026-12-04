@@ -233,9 +233,7 @@ fun MallocGfwApp(
     var ruleEditorKind by rememberSaveable { mutableStateOf(RuleSourceKind.RemoteUrl) }
     var preProxyPickerOwnerNodeId by rememberSaveable { mutableStateOf<String?>(null) }
     var nodeLinkPickerMode by rememberSaveable { mutableStateOf(NodeLinkPickerMode.PreProxy) }
-    var serverFilter by rememberSaveable { mutableStateOf("all") }
     var showSpeedTestOptions by remember { mutableStateOf(false) }
-    var serverSearch by rememberSaveable { mutableStateOf("") }
     var importInput by rememberSaveable { mutableStateOf("") }
     val servers: List<ServerNode> by AppStateView { it.servers }
     val serverGroups: List<ServerGroup> by AppStateView { it.serverGroups }
@@ -1237,7 +1235,10 @@ fun MallocGfwApp(
             localNodeCompatibilityWarning = null
             expandedGroups[ImportParser.LOCAL_GROUP_ID] = true
             warmServerSections()
-            goToMain(MainTab.Servers)
+            // Back to wherever the builder was opened from: the manual-nodes
+            // list (create) or the node detail (edit). It used to land on
+            // the Nodes page, but Local no longer renders there.
+            onBack()
         }.onFailure { error ->
             localNodeBuilderMessage = error.message ?: if (editingLocalNodeId != null) {
                 "保存节点失败，请检查必填项。"
@@ -1248,10 +1249,19 @@ fun MallocGfwApp(
     }
 
     fun removeServerNode(nodeId: String) {
+        val wasLocal = servers.firstOrNull { it.id == nodeId }?.groupId == ImportParser.LOCAL_GROUP_ID
         AppController.removeNodes { StateOps.removeNode(it, nodeId) } ?: return
         warmServerSections()
         if (screen == AppScreen.NodeDetail) {
-            goToMain(MainTab.Servers)
+            // A deleted manual node came from Settings → 手动节点, so go
+            // back there — not to the Nodes page, where Local no longer
+            // renders. Subscription nodes still land on the Nodes page.
+            if (wasLocal) {
+                goToMain(MainTab.Settings)
+                navigateSecondary(AppScreen.ManualNodes)
+            } else {
+                goToMain(MainTab.Servers)
+            }
         }
     }
 
@@ -2743,17 +2753,17 @@ fun MallocGfwApp(
     val needsServerSections = screen == AppScreen.Servers || screen == AppScreen.NodeDetail
     val serverSections by remember(
         needsServerSections,
-        serverFilter,
-        serverSearch,
         preloadedDefaultServerSections,
     ) {
         derivedStateOf {
             if (!needsServerSections) {
                 emptyList()
-            } else if (serverFilter == "all" && serverSearch.isBlank() && preloadedDefaultServerSections.isNotEmpty()) {
+            } else if (preloadedDefaultServerSections.isNotEmpty()) {
                 preloadedDefaultServerSections
             } else {
-                groupedServers(serverGroups, servers, serverFilter, serverSearch)
+                // No search or filter exists anymore (Nodes page, user
+                // decision 2026-12-04): sections always arrive unfiltered.
+                groupedServers(serverGroups, servers, "all", "")
             }
         }
     }
@@ -2905,10 +2915,6 @@ fun MallocGfwApp(
                             unsupportedCount = servers.count { it.hiddenUnsupported },
                             isGroupExpanded = ::isServerGroupExpanded,
                             selectedServerId = selectedServerId,
-                            filter = serverFilter,
-                            search = serverSearch,
-                            onFilterChange = { serverFilter = it },
-                            onSearchChange = { serverSearch = it },
                             onSelectServer = { id ->
                                 stopAutoSelectForManualChoice(id)
                                 selectServerForUi(id)
@@ -2928,7 +2934,6 @@ fun MallocGfwApp(
                             onDeleteSubscriptionGroup = ::removeSubscriptionGroup,
                             refreshingGroupIds = subscriptionRefreshInFlight.keys,
                             onRefreshSubscriptionGroup = ::refreshSubscription,
-                            onCreateLocalNode = ::openLocalNodeBuilder,
                             downloadTestingIds = downloadTestInFlight.keys,
                             downloadGroupId = downloadGroupId,
                             downloadProgress = downloadGroupProgress,
@@ -3092,7 +3097,6 @@ fun MallocGfwApp(
                                     importInFlight = false
                                 }
                             },
-                            onCreateManual = ::openLocalNodeBuilder,
                         )
 
                         AppScreen.ConfirmImport -> ConfirmImportScreen(
@@ -3102,10 +3106,12 @@ fun MallocGfwApp(
                                 pendingImport?.let {
                                     val applyResult = applyImport(it)
                                     applyResult.message?.let { message -> subscriptionMessage = message }
-                                    // Single nodes land in Local: show them in Nodes, not the
-                                    // (possibly empty) subscription list.
+                                    // Single nodes land in Local: show them in Settings →
+                                    // 手动节点, not the subscription list (Local no longer
+                                    // renders on the Nodes page).
                                     if (it.group.type == ServerGroupType.Local) {
-                                        goToMain(MainTab.Servers)
+                                        goToMain(MainTab.Settings)
+                                        navigateSecondary(AppScreen.ManualNodes)
                                     } else {
                                         navigateSecondary(AppScreen.Subscriptions)
                                     }
@@ -3271,6 +3277,8 @@ fun MallocGfwApp(
                                     .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
                             },
                             onImportBackup = { pickBackupFile() },
+                            manualNodeCount = servers.count { it.groupId == ImportParser.LOCAL_GROUP_ID },
+                            onOpenManualNodes = { navigateSecondary(AppScreen.ManualNodes) },
                         )
 
                         AppScreen.About -> AboutScreen(
@@ -3455,6 +3463,23 @@ fun MallocGfwApp(
                                 localNodeBuilderMessage = null
                             },
                             onSave = ::saveLocalNodeDraft,
+                        )
+
+                        // Manual nodes (Local group), managed from Settings →
+                        // 高级 → 手动节点. The Nodes page no longer renders
+                        // Local; this list is the only place manual nodes
+                        // are listed. Tap a row for the detail screen,
+                        // which already owns edit/delete for Local nodes.
+                        AppScreen.ManualNodes -> ManualNodesScreen(
+                            padding = padding,
+                            nodes = servers.filter { it.groupId == ImportParser.LOCAL_GROUP_ID },
+                            selectedServerId = selectedServerId,
+                            latencyTestingIds = latencyTestInFlight.keys,
+                            downloadTestingIds = downloadTestInFlight.keys,
+                            onBack = ::onBack,
+                            onAdd = ::openLocalNodeBuilder,
+                            onOpenDetail = ::openNodeDetailForServer,
+                            onTestLatency = ::testServerLatency,
                         )
 
                         AppScreen.QrScanner -> QrScannerScreen(

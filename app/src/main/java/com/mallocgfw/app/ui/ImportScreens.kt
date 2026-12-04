@@ -27,7 +27,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Sort
@@ -81,7 +80,6 @@ internal fun ImportScreen(
     onInputChange: (String) -> Unit,
     onOpenFile: () -> Unit,
     onOpenConfirm: () -> Unit,
-    onCreateManual: () -> Unit = {},
 ) {
     // P3-B: read once for the per-row enter specs below (they run inside
     // forEachIndexed, so the @Composable isReducedMotion() / motionSpec()
@@ -141,18 +139,15 @@ internal fun ImportScreen(
                 }
             }
         }
-        item {
-            // The manual builder is easy to miss otherwise: it used to sit on the
-            // Local group header only.
-            GroupedCard {
-                ListRow(
-                    title = "手动添加节点",
-                    subtitle = "逐项填写协议、地址和密钥",
-                    icon = Icons.Rounded.EditNote,
-                    onClick = onCreateManual,
-                )
-            }
-        }
+        // Manual nodes moved to Settings → 高级 → 手动节点 (user decision
+        // 2026-12-04): the "手动添加节点" row used to live here, but it is
+        // the same trap as the removed Nodes empty-state button — a novice
+        // pasting a subscription link into the manual form gets one bogus
+        // node instead of the subscription. One manual-add entry point
+        // remains: the + button on the manual-nodes screen in Settings.
+        // This page keeps paste-link (subscriptions + node links) and file
+        // import; pasted single-node links still land in Local and are
+        // managed from Settings afterwards.
         if (recentImports.isNotEmpty()) {
             item { SectionLabel("最近导入") }
             item {

@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.animateScrollBy
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -13,20 +12,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.GppGood
 import androidx.compose.material.icons.rounded.Inventory2
-import androidx.compose.material.icons.rounded.LiveTv
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
@@ -36,13 +30,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -56,8 +48,6 @@ import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
@@ -71,7 +61,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.LinearEasing
 import com.mallocgfw.app.ui.theme.Primary
 import com.mallocgfw.app.ui.theme.PrimaryStrong
-import com.mallocgfw.app.ui.theme.Background
 import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.IsLightTheme
 import com.mallocgfw.app.ui.theme.Success
@@ -1286,14 +1275,6 @@ internal fun ServersScreen(
     sections: List<ServerSection>,
     isGroupExpanded: (String) -> Boolean,
     selectedServerId: String,
-    // Legacy five-chip filter ("all"/"asia"/"latency"/"favorites"/"fast"):
-    // sections already reflect it, and the chips are gone, so in practice
-    // this is always "all". Kept for call-site compatibility
-    // (MallocGfwApp passes it).
-    filter: String,
-    search: String,
-    onFilterChange: (String) -> Unit,
-    onSearchChange: (String) -> Unit,
     onSelectServer: (String) -> Unit,
     onOpenServerDetail: (String) -> Unit,
     onToggleGroup: (String) -> Unit,
@@ -1314,7 +1295,6 @@ internal fun ServersScreen(
     onDeleteSubscriptionGroup: (String) -> Unit,
     refreshingGroupIds: Set<String>,
     onRefreshSubscriptionGroup: (String) -> Unit,
-    onCreateLocalNode: () -> Unit,
     downloadTestingIds: Set<String>,
     downloadGroupId: String?,
     downloadProgress: String?,
@@ -1336,14 +1316,20 @@ internal fun ServersScreen(
     // Dialog targets survive rotation: only the ids are saved, the
     // objects are resolved back from the current sections (scan 1.13).
     var pendingDeleteGroupId by rememberSaveable { mutableStateOf<String?>(null) }
-    val pendingDeleteGroup = sections.map { it.group }.firstOrNull { it.id == pendingDeleteGroupId }
+    // Manual nodes live in Settings now (Settings → 高级 → 手动节点):
+    // this page shows subscription groups only, never the Local group —
+    // the filter applies to every number and list below, so the summary
+    // header, search, speed test and bulk results all describe the
+    // subscription working set the list actually shows.
+    val subscriptionSections = remember(sections) { sections.filter { it.group.type != ServerGroupType.Local } }
+    val pendingDeleteGroup = subscriptionSections.map { it.group }.firstOrNull { it.id == pendingDeleteGroupId }
 
     // ---- Status header: every number from real state (no fabricated counts) ----
     // sections arrive already filtered by the search text (groupedServers in
     // UiFormatting.kt) and by the legacy filter (normally "all"), so the
     // header describes the working set the list shows.
-    val allNodes = remember(sections) { sections.flatMap { it.servers } }
-    val hiddenCount = remember(sections) { sections.sumOf { it.hiddenUnsupportedNodeCount } }
+    val allNodes = remember(subscriptionSections) { subscriptionSections.flatMap { it.servers } }
+    val hiddenCount = remember(subscriptionSections) { subscriptionSections.sumOf { it.hiddenUnsupportedNodeCount } }
     val totalCount = allNodes.size + hiddenCount
     // setNodeLatencies stamps latencyTestedAtMs on every attempt (success or
     // failure): tested = stamped, available = a latency came back,
@@ -1356,10 +1342,6 @@ internal fun ServersScreen(
     val testingCount = latencyTestingIds.size
 
     // ---- Local controls: one tap each, survive rotation ----
-    var fastestN by rememberSaveable { mutableStateOf<Int?>(null) }
-    var regionFilter by rememberSaveable { mutableStateOf<String?>(null) }
-    var sortKey by rememberSaveable { mutableStateOf("latency") }
-    var favoritesOnly by rememberSaveable { mutableStateOf(false) }
     var showSpeedTestDialog by rememberSaveable { mutableStateOf(false) }
     var speedTestDialogGroupId by rememberSaveable { mutableStateOf<String?>(null) }
     // Bulk-test results panel (Throne pattern, research §2.7): opens by
@@ -1388,90 +1370,44 @@ internal fun ServersScreen(
             if (testedCount > 0) showBulkResults = true
         }
     }
-    var fastestMenuOpen by rememberSaveable { mutableStateOf(false) }
-    var regionMenuOpen by rememberSaveable { mutableStateOf(false) }
-    var sortMenuOpen by rememberSaveable { mutableStateOf(false) }
-
     // Hiddify pin (research pattern 7): the just-tapped node keeps its
     // displayed index inside its section while latency results arrive and
-    // re-sort around it. Cleared whenever the user explicitly changes the
-    // sort or any filter (including the search text).
+    // re-sort around it. There is no sort/filter control anymore to clear
+    // it with, so the pin releases when the test run ends instead, and the
+    // row takes its true speed position.
     var pinnedNodeId by rememberSaveable { mutableStateOf<String?>(null) }
     var pinnedIndex by rememberSaveable { mutableStateOf<Int?>(null) }
-    LaunchedEffect(sortKey, fastestN, regionFilter, favoritesOnly, search) {
-        pinnedNodeId = null
-        pinnedIndex = null
+    // The pin holds while a test run is in flight (bulkTestingActive stays
+    // true until the last node of the run finishes — every id is marked
+    // in-flight up front) and releases the moment the run ends, so the
+    // final order is the true speed order. First composition also lands
+    // here with testing inactive; clearing an already-null pin is a no-op.
+    LaunchedEffect(bulkTestingActive) {
+        if (!bulkTestingActive) {
+            pinnedNodeId = null
+            pinnedIndex = null
+        }
     }
 
-    val regionOptions = remember(allNodes) {
-        allNodes.groupingBy { regionKeyOf(it) }.eachCount().toList().sortedBy { it.first }
-    }
-    // The fastest-N control promises the N fastest overall, so it is
-    // applied globally before the rows are split back into sections.
-    val filteredNodeIds = remember(allNodes, fastestN, regionFilter, favoritesOnly) {
-        var list = allNodes
-        if (favoritesOnly) list = list.filter { it.favorite }
-        regionFilter?.let { region -> list = list.filter { regionKeyOf(it) == region } }
-        fastestN?.let { n ->
-            // Only nodes with a measured latency can rank: untested nodes
-            // are not in the fastest N — switch back to 全部 to see them.
-            list = list.filter { it.latencyMs > 0 }.sortedBy { it.latencyMs }.take(n)
-        }
-        list.map { it.id }.toSet()
-    }
-    // Visible rows per section, in display order. Sorting is per section:
-    // "默认" keeps the subscription order the sections arrived in.
-    val visibleBySection = remember(sections, filteredNodeIds, sortKey, pinnedNodeId, pinnedIndex) {
-        sections.associate { section ->
+    // Visible rows per section, in display order: fastest first, by
+    // measured speed (Hiddify default sort — see sortSectionNodes). There
+    // is no search or filter anymore, so every node of every section is
+    // visible; the only thing that re-orders rows is new measurements.
+    val visibleBySection = remember(subscriptionSections, pinnedNodeId, pinnedIndex) {
+        subscriptionSections.associate { section ->
             section.group.id to sortSectionNodes(
-                nodes = section.servers.filter { it.id in filteredNodeIds },
-                sortKey = sortKey,
+                nodes = section.servers,
                 pinnedNodeId = pinnedNodeId,
                 pinnedIndex = pinnedIndex,
             )
         }
     }
-    val visibleTotal = remember(visibleBySection) { visibleBySection.values.sumOf { it.size } }
-    // The default sort is latency, so a changed sort counts as filtering.
-    val filtersActive = fastestN != null || regionFilter != null || favoritesOnly || sortKey != "latency"
-    val clearAllFilters: () -> Unit = {
-        fastestN = null
-        regionFilter = null
-        favoritesOnly = false
-        // Back to the initial sort (latency), not the draft's "default":
-        // the draft defaulted to subscription order, this page to latency.
-        sortKey = "latency"
-        pinnedNodeId = null
-        pinnedIndex = null
-        onSearchChange("")
-    }
-    val sortLabel = when (sortKey) {
-        "name" -> uiText("按名称", "By name", "По имени")
-        "latency" -> uiText("按延迟", "By latency", "По задержке")
-        else -> uiText("默认", "Default", "По умолчанию")
-    }
 
     // Which conditional items are shown (in this fixed order): the loading
     // gate replaces the empty state, never both (research pattern 8).
-    val showLoading = serversLoading && sections.isEmpty()
-    val showEmpty = !showLoading && allNodes.isEmpty() && search.isBlank() && filter == "all"
-    // No-match covers the search case too: search is applied upstream, so
-    // a search that matches nothing leaves allNodes empty — the draft's
-    // literal condition (visible empty + allNodes non-empty) would show a
-    // blank list there instead.
-    val showNoMatch = !showLoading && !showEmpty && visibleTotal == 0 &&
-        (search.isNotBlank() || filtersActive || filter != "all")
+    val showLoading = serversLoading && subscriptionSections.isEmpty()
+    val showEmpty = !showLoading && allNodes.isEmpty()
     val showUnsupported = unsupportedCount > 0
-    // Sections whose rows survive the local filters. A group that is
-    // genuinely empty still shows (so it can be refreshed, deleted or
-    // added to); a group emptied only by the filters hides, so the list
-    // never shows a row of empty headers under an active filter.
-    val displayedSections = remember(sections, visibleBySection, filtersActive, search) {
-        sections.filter { section ->
-            val visible = visibleBySection[section.group.id].orEmpty()
-            visible.isNotEmpty() || (!filtersActive && search.isBlank())
-        }
-    }
     // Nodes the speed-test dialog runs on: the scoped group's visible
     // rows when opened from a section header menu, else all visible rows.
     val speedTestNodes = remember(visibleBySection, speedTestDialogGroupId) {
@@ -1488,7 +1424,7 @@ internal fun ServersScreen(
 
     val listScope = rememberCoroutineScope()
     fun locateGroup(groupId: String) {
-        val sectionIndex = displayedSections.indexOfFirst { it.group.id == groupId }
+        val sectionIndex = subscriptionSections.indexOfFirst { it.group.id == groupId }
         if (sectionIndex < 0) return
         if (!isGroupExpanded(groupId)) onToggleGroup(groupId)
         // The rows item always exists (collapsed = zero height), so the
@@ -1501,8 +1437,6 @@ internal fun ServersScreen(
                     showLoading = showLoading,
                     showEmpty = showEmpty,
                     showUnsupported = showUnsupported,
-                    showNoMatch = showNoMatch,
-                    showSearchControls = !showEmpty,
                 ),
             )
         }
@@ -1556,164 +1490,8 @@ internal fun ServersScreen(
         // 通用, owned by the parallel agent) is rendered here anymore.
         // The subscriptions entry is the top-bar button next to "+"
         // (MainTopBar, AppScaffold.kt), one tap, always visible.
-        // Search + the four filter chips are one scrollable control
-        // group: 8.dp between the controls inside it, 24.dp to the list
-        // below. No source dropdown: the FlClash sections replace it. No
-        // five-chip FilterRow either (it stays in CommonComponents.kt,
-        // unused by this screen now).
-        // Conditional visibility (research §7.8): with no nodes at all
-        // the page shows the empty state below, not a search field +
-        // filter controls for an empty list. The controls return as soon
-        // as there is anything to search or filter (showEmpty requires
-        // the search blank, so hiding the field loses no typed query).
-        if (!showEmpty) {
-        item(key = "servers-search-controls") {
-            // FlClash group_tabs.dart:18-22,234-254 — the tab strip is
-            // ONE horizontally scrollable row with a 24px edge fade, so
-            // a chip is never sliced mid-glyph without a cue. Same fix
-            // here: the search field (fixed 240.dp — SearchField is
-            // fillMaxWidth and cannot size itself inside a scroll row)
-            // and the four chips share one scroll row, with a PageMargin
-            // spacer at the end so the last chip scrolls fully into
-            // view with breathing room. The fade shows only while there
-            // is more to scroll to (canScrollForward).
-            val toolbarScrollState = rememberScrollState()
-            Box(
-                modifier = Modifier.padding(bottom = Spacing.XXLarge),
-            ) {
-                Row(
-                    modifier = Modifier.horizontalScroll(toolbarScrollState),
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(modifier = Modifier.width(240.dp)) {
-                        SearchField(search = search, placeholder = "搜索节点", onValueChange = onSearchChange)
-                    }
-                    Box {
-                        NodesDropdownControl(
-                            label = fastestN?.let { uiText("最快 $it 个", "Fastest $it", "Быстрые: $it") } ?: uiText("最快", "Fastest", "Мин. задержка"),
-                            active = fastestN != null,
-                            onClick = { fastestMenuOpen = true },
-                        )
-                        DropdownMenu(expanded = fastestMenuOpen, onDismissRequest = { fastestMenuOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text(uiText("全部", "All", "Все")) },
-                                leadingIcon = if (fastestN == null) {
-                                    { Icon(Icons.Rounded.Check, contentDescription = null, tint = Primary) }
-                                } else {
-                                    null
-                                },
-                                onClick = { fastestN = null; fastestMenuOpen = false },
-                            )
-                            listOf(10, 20, 50).forEach { n ->
-                                DropdownMenuItem(
-                                    text = { Text(uiText("最快 $n 个", "Fastest $n", "Быстрые: $n")) },
-                                    leadingIcon = if (fastestN == n) {
-                                        { Icon(Icons.Rounded.Check, contentDescription = null, tint = Primary) }
-                                    } else {
-                                        null
-                                    },
-                                    onClick = { fastestN = n; fastestMenuOpen = false },
-                                )
-                            }
-                        }
-                    }
-                    Box {
-                        NodesDropdownControl(
-                            label = regionFilter ?: uiText("地区", "Region", "Регион"),
-                            active = regionFilter != null,
-                            onClick = { regionMenuOpen = true },
-                        )
-                        DropdownMenu(expanded = regionMenuOpen, onDismissRequest = { regionMenuOpen = false }) {
-                            DropdownMenuItem(
-                                text = { Text(uiText("全部地区", "All regions", "Все регионы")) },
-                                leadingIcon = if (regionFilter == null) {
-                                    { Icon(Icons.Rounded.Check, contentDescription = null, tint = Primary) }
-                                } else {
-                                    null
-                                },
-                                onClick = { regionFilter = null; regionMenuOpen = false },
-                            )
-                            regionOptions.forEach { (region, count) ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "$region ($count)",
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    },
-                                    leadingIcon = if (regionFilter == region) {
-                                        { Icon(Icons.Rounded.Check, contentDescription = null, tint = Primary) }
-                                    } else {
-                                        null
-                                    },
-                                    onClick = { regionFilter = region; regionMenuOpen = false },
-                                )
-                            }
-                        }
-                    }
-                    Box {
-                        NodesDropdownControl(
-                            label = "${uiText("排序", "Sort", "Сортировка")}：$sortLabel",
-                            active = sortKey != "latency",
-                            onClick = { sortMenuOpen = true },
-                        )
-                        DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
-                            listOf(
-                                "default" to uiText("默认", "Default", "По умолчанию"),
-                                "name" to uiText("按名称", "By name", "По имени"),
-                                "latency" to uiText("按延迟", "By latency", "По задержке"),
-                            ).forEach { (key, label) ->
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = label,
-                                            color = if (sortKey == key) Primary else TextPrimary,
-                                            fontWeight = if (sortKey == key) FontWeight.Bold else FontWeight.Medium,
-                                        )
-                                    },
-                                    leadingIcon = if (sortKey == key) {
-                                        { Icon(Icons.Rounded.Check, contentDescription = null, tint = Primary) }
-                                    } else {
-                                        null
-                                    },
-                                    onClick = { sortKey = key; sortMenuOpen = false },
-                                )
-                            }
-                        }
-                    }
-                    ChoiceChip(
-                        text = uiText("收藏", "Favourites", "Избранное"),
-                        selected = favoritesOnly,
-                        onClick = { favoritesOnly = !favoritesOnly },
-                    )
-                    // End padding inside the scroll row: the last chip
-                    // can stop a full page margin clear of the edge.
-                    Spacer(modifier = Modifier.width(Spacing.PageMargin))
-                }
-                if (toolbarScrollState.canScrollForward) {
-                    // Trailing edge fade (FlClash _fadeExtent 24.0):
-                    // transparent -> page background over the last 24.dp.
-                    // No click handling on this Box, so taps pass through
-                    // to the scrolling row beneath it.
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .width(24.dp)
-                            .background(
-                                Brush.horizontalGradient(
-                                    listOf(Color.Transparent, Background),
-                                ),
-                            ),
-                    )
-                }
-            }
-        }
-        }
         // Hidden-nodes notice, demoted from a full card to a caption
-        // row directly under the toolbar: same exact text, Meta size,
+        // row directly under the status header: same exact text, Meta size,
         // no card chrome. The count also lives in the summary card and
         // in each group header's meta line (FlClash shows counts there).
         if (showUnsupported) {
@@ -1793,9 +1571,9 @@ internal fun ServersScreen(
                             )
                             Text(
                                 text = uiText(
-                                    "导入订阅或手动添加节点后，这里会列出全部线路。",
-                                    "Import a subscription or add a node manually and it will show up here.",
-                                    "Импортируйте подписку или добавьте узел вручную — он появится здесь.",
+                                    "导入订阅后，这里会列出全部线路。",
+                                    "Import a subscription and it will show up here.",
+                                    "Импортируйте подписку — она появится здесь.",
                                 ),
                                 color = TextSecondary,
                                 fontSize = TypeScale.Meta,
@@ -1806,54 +1584,11 @@ internal fun ServersScreen(
                 }
             }
         }
-        if (showNoMatch) {
-            item(key = "servers-empty-filter") {
-                SurfaceCard(
-                    contentArrangement = Arrangement.spacedBy(Spacing.Large),
-                ) {
-                    Text(
-                        text = uiText("没有匹配的节点", "No matching nodes", "Подходящих узлов нет"),
-                        color = TextPrimary,
-                        fontSize = TypeScale.CardTitle,
-                        lineHeight = TypeScale.CardTitleLine,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = uiText(
-                            "换个关键词，或清除筛选再试。",
-                            "Try a different keyword, or clear the filters.",
-                            "Попробуйте другой запрос или сбросьте фильтры.",
-                        ),
-                        color = TextSecondary,
-                        fontSize = TypeScale.Meta,
-                        lineHeight = TypeScale.MetaLine,
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = TouchTarget.Min)
-                            .clip(Radius.MediumShape)
-                            .background(SurfaceLow)
-                            .clickable(onClick = clearAllFilters)
-                            .padding(vertical = Spacing.Medium),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = uiText("清除筛选", "Clear filters", "Сбросить фильтры"),
-                            color = Primary,
-                            fontSize = TypeScale.Body,
-                            lineHeight = TypeScale.BodyLine,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-            }
-        }
         // FlClash collapsible sections (research pattern 3): one
         // stickyHeader + one rows item per section, groups flat (no
         // nesting). The header gets no animateItem; the rows item glides
         // with the P3 placement spring.
-        displayedSections.forEach { section ->
+        subscriptionSections.forEach { section ->
             val visible = visibleBySection[section.group.id].orEmpty()
             val expanded = isGroupExpanded(section.group.id)
             stickyHeader(key = "servers-group-header-${section.group.id}") {
@@ -1874,7 +1609,6 @@ internal fun ServersScreen(
                     onStopGroupDownload = onStopGroupDownload,
                     onRefreshGroup = { onRefreshSubscriptionGroup(section.group.id) },
                     onDeleteGroup = { pendingDeleteGroupId = it.id },
-                    onCreateLocalNode = onCreateLocalNode,
                 )
             }
             item(key = "servers-group-rows-${section.group.id}") {
@@ -1981,23 +1715,33 @@ internal fun ServersScreen(
 }
 
 /**
- * Sorts one section's visible rows. "default" keeps the subscription order
- * the sections arrived in; "name" is alphabetical; "latency" puts
- * untested nodes (latencyMs <= 0) last. A pinned node (just tapped) is
- * moved back to its recorded display index, so latency results re-sort
- * around it instead of flinging it away (Hiddify pin, research pattern 7).
+ * Sorts one section's visible rows by measured speed — the Hiddify
+ * default (ProxiesSort 延迟): tested nodes first by latency ascending,
+ * then by measured download speed descending when latencies tie, then by
+ * name for a stable order; untested nodes (latencyMs <= 0) last, in
+ * subscription order. Only real measurements rank: there is no per-node
+ * upload measurement in this app (the engine has no upload test), so
+ * download speed is the only speed key and nothing is fabricated. The
+ * list re-sorts itself as results land, so after a speed test the
+ * fastest nodes are on top with no user action — batch dialog and
+ * single-node tests alike. A pinned node (just tapped) is moved back to
+ * its recorded display index, so latency results re-sort around it
+ * instead of flinging it away (Hiddify pin, research pattern 7); the pin
+ * releases when the test run ends (ServersScreen).
  */
 private fun sortSectionNodes(
     nodes: List<ServerNode>,
-    sortKey: String,
     pinnedNodeId: String?,
     pinnedIndex: Int?,
 ): List<ServerNode> {
-    var list = when (sortKey) {
-        "name" -> nodes.sortedBy { it.name.lowercase() }
-        "latency" -> nodes.sortedWith(compareBy({ it.latencyMs <= 0 }, { it.latencyMs }))
-        else -> nodes
-    }
+    var list = nodes.sortedWith(
+        compareBy(
+            { it.latencyMs <= 0 },
+            { it.latencyMs },
+            { -(it.downloadBps.coerceAtLeast(0L)) },
+            { it.name.lowercase() },
+        ),
+    )
     if (pinnedNodeId != null && pinnedIndex != null) {
         val current = list.indexOfFirst { it.id == pinnedNodeId }
         if (current >= 0 && current != pinnedIndex) {
@@ -2014,27 +1758,22 @@ private fun sortSectionNodes(
  * Lazy-list index of a section's sticky header, as a pure function of
  * which conditional items are shown — locate() scrolls to exactly this.
  *
- * Item order: 0 status header, 1 search + controls (hidden when the
- * empty state shows), 2 hidden-nodes caption (only when some nodes are
- * hidden), then one slot each for loading / empty / no-match (only when
+ * Item order: 0 status header, 1 hidden-nodes caption (only when some
+ * nodes are hidden), then one slot each for loading / empty (only when
  * shown), then 2 items per displayed section: header + rows. So
- * header(sectionIndex) = 1 + (search + controls) + (caption) +
- * (conditional items shown) + sectionIndex * 2.
+ * header(sectionIndex) = 1 + (caption) + (conditional items shown) +
+ * sectionIndex * 2.
  */
 private fun serversSectionHeaderIndex(
     sectionIndex: Int,
     showLoading: Boolean,
     showEmpty: Boolean,
     showUnsupported: Boolean,
-    showNoMatch: Boolean,
-    showSearchControls: Boolean,
 ): Int {
     var index = 1
-    if (showSearchControls) index++
     if (showUnsupported) index++
     if (showLoading) index++
     if (showEmpty) index++
-    if (showNoMatch) index++
     return index + sectionIndex * 2
 }
 
@@ -2045,8 +1784,8 @@ private fun serversSectionHeaderIndex(
  * Every number comes from the caller's state — nothing is fabricated.
  * Deliberately no mode chip: Hiddify's KeepTop card carries a run-mode
  * chip ("最快 N 个" / "全部" / "手动选的"), but Hopoint has no keep-top
- * run mode — the fastest-N choice lives in the toolbar dropdown below,
- * so a chip here would imply a second, competing setting.
+ * run mode — the list shows every node, fastest first, so a chip here
+ * would imply a second, competing setting.
  */
 @Composable
 private fun NodesStatusHeader(
@@ -2213,52 +1952,6 @@ private fun NodesStatusHeader(
             }
         }
     }
-}
-
-/** One dropdown control in the nodes toolbar: current value + caret, 48.dp tall. */
-@Composable
-private fun NodesDropdownControl(
-    label: String,
-    active: Boolean,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .heightIn(min = TouchTarget.Min)
-            .clip(Radius.MediumShape)
-            .background(if (active) Primary.copy(alpha = if (IsLightTheme) 0.10f else 0.20f) else SurfaceTone)
-            .clickable(onClick = onClick)
-            .padding(horizontal = Spacing.Large, vertical = Spacing.Medium),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.TightGap),
-        ) {
-            Text(
-                text = label,
-                color = if (active) Primary else TextPrimary,
-                fontSize = TypeScale.Body,
-                lineHeight = TypeScale.BodyLine,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 160.dp),
-            )
-            Icon(
-                imageVector = Icons.Rounded.ExpandMore,
-                contentDescription = null,
-                tint = if (active) Primary else TextSecondary,
-                modifier = Modifier.size(IconSize.Small),
-            )
-        }
-    }
-}
-
-/** Region bucket for the filter: the stored import-time region, or "未标注". */
-private fun regionKeyOf(node: ServerNode): String {
-    val region = node.region.trim()
-    return if (region.isBlank() || region == "未知" || region == "未标注") "未标注" else region
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)

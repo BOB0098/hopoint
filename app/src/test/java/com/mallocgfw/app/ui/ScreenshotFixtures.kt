@@ -9,6 +9,7 @@ import com.android.resources.NightMode
 import com.mallocgfw.app.core.AppController
 import com.mallocgfw.app.model.AppSettings
 import com.mallocgfw.app.model.AppStateStore
+import com.mallocgfw.app.model.ImportParser
 import com.mallocgfw.app.xray.GeoDataSnapshot
 import com.mallocgfw.app.model.RuleSourceItem
 import com.mallocgfw.app.model.RuleSourceKind
@@ -89,6 +90,10 @@ internal object ScreenshotFixtures {
     fun sampleSections(): List<ServerSection> = listOf(
         ServerSection(group = sampleGroup(), servers = sampleNodes()),
     )
+
+    /** Manual (Local-group) nodes, for the Settings → 手动节点 screen. */
+    fun sampleLocalNodes(): List<ServerNode> =
+        sampleNodes().map { it.copy(groupId = ImportParser.LOCAL_GROUP_ID, subscription = "Local") }
 
     fun sampleSubscriptions(): List<SubscriptionItem> = listOf(
         SubscriptionItem(

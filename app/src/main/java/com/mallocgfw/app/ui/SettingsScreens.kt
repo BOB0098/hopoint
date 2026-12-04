@@ -723,6 +723,9 @@ internal fun AdvancedSettingsScreen(
     onOpenMcp: () -> Unit,
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
+    /** Manual (Local-group) nodes; the row opens Settings → 手动节点. */
+    manualNodeCount: Int = 0,
+    onOpenManualNodes: () -> Unit = {},
 ) {
     var showDnsDialog by rememberSaveable { mutableStateOf(false) }
     var showQuickTileDialog by rememberSaveable { mutableStateOf(false) }
@@ -810,6 +813,25 @@ internal fun AdvancedSettingsScreen(
                     actionText = if (syncInFlight) "同步中" else "同步",
                     onAction = onSyncNow,
                     actionEnabled = !syncInFlight,
+                )
+            }
+        }
+        item(key = "advanced-manual-nodes") {
+            // Manual nodes moved out of the Nodes page (user decision
+            // 2026-12-04): the Nodes page shows subscription groups only,
+            // and hand-added nodes live here as their own entry, so the
+            // page stays clean for subscription-only users. The count
+            // keeps the row honest about what is waiting inside.
+            SettingsGroup(title = uiText("节点", "Nodes", "Узлы"), contentPadding = SettingsRowGroupPadding) {
+                SettingActionRow(
+                    title = uiText("手动节点", "Manual nodes", "Узлы вручную"),
+                    subtitle = if (manualNodeCount > 0) {
+                        uiText("共 $manualNodeCount 个手动节点。", "$manualNodeCount manual nodes.", "Узлов вручную: $manualNodeCount.")
+                    } else {
+                        uiText("还没有手动节点，点进入添加。", "No manual nodes yet — tap to add one.", "Пока нет узлов, добавленных вручную.")
+                    },
+                    actionText = uiText("进入", "Open", "Открыть"),
+                    onAction = onOpenManualNodes,
                 )
             }
         }

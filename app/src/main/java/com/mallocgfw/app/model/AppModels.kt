@@ -36,6 +36,7 @@ enum class AppScreen {
     PreProxyNodePicker,
     LogViewer,
     LocalNodeBuilder,
+    ManualNodes,
     AutoSelect,
 }
 
