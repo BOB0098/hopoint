@@ -10,7 +10,6 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.clip
 import androidx.compose.foundation.horizontalScroll
 import com.mallocgfw.app.model.FakeRepository
 import androidx.compose.runtime.saveable.rememberSaveable
