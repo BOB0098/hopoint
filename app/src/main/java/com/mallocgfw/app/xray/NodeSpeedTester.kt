@@ -30,7 +30,7 @@ import kotlinx.coroutines.withContext
  * parallelism (S4 as specified assumed the mutex was the bottleneck;
  * it is not — see HIDDIFY-SPEED-B-LOG). Real parallel downloads need
  * a Go-side change to `DownloadSpeed` first; until then the S4 win is
- * the 1 MB default, which makes the serial default round far cheaper.
+ * the 5 MB default, which makes the serial default round far cheaper.
  */
 object NodeSpeedTester {
     const val DURATION_MS = 10_000L

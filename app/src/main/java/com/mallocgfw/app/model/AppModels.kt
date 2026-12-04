@@ -589,7 +589,7 @@ data class AppSettings(
  * parity — supersedes the 2026-12-04 12:22 decision for 5 MB); each
  * node is capped at ~10 s anyway, so 1 MB still ranks download speed;
  * the dialog and Settings still offer up to 100 MB. */
-const val DEFAULT_SPEED_TEST_SIZE_MB = 1
+const val DEFAULT_SPEED_TEST_SIZE_MB = 5
 val SpeedTestSizeOptionsMb = listOf(1, 5, 10, 25, 50, 100)
 
 /** Delay test defaults (a8): the probe address and per-request timeout. */

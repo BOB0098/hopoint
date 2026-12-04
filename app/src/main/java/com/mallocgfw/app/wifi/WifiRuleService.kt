@@ -276,6 +276,13 @@ class WifiRuleService : Service() {
             event(tr("离开家里的 Wi-Fi，但还没有 VPN 权限：请打开落点连接一次", "Left home Wi-Fi, but the VPN permission is missing: open Hopoint and connect once", "Вне домашней сети, но нет разрешения VPN: откройте Hopoint и подключитесь"))
             return
         }
+        // Another app's VPN owns the slot: stand down, don't fight it. No
+        // retry — the next zone change re-evaluates. The beginConnect guard
+        // is the second net for the race between this check and establish().
+        if (VpnServiceController.isAnotherVpnActive(context)) {
+            event(tr("检测到已有 VPN 在运行，跳过本次自动连接", "Another VPN is already running — skipping this automatic connect", "Обнаружен другой активный VPN — автоматическое подключение пропущено"))
+            return
+        }
         val serverId = listOf(state.settings.lastConnectedServerId, state.selectedServerId)
             .firstOrNull { id -> id.isNotBlank() && state.servers.any { it.id == id } }
             ?: state.servers.firstOrNull()?.id
@@ -283,7 +290,7 @@ class WifiRuleService : Service() {
             event(tr("离开家里的 Wi-Fi，但没有可用节点", "Left home Wi-Fi, but there's no node to connect to", "Вне домашней сети, но нет узла для подключения"))
             return
         }
-        AppController.connect(serverId).onSuccess { server ->
+        AppController.connect(serverId, automatic = true).onSuccess { server ->
             event(
                 if (wifiName != null) {
                     tr("在「$wifiName」，已自动连接 ${server.name}", "On “$wifiName”: connected to ${server.name}", "Сеть «$wifiName»: подключено к ${server.name}")

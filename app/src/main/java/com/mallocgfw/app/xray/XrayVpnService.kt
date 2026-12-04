@@ -176,7 +176,7 @@ class XrayVpnService : VpnService() {
             }
         } ?: return
         AppLogManager.append(applicationContext, TAG, "Tailscale 已就绪，正在重新连接以加载 Tailnet 分流")
-        startService(connectIntent(applicationContext, serverId))
+        startService(connectIntent(applicationContext, serverId, automatic = true))
     }
 
     /** Real resolver behind the MagicDNS address of the current tunnel, or null. */
@@ -234,7 +234,7 @@ class XrayVpnService : VpnService() {
         if (!AppController.load(applicationContext).settings.tailscaleEnabled) return
         tailscaleRecoveryTimes.addLast(now)
         AppLogManager.append(applicationContext, TAG, "Tailscale 进程已退出，正在重新连接以恢复 Tailnet 分流")
-        startService(connectIntent(applicationContext, serverId))
+        startService(connectIntent(applicationContext, serverId, automatic = true))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -247,6 +247,7 @@ class XrayVpnService : VpnService() {
                 // Redelivered after the system killed the process: nobody is
                 // watching, so a failed start is retried like a dropped tunnel.
                 systemStarted = flags and START_FLAG_REDELIVERY != 0,
+                automatic = intent.getBooleanExtra(EXTRA_AUTOMATIC, false),
             )
 
             // The system starts the VPN itself for Always-on (at boot, after an
@@ -375,7 +376,10 @@ class XrayVpnService : VpnService() {
         // Connected/Connecting state, ask it to redeliver the original
         // ACTION_CONNECT intent so we can re-establish the tunnel. Manual
         // disconnects call stopSelf() which clears the redelivered intent,
-        // so REDELIVER never replays an unwanted disconnect.
+        // so REDELIVER never replays an unwanted disconnect. Redelivery
+        // still passes the beginConnect guard: if another app's VPN owns
+        // the slot by then, the redelivered connect stands down instead
+        // of fighting for it (see VPN-REOPEN-DIAGNOSIS §2).
         return START_REDELIVER_INTENT
     }
 
@@ -776,7 +780,7 @@ class XrayVpnService : VpnService() {
                 withContext(Dispatchers.Main) {
                     if (isCurrentRoute(serverId, generation)) {
                         AppLogManager.append(applicationContext, TAG, "流媒体规则已下载，重连以应用")
-                        startService(connectIntent(applicationContext, serverId).putExtra(EXTRA_KEEP_FAILOVER, true))
+                        startService(connectIntent(applicationContext, serverId, automatic = true).putExtra(EXTRA_KEEP_FAILOVER, true))
                     } else {
                         AppLogManager.append(applicationContext, TAG, "流媒体规则已下载，但线路已变更，不再重连（下次连接时生效）")
                     }
@@ -803,7 +807,7 @@ class XrayVpnService : VpnService() {
             com.mallocgfw.app.core.StateOps.RemovalEffect.None -> false
             is com.mallocgfw.app.core.StateOps.RemovalEffect.Reconnect -> {
                 AppLogManager.append(applicationContext, TAG, "连接期间节点已删除：${effect.message}")
-                startService(connectIntent(applicationContext, effect.server.id).putExtra(EXTRA_KEEP_FAILOVER, true))
+                startService(connectIntent(applicationContext, effect.server.id, automatic = true).putExtra(EXTRA_KEEP_FAILOVER, true))
                 true
             }
             is com.mallocgfw.app.core.StateOps.RemovalEffect.Disconnect -> {
@@ -817,6 +821,15 @@ class XrayVpnService : VpnService() {
     /**
      * Starts a connection to [serverId]: an ACTION_CONNECT from the app, or the
      * system starting the VPN (Always-on, see [alwaysOnServerId]).
+     *
+     * Automatic connects ([automatic], or [systemStarted] redelivery /
+     * Always-on) stand down when another app's VPN owns the slot:
+     * establishing ours would tear it down, and no peer client fights for
+     * the slot. Manual connects (power button, tapping a node, the quick
+     * tile, MCP) always go through — the tap itself is the takeover
+     * intent. This is the chokepoint: every automatic path funnels through
+     * here, so a new one cannot leak past the guard the way the Wi-Fi rule
+     * did (see VPN-REOPEN-DIAGNOSIS).
      */
     private fun beginConnect(
         serverId: String,
@@ -825,9 +838,38 @@ class XrayVpnService : VpnService() {
         autoRetry: Boolean = false,
         /** Started by the system (Always-on, redelivery), not from the app's screens. */
         systemStarted: Boolean = false,
+        /** Not started by the user tapping something: a rule, a boot restore, or an internal reconnect. */
+        automatic: Boolean = false,
     ) {
         publishDisconnectedOnDestroy = false
         destroyMessage = null
+        // Chokepoint guard: an automatic connect must never tear another
+        // app's VPN down. Manual connects skip this — the user just tapped.
+        // NOTE: this cannot use isAnotherVpnActive(): that returns false
+        // whenever our service instance exists, and by onStartCommand it
+        // always does — so it could never fire here. The raw TRANSPORT_VPN
+        // check is correct instead, gated on our own tunnel not being up:
+        // vpnInterface != null means the active VPN is ours (a reconnect
+        // while connected, e.g. Tailscale / DNS), null means any active VPN
+        // network belongs to someone else.
+        if ((systemStarted || automatic) && vpnInterface == null &&
+            VpnServiceController.isSystemVpnNetworkActive(applicationContext)
+        ) {
+            val message = tr(
+                "检测到已有 VPN 在运行，跳过本次自动连接。",
+                "Another VPN is already running — skipping this automatic connect.",
+                "Обнаружен другой активный VPN — автоматическое подключение пропущено.",
+            )
+            AppLogManager.append(applicationContext, TAG, message)
+            VpnRuntimeStore.reset(
+                applicationContext,
+                status = ConnectionStatus.Disconnected,
+                activeServerId = null,
+                message = message,
+            )
+            stopSelf(lastStartId)
+            return
+        }
         val serverId = if (keepFailover) serverId else autoPickBeforeConnect(serverId)
         val generation = newRouteGeneration()
         if (!autoRetry) autoReconnectAttempts = 0
@@ -968,7 +1010,7 @@ class XrayVpnService : VpnService() {
                     return@withContext
                 }
                 startService(
-                    connectIntent(applicationContext, serverId)
+                    connectIntent(applicationContext, serverId, automatic = true)
                         .putExtra(EXTRA_KEEP_FAILOVER, true)
                         .putExtra(EXTRA_AUTO_RETRY, true),
                 )
@@ -1064,7 +1106,7 @@ class XrayVpnService : VpnService() {
                 "网络已切换，系统 DNS 由 $previous 变为 $current，正在重连以更新 DNS",
             )
             tunnelSystemDns = current
-            startService(connectIntent(applicationContext, serverId).putExtra(EXTRA_KEEP_FAILOVER, true))
+            startService(connectIntent(applicationContext, serverId, automatic = true).putExtra(EXTRA_KEEP_FAILOVER, true))
         }
     }
 
@@ -1844,6 +1886,7 @@ class XrayVpnService : VpnService() {
         private const val EXTRA_SERVER_ID = "extra_server_id"
         private const val EXTRA_KEEP_FAILOVER = "extra_keep_failover"
         private const val EXTRA_AUTO_RETRY = "extra_auto_retry"
+        private const val EXTRA_AUTOMATIC = "extra_automatic"
 
         /** Pauses before each automatic reconnect; their number is the number of attempts. */
         private val AUTO_RECONNECT_DELAYS_MS = listOf(2_000L, 5_000L, 10_000L)
@@ -1917,10 +1960,17 @@ class XrayVpnService : VpnService() {
             return service.protect(socket)
         }
 
-        fun connectIntent(context: Context, serverId: String): Intent {
+        /**
+         * [automatic]: not started by the user tapping something — a rule, a
+         * boot restore, a redelivery, or an internal reconnect. Automatic
+         * connects stand down when another app's VPN owns the slot (see
+         * [XrayVpnService.beginConnect]); manual connects always go through.
+         */
+        fun connectIntent(context: Context, serverId: String, automatic: Boolean = false): Intent {
             return Intent(context, XrayVpnService::class.java).apply {
                 action = ACTION_CONNECT
                 putExtra(EXTRA_SERVER_ID, serverId)
+                putExtra(EXTRA_AUTOMATIC, automatic)
             }
         }
 

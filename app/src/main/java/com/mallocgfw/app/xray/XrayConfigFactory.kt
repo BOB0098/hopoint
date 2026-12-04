@@ -989,7 +989,12 @@ object XrayConfigFactory {
             // other two Hiddify strategies had no native equivalent and
             // ran as random, so they were removed, not hidden.
             put("strategy", JSONObject().put("type", "roundRobin"))
-            put("fallbackTag", KeepTopPool.memberTag(0))
+            // No fallbackTag on purpose: a non-empty one makes xray-core
+            // require the "observatory" feature at startup, which this app
+            // never generates, so core.New fails ("not all dependencies are
+            // resolved.") and the VPN never starts. The pool always has
+            // >= 2 members and the selector matches them exactly, so the
+            // fallback could never trigger anyway. Do not re-add.
         },
     )
 

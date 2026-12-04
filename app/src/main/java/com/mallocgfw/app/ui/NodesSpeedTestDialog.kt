@@ -44,33 +44,41 @@ private val tabularNums = TextStyle(fontFeatureSettings = "tnum")
  * Speed-test dialog (peer research §5 pattern 2, Hiddify
  * `lib/features/proxy/widget/upload_test_dialog.dart` — the only one of
  * the three researched apps that shows the traffic cost before testing):
- * three segmented groups — test type, data per proxy, which proxies —
- * plus a live cost-estimate card and Cancel / Start via [ChoiceDialogFrame].
+ * two segmented groups — data per proxy, which proxies — plus a live
+ * cost-estimate card and Cancel / Start via [ChoiceDialogFrame].
  *
- * Mapped onto the real engine: latency is NodeLatencyTester (one tiny
- * probe request per node, no data size); download is NodeSpeedTester (up
- * to [sizeMb] per node, 10 s max — [com.mallocgfw.app.xray.NodeSpeedTester.DURATION_MS]).
+ * Download-only since 2026-12-04 (user feedback): latency has its own
+ * entry — the top-bar bolt tests the current group in one tap — so the
+ * dialog no longer offers a test-type choice. Mapped onto the real
+ * engine: download is NodeSpeedTester (up to [sizeMb] per node, 10 s
+ * max — [com.mallocgfw.app.xray.NodeSpeedTester.DURATION_MS]).
  *
  * Two documented deviations from Hiddify:
  * - No upload option: the engine has no upload test, so "上传" is not
- *   offered. Hiddify offers download / upload / both; Hopoint offers
- *   latency / download / both instead.
+ *   offered.
  * - Sizes are the real [SpeedTestSizeOptionsMb] filtered to ≤ 50 MB
- *   (1/5/10/25/50): 1 MB is the default since 2026-12-04
- *   (user-confirmed, Hiddify parity); 100 MB is left in Settings only.
+ *   (1/5/10/25/50): 5 MB is the default since 2026-12-04
+ *   (user decision, replacing the 1 MB Hiddify-parity default: 1 MB
+ *   measures mostly connection noise on fast nodes — a fast node
+ *   finishes in ~0.3 s — while 5 MB separates fast from slow; 20
+ *   nodes cost at most 100 MB). 100 MB is left in Settings only.
  * - Downloads are strictly serial, one node after another: the probe
  *   core holds one lock per download (see [com.mallocgfw.app.xray.NodeSpeedTester]),
- *   so the estimate below uses the serial 12 s/node formula — it is
- *   the real wall-clock math, not a placeholder.
+ *   so the estimate below is serial wall-clock math, not a placeholder.
  *
  * Scope ranks by the latest latency results (only `latencyMs > 0 &&
  * stable` nodes count, so "最快 N 个" never picks an untested node).
- * The estimate is computed ONLY from the real selections: downloads run
- * one after another, each at most [sizeMb] and ~10 s (12 s per node incl.
- * overhead, the same formula the old group download dialog used);
- * latency is one small request per node — no MB number is claimed for it.
+ * The estimate is computed ONLY from the nodes that will actually run:
+ * nodes whose download was tested in the last 15 minutes are skipped
+ * unless "重测已测节点" is on (S8 — the engine partitions the same way
+ * in testGroupDownload, so the dialog count and the real run agree).
+ * Traffic is the upper bound (to-test count × [sizeMb]; failed nodes
+ * download less); time sums one term per node to test — size ÷ that
+ * node's last measured downloadBps, capped at 10 s per node, 10 s for
+ * never-measured nodes (at least 1 s each: a download never takes 0 s).
  * When the download total reaches 500 MB the estimate turns [Warning]
- * orange (research requirement).
+ * orange (research requirement). When nothing will run, the estimate
+ * says so and Start is disabled instead of showing a fake cost.
  *
  * The segments use the shared [SegmentedControl] from CommonComponents
  * (selected segment filled Primary with AccentContentColor text,
@@ -83,14 +91,10 @@ internal fun NodesSpeedTestDialog(
     sizeMb: Int,
     onSizeChange: (Int) -> Unit,
     onClearResults: (() -> Unit)?,
-    /** S8: the Boolean is forceRetest — the dialog's "强制全测". */
-    onTestLatency: (List<String>, Boolean) -> Unit,
-    onTestDownload: (groupId: String, nodeIds: List<String>) -> Unit,
+    /** Download run: group id (progress-display key), the ids that will
+     * actually run, and the S8 forceRetest flag ("重测已测节点"). */
+    onTestDownload: (groupId: String, nodeIds: List<String>, forceRetest: Boolean) -> Unit,
     onDismiss: () -> Unit,
-    /** Opening test type. Callers preset it (the top-bar "下载测试"
-     * button opens on download); the key resets the choice when the
-     * preset changes, and the user can still switch inside the dialog. */
-    initialTestType: String = "latency",
     /**
      * F7 (Hiddify HISTORY.md v5.9.9): long-press the dialog title to open
      * the speed-test settings. Default no-op keeps the screenshot tests
@@ -103,23 +107,21 @@ internal fun NodesSpeedTestDialog(
      * row (D track wires `settingsMode = true`). No test runs: "开始测试"
      * is hidden, the primary button is "完成" (saves the size default and
      * closes) and the secondary is "关闭". Only the per-proxy size is
-     * editable here — test type and scope are per-run choices, not
-     * persisted defaults, so they (and the cost estimate and the
-     * clear-results row, which both describe a test run) are hidden.
+     * editable here — scope is a per-run choice, not a persisted
+     * default, so it (and the cost estimate and the clear-results row,
+     * which both describe a test run) are hidden.
      * Default false keeps every normal call compiling unchanged.
      */
     settingsMode: Boolean = false,
 ) {
     val byLatency = remember(nodes) { nodes.filter { it.latencyMs > 0 && it.stable }.sortedBy { it.latencyMs } }
-    // Dialog choice survives rotation (scan 1.13). Default is latency-only
-    // (user decision 2026-12-04): the first Start costs almost no data;
-    // download is an explicit choice. The one-tap bolt is the FlClash
-    // path for latency; this dialog is the Hiddify path for download.
-    var testType by rememberSaveable(initialTestType) { mutableStateOf(initialTestType) }
+    // Download-only since 2026-12-04 (user feedback): latency has its own
+    // entry — the top-bar bolt tests the current group in one tap — so
+    // there is no test-type choice left in this dialog.
     var chosenSizeMb by rememberSaveable(sizeMb) { mutableStateOf(sizeMb) }
     // Default scope follows what is actually available, fastest-first:
     // "top20" when at least 20 nodes have a latency result (the
-    // recommended first-run scope: 20 nodes x 1 MB = ~20 MB, well under
+    // recommended first-run scope: 20 nodes x 5 MB = ~100 MB, well under
     // the 500 MB warning), then "top10" / "top5", otherwise "all".
     // (The screenshot draft defaulted to "top10" whenever the list had
     // more than 10 nodes, even with fewer than 10 tested — then no segment
@@ -153,21 +155,44 @@ internal fun NodesSpeedTestDialog(
         "top20" -> byLatency.take(20)
         else -> nodes
     }
-    val includesDownload = testType != "latency"
-    val includesLatency = testType != "download"
-    val downloadBytes = chosen.size.toLong() * chosenSizeMb * 1024L * 1024L
-    val downloadMinutes = (chosen.size * 12 + 59) / 60
-    // S8: off by default — nodes tested in the last 15 minutes are
-    // skipped (the engine filters them in testGroupLatency). The count
-    // below tells the user how many of the chosen nodes that is, so the
-    // estimate stays honest about what will actually run.
+    // S8: off by default — nodes whose download was tested in the last
+    // 15 minutes are skipped (the engine partitions the same way in
+    // testGroupDownload, so this count is what will really be skipped).
+    // "实际要测" is the chosen list minus those — the estimate below is
+    // computed from it only, never from the chosen count.
     var forceRetest by rememberSaveable { mutableStateOf(false) }
-    val recentlyTestedCount = remember(chosen) {
-        val cutoff = System.currentTimeMillis() - LATENCY_RECENT_SKIP_MS
-        chosen.count { it.latencyTestedAtMs > cutoff }
+    val toTest = remember(chosen, forceRetest) {
+        if (forceRetest) {
+            chosen
+        } else {
+            val cutoff = System.currentTimeMillis() - LATENCY_RECENT_SKIP_MS
+            chosen.filter { it.downloadTestedAtMs <= cutoff }
+        }
+    }
+    val skippedCount = chosen.size - toTest.size
+    val sizeBytes = chosenSizeMb.toLong() * 1024L * 1024L
+    // Upper bound: failed nodes download less than the full size.
+    val downloadBytes = toTest.size.toLong() * sizeBytes
+    // Serial wall-clock math, one term per node that will actually run:
+    // size ÷ that node's last measured download speed, capped at the
+    // 10 s download window (NodeSpeedTester.DURATION_MS); never-measured
+    // nodes count 10 s, and no node counts 0 s (a download never takes
+    // 0 s — the 1 s floor is the handshake/setup).
+    val estimateSeconds = toTest.sumOf { node ->
+        if (node.downloadBps > 0) {
+            minOf(sizeBytes / node.downloadBps, 10L).coerceAtLeast(1L)
+        } else {
+            10L
+        }
+    }
+    val estimateTimeText = if (estimateSeconds < 60) {
+        uiText("约 $estimateSeconds 秒", "about $estimateSeconds s", "~$estimateSeconds с")
+    } else {
+        val minutes = (estimateSeconds + 59) / 60
+        uiText("约 $minutes 分钟", "about $minutes min", "~$minutes мин")
     }
     // Research §4.5: the estimate turns warning orange at ≥ 500 MB.
-    val estimateOverBudget = includesDownload && downloadBytes >= 500L * 1024L * 1024L
+    val estimateOverBudget = downloadBytes >= 500L * 1024L * 1024L
     ChoiceDialogFrame(
         icon = Icons.Rounded.Speed,
         title = uiText("测速", "Test nodes", "Проверить узлы"),
@@ -177,7 +202,10 @@ internal fun NodesSpeedTestDialog(
             uiText("先看清要花多少流量，再开始。", "See the data cost before you start.", "Сначала посмотрите, сколько трафика уйдёт.")
         },
         note = null,
-        canSave = if (settingsMode) true else chosen.isNotEmpty(),
+        // Nothing will actually run (everything recently download-tested
+        // and no retest): Start stays disabled instead of showing a
+        // fake cost — see the estimate card below.
+        canSave = if (settingsMode) true else toTest.isNotEmpty(),
         saveText = if (settingsMode) {
             uiText("完成", "Done", "Готово")
         } else {
@@ -192,60 +220,39 @@ internal fun NodesSpeedTestDialog(
                 // G1: only the size default is persisted; no test runs.
                 if (chosenSizeMb != sizeMb) onSizeChange(chosenSizeMb)
                 onDismiss()
-            } else {
-                if (includesDownload && chosenSizeMb != sizeMb) onSizeChange(chosenSizeMb)
-                if (includesLatency) onTestLatency(chosen.map { it.id }, forceRetest)
-                if (includesDownload) {
-                    // The engine's download entry is per-group; the flat list
-                    // has no group, so the first chosen node's group is the
-                    // progress-display key (the test itself runs on the ids).
-                    val groupId = chosen.firstOrNull()?.groupId.orEmpty()
-                    onTestDownload(groupId, chosen.map { it.id })
-                }
+            } else if (toTest.isNotEmpty()) {
+                if (chosenSizeMb != sizeMb) onSizeChange(chosenSizeMb)
+                // The engine's download entry is per-group; the flat list
+                // has no group, so the first node to test's group is the
+                // progress-display key (the test itself runs on the ids).
+                // Only the nodes that will actually run are passed —
+                // the recently-tested ones stay out, exactly as estimated.
+                val groupId = toTest.firstOrNull()?.groupId.orEmpty()
+                onTestDownload(groupId, toTest.map { it.id }, forceRetest)
             }
         },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
-            // G1 settings mode: test type and scope are per-run choices,
-            // not persisted defaults — only the size section shows.
-            if (!settingsMode) {
-                Text(
-                    text = uiText("测试项目", "What to test", "Что проверять"),
-                    color = TextPrimary,
-                    fontSize = TypeScale.Body,
-                    lineHeight = TypeScale.BodyLine,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                SegmentedControl(
-                    options = listOf(
-                        "latency" to uiText("延迟", "Latency", "Задержка"),
-                        "download" to uiText("下载速度", "Download", "Загрузка"),
-                        "both" to uiText("两者", "Both", "Оба"),
-                    ),
-                    selected = testType,
-                    onSelect = { testType = it },
-                )
-            }
-            if (settingsMode || includesDownload) {
-                Text(
-                    text = uiText("每代理数据量", "Data per proxy", "Трафик на прокси"),
-                    color = TextPrimary,
-                    fontSize = TypeScale.Body,
-                    lineHeight = TypeScale.BodyLine,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                SegmentedControl(
-                    options = sizeOptions.map { it to uiText("$it MB") },
-                    selected = chosenSizeMb,
-                    onSelect = { chosenSizeMb = it },
-                )
-            }
+            // G1 settings mode: scope is a per-run choice, not a persisted
+            // default — only the size section shows.
+            Text(
+                text = uiText("每代理数据量", "Data per proxy", "Трафик на прокси"),
+                color = TextPrimary,
+                fontSize = TypeScale.Body,
+                lineHeight = TypeScale.BodyLine,
+                fontWeight = FontWeight.SemiBold,
+            )
+            SegmentedControl(
+                options = sizeOptions.map { it to uiText("$it MB") },
+                selected = chosenSizeMb,
+                onSelect = { chosenSizeMb = it },
+            )
             if (settingsMode) {
                 Text(
                     text = uiText(
-                        "测试项目与范围每次测速时再选，这里只改每代理数据量默认值。",
-                        "Test type and scope are picked per test; only the per-proxy data default changes here.",
-                        "Тип проверки и охват выбираются при каждой проверке; здесь меняется только объём данных на прокси по умолчанию.",
+                        "范围每次测速时再选，这里只改每代理数据量默认值。",
+                        "Scope is picked per test; only the per-proxy data default changes here.",
+                        "Охват выбирается при каждой проверке; здесь меняется только объём данных на прокси по умолчанию.",
                     ),
                     color = TextSecondary,
                     fontSize = TypeScale.Meta,
@@ -302,21 +309,25 @@ internal fun NodesSpeedTestDialog(
                     lineHeight = TypeScale.MetaLine,
                 )
             }
-            // S8: "强制全测" — off by default, the engine skips nodes
-            // tested in the last 15 minutes. The shared SettingToggleRow
+            // S8: "重测已测节点" — off by default, the engine skips nodes
+            // whose download was tested in the last 15 minutes (same
+            // window as the latency path). The shared SettingToggleRow
             // keeps the switch semantics (role + state) in one place.
+            // Scope ("全部" / fastest-N) is which nodes; this switch is
+            // whether recently-tested ones run again — different axes,
+            // so both stay (user question 2026-12-04).
             SettingToggleRow(
-                title = uiText("强制全测", "Force full test", "Принудительная проверка"),
-                subtitle = uiText("忽略 15 分钟内已测的节点，全部重测", "Retest every node, ignoring results from the last 15 minutes", "Проверить все узлы заново, игнорируя результаты за последние 15 минут"),
+                title = uiText("重测已测节点", "Retest tested nodes", "Перепроверить проверенные"),
+                subtitle = uiText("包括 15 分钟内已测过的节点，全部重测", "Include nodes tested in the last 15 minutes — retest them all", "Включая узлы, проверенные за последние 15 минут, — проверить все заново"),
                 checked = forceRetest,
                 onToggle = { forceRetest = !forceRetest },
             )
-            if (!forceRetest && recentlyTestedCount > 0) {
+            if (!forceRetest && skippedCount > 0) {
                 Text(
                     text = uiText(
-                        "其中 $recentlyTestedCount 个 15 分钟内已测过，将跳过",
-                        "$recentlyTestedCount of these were tested in the last 15 minutes and will be skipped",
-                        "Из них $recentlyTestedCount уже проверялись за последние 15 минут и будут пропущены",
+                        "其中 $skippedCount 个 15 分钟内已测过，将跳过",
+                        "$skippedCount of these were tested in the last 15 minutes and will be skipped",
+                        "Из них $skippedCount уже проверялись за последние 15 минут и будут пропущены",
                     ),
                     color = TextSecondary,
                     fontSize = TypeScale.Meta,
@@ -333,9 +344,10 @@ internal fun NodesSpeedTestDialog(
                 verticalArrangement = Arrangement.spacedBy(Spacing.TightGap),
             ) {
                 Text(
-                    text = when {
-                        includesDownload -> uiText("≈ ${formatByteCount(downloadBytes)} · 约 $downloadMinutes 分钟", "≈ ${formatByteCount(downloadBytes)} · about $downloadMinutes min", "≈ ${formatByteCount(downloadBytes)} · ~$downloadMinutes мин")
-                        else -> uiText("几乎不耗流量", "Almost no data", "Почти без трафика")
+                    text = if (toTest.isEmpty()) {
+                        uiText("将全部跳过，无需测试", "All will be skipped — nothing to test", "Всё будет пропущено — проверять нечего")
+                    } else {
+                        uiText("最多 ${formatByteCount(downloadBytes)} · $estimateTimeText", "Up to ${formatByteCount(downloadBytes)} · $estimateTimeText", "До ${formatByteCount(downloadBytes)} · $estimateTimeText")
                     },
                     color = if (estimateOverBudget) Warning else TextPrimary,
                     fontSize = TypeScale.CardTitle,
@@ -344,21 +356,17 @@ internal fun NodesSpeedTestDialog(
                     style = tabularNums,
                 )
                 Text(
-                    text = when {
-                        includesDownload && includesLatency -> uiText(
-                            "${chosen.size} 个代理：下载一个接一个，各最多 $chosenSizeMb MB、约 10 秒，另加延迟检测（每次一个小请求）。不支持的节点会跳过。",
-                            "${chosen.size} proxies: downloads run one after another, each at most $chosenSizeMb MB in about 10 s, plus a latency probe (one small request each). Unsupported nodes are skipped.",
-                            "${chosen.size} прокси: загрузки идут одна за другой, до $chosenSizeMb МБ (~10 с) каждая, плюс проверка задержки (один маленький запрос). Неподдерживаемые пропускаются.",
+                    text = if (toTest.isEmpty()) {
+                        uiText(
+                            "这 ${chosen.size} 个代理 15 分钟内都已测过下载，打开“重测已测节点”可全部重测。",
+                            "All ${chosen.size} proxies had their download tested in the last 15 minutes; turn on “Retest tested nodes” to test them all.",
+                            "Все ${chosen.size} прокси уже проверялись на загрузку за последние 15 минут; включите «Перепроверить проверенные», чтобы проверить все заново.",
                         )
-                        includesDownload -> uiText(
-                            "${chosen.size} 个代理，下载一个接一个，各最多 $chosenSizeMb MB、约 10 秒。不支持的节点会跳过。",
-                            "${chosen.size} proxies, downloads run one after another, each at most $chosenSizeMb MB in about 10 s. Unsupported nodes are skipped.",
-                            "${chosen.size} прокси, загрузки одна за другой, до $chosenSizeMb МБ (~10 с) каждая. Неподдерживаемые пропускаются.",
-                        )
-                        else -> uiText(
-                            "${chosen.size} 个代理，每次一个小请求测延迟。",
-                            "${chosen.size} proxies, one small request each for latency.",
-                            "${chosen.size} прокси, по одному маленькому запросу на задержку.",
+                    } else {
+                        uiText(
+                            "${toTest.size} 个代理，下载一个接一个，各最多 $chosenSizeMb MB、单节点最多 10 秒；时间按各节点上次测到的速度估算，没测过速度的按 10 秒算。不支持的节点会跳过。",
+                            "${toTest.size} proxies, downloads run one after another, each at most $chosenSizeMb MB and at most 10 s per node; time is estimated from each node's last measured speed (10 s for unmeasured ones). Unsupported nodes are skipped.",
+                            "${toTest.size} прокси, загрузки одна за другой, до $chosenSizeMb МБ и не более 10 с на узел; время оценено по последней измеренной скорости каждого узла (10 с для непроверенных). Неподдерживаемые пропускаются.",
                         )
                     },
                     color = TextSecondary,

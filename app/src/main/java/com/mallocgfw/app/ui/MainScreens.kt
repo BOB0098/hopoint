@@ -3,7 +3,6 @@ package com.mallocgfw.app.ui
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -23,8 +22,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Apps
-import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
@@ -44,10 +41,8 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Favorite
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PowerSettingsNew
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
@@ -144,8 +139,6 @@ internal fun HomeScreen(
     vpnSnapshot: VpnRuntimeSnapshot,
     proxyMode: ProxyMode,
     currentServer: ServerNode?,
-    pendingServer: ServerNode?,
-    focusPendingSwitchNonce: Int,
     coreVersion: String?,
     latencyTesting: Boolean,
     /** S3: the current node's probe has run 1 s without answering yet. */
@@ -157,7 +150,6 @@ internal fun HomeScreen(
     // retest reuses the latency test. Null until wired at the call site.
     onSwitchToFastest: ((String) -> Unit)? = null,
     onRetestNode: ((String) -> Unit)? = null,
-    onOpenServers: () -> Unit,
     onOpenNodeDetail: () -> Unit,
     onOpenStats: () -> Unit = {},
     onOpenImport: () -> Unit,
@@ -165,7 +157,6 @@ internal fun HomeScreen(
     // updateProxyMode (reconnects a running VPN); a plain state write
     // would leave the running tunnel on the old mode.
     onSelectProxyMode: (ProxyMode) -> Unit = {},
-    onOpenSubscriptions: () -> Unit = {},
     // TOP-1 Smart Routing: the switches write through MallocGfwApp's
     // toggleRuleSourceEnabled / updateDnsSettings (same paths the Rules and
     // Settings pages use); the sheet never writes state itself.
@@ -180,8 +171,10 @@ internal fun HomeScreen(
 ) {
     // W3 simplify/home (research §7 items 4, 9; §2.2, §5.3/§5.4): Home is
     // FlClash's five phone-default dashboard cards, in FlClash's order
-    // (config.dart:199-211) — current outbound (with the start button),
-    // network speed, outbound mode, subscription, proxy groups. The VPN
+    // (config.dart:199-211) — minus the subscription and proxy-groups
+    // cards, removed 2026-12-04 as redundant with the 配置/节点 tabs
+    // (same pages, same info, one tap away): current outbound (with the
+    // start button), network speed, outbound mode. The VPN
     // switch and the diagnostic cards (service status, connection stats,
     // memory, intranet IP) do not appear by default; Hopoint has no
     // dashboard editor, so there is no path that adds them on first run —
@@ -197,7 +190,6 @@ internal fun HomeScreen(
     // its key ("home-current-outbound") from what it can hide or reorder.
     // There is no removal toggle for it anywhere in the app.
     val subscriptions: List<SubscriptionItem> by AppStateView { it.subscriptions }
-    val serverGroups: List<ServerGroup> by AppStateView { it.serverGroups }
     val servers: List<ServerNode> by AppStateView { it.servers }
     // The quick-settings sheet's two switches write plain settings, the
     // same copy the Settings screen writes (MallocGfwApp onAutoReconnect /
@@ -270,21 +262,6 @@ internal fun HomeScreen(
         ConnectionStatus.Disconnected -> uiText("等待连接")
     }
 
-    LaunchedEffect(focusPendingSwitchNonce, pendingServer?.id) {
-        if (focusPendingSwitchNonce == 0 || pendingServer == null) return@LaunchedEffect
-        // The pending banner lives in the current-outbound card, item 0
-        // (was index 3 before the home was restructured into five cards).
-        val cardIndex = 0
-        listState.animateScrollToItem(cardIndex)
-        val cardInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == cardIndex } ?: return@LaunchedEffect
-        val viewportHeight = listState.layoutInfo.viewportEndOffset - listState.layoutInfo.viewportStartOffset
-        val desiredTop = (viewportHeight * 0.18f).toInt()
-        val delta = cardInfo.offset - desiredTop
-        if (delta != 0) {
-            listState.animateScrollBy(delta.toFloat())
-        }
-    }
-
     // §7 item 8: with no connection the speed card shows its idle state,
     // not zeros dressed as data — "—" instead of "0 B/s", with the
     // "等待连接" subtitle the disconnected branch above already computes.
@@ -328,18 +305,13 @@ internal fun HomeScreen(
                     onToggleConnection = onToggleConnection,
                 )
                 SectionLabel("当前节点")
-                pendingServer?.let { server ->
-                    PendingSwitchBanner(serverName = server.name, onClick = onOpenServers)
-                }
                 CurrentNodeCard(
                     server = currentServer,
                     hint = currentRouteHint,
                     latencyTesting = latencyTesting,
                     latencyProvisional = latencyProvisional,
-                    onOpenServers = onOpenServers,
                     onOpenImport = onOpenImport,
                     onOpenDetail = onOpenNodeDetail,
-                    onRetestLatency = onRetestLatency,
                     onOpenConnectionHealth = { showConnectionHealth = true },
                     sharedTransitionScope = sharedTransitionScope,
                     animatedVisibilityScope = animatedVisibilityScope,
@@ -376,26 +348,6 @@ internal fun HomeScreen(
                     proxyMode = proxyMode,
                     onOpenQuickSettings = { showQuickSettings = true },
                 )
-            }
-            if (subscriptions.isNotEmpty()) {
-                item(key = "home-subscription") {
-                    SubscriptionCard(
-                        subscriptions = subscriptions,
-                        currentServer = currentServer,
-                        serverGroups = serverGroups,
-                        onOpenSubscriptions = onOpenSubscriptions,
-                    )
-                }
-            }
-            if (servers.isNotEmpty()) {
-                item(key = "home-groups") {
-                    ProxyGroupsCard(
-                        serverGroups = serverGroups,
-                        servers = servers,
-                        currentServer = currentServer,
-                        onOpenServers = onOpenServers,
-                    )
-                }
             }
             // a2: live connections (FlClash dashboard ConnectionsTableCard,
             // connections tab): the top 20 active connections by traffic,
@@ -1212,101 +1164,6 @@ private fun proxyModeTitle(mode: ProxyMode): String = when (mode) {
 }
 
 /**
- * Subscription card (research §7 item 4: FlClash `profiles`, fourth of
- * the five phone-default cards). Shows the subscription the current node
- * belongs to — matched by group name, falling back to the first
- * subscription when the node is local or the match fails — with the
- * traffic/expiry the provider last reported, computed the same way as
- * ImportScreens' SubscriptionUsageBlock. Hidden when there are no
- * subscriptions at all (§7 item 8: nothing to show stays hidden); a
- * local-only setup has no subscription card. Tapping opens the
- * subscriptions screen.
- */
-@Composable
-private fun SubscriptionCard(
-    subscriptions: List<SubscriptionItem>,
-    currentServer: ServerNode?,
-    serverGroups: List<ServerGroup>,
-    onOpenSubscriptions: () -> Unit,
-) {
-    val shown = currentServer?.let { server ->
-        val groupName = serverGroups.firstOrNull { it.id == server.groupId }?.name
-        subscriptions.firstOrNull { it.name == groupName }
-    } ?: subscriptions.firstOrNull() ?: return
-    val usage = shown.usage
-    val nowMs = System.currentTimeMillis()
-    val traffic = usage?.let {
-        val used = it.usedBytes
-        val limit = it.limitBytes
-        when {
-            used != null && limit != null -> uiText(
-                "已用 ${formatDataSize(used)} / ${formatDataSize(limit)}",
-                "${formatDataSize(used)} of ${formatDataSize(limit)} used",
-            )
-            used != null -> uiText("已用 ${formatDataSize(used)}", "${formatDataSize(used)} used")
-            limit != null -> uiText("总流量 ${formatDataSize(limit)}", "${formatDataSize(limit)} total")
-            else -> null
-        }
-    }
-    val expiry = usage?.expiresAtSec?.let { expireSec ->
-        val daysLeft = ((expireSec * 1000L - nowMs) / 86_400_000L).toInt()
-        when {
-            usage.isExpired(nowMs) -> uiText("已到期", "Expired")
-            daysLeft < 1 -> uiText("今天到期", "Expires today")
-            else -> uiText("剩 $daysLeft 天到期", "Expires in $daysLeft days")
-        }
-    }
-    val baseSubtitle = listOfNotNull(traffic, expiry).joinToString(" · ").ifBlank {
-        uiText("${shown.nodes} 个节点", "${shown.nodes} nodes")
-    }
-    val subtitle = if (subscriptions.size > 1) {
-        "$baseSubtitle · ${uiText("共 ${subscriptions.size} 个订阅", "${subscriptions.size} subscriptions")}"
-    } else {
-        baseSubtitle
-    }
-    GroupedCard {
-        ListRow(
-            title = shown.name,
-            subtitle = subtitle,
-            icon = Icons.Rounded.Inventory2,
-            onClick = onOpenSubscriptions,
-        )
-    }
-}
-
-/**
- * Proxy-groups card (research §7 item 4: FlClash `proxyGroups`, fifth
- * of the five phone-default cards). Hopoint's groups are its
- * subscription/local groups (ServerGroup), so the card counts those —
- * only groups that actually hold nodes, so first run's lone empty Local
- * group is not counted. Tapping opens the node list.
- */
-@Composable
-private fun ProxyGroupsCard(
-    serverGroups: List<ServerGroup>,
-    servers: List<ServerNode>,
-    currentServer: ServerNode?,
-    onOpenServers: () -> Unit,
-) {
-    val groupsWithNodes = serverGroups.count { group -> servers.any { it.groupId == group.id } }
-    val currentGroup = currentServer?.let { server ->
-        serverGroups.firstOrNull { it.id == server.groupId }?.name
-    }
-    val subtitle = listOfNotNull(
-        uiText("$groupsWithNodes 个分组 · ${servers.size} 个节点", "$groupsWithNodes groups · ${servers.size} nodes"),
-        currentGroup?.let { uiText("当前：$it", "Current: $it") },
-    ).joinToString(" · ")
-    GroupedCard {
-        ListRow(
-            title = uiText("代理组", "Proxy groups"),
-            subtitle = subtitle,
-            icon = Icons.Rounded.Apps,
-            onClick = onOpenServers,
-        )
-    }
-}
-
-/**
  * The home-bottom quick-settings label (research §7 item 9; Hiddify
  * home_page.dart: a 32.dp label at the bottom of Home). A small centered
  * row, not a card — it opens the sheet, it is not a dashboard card.
@@ -1433,10 +1290,8 @@ private fun CurrentNodeCard(
     hint: String?,
     latencyTesting: Boolean,
     latencyProvisional: Boolean = false,
-    onOpenServers: () -> Unit,
     onOpenImport: () -> Unit,
     onOpenDetail: () -> Unit,
-    onRetestLatency: () -> Unit,
     // F5: connection-health entry (Hiddify's connection_health_sheet).
     // Null until the call site wires it.
     onOpenConnectionHealth: (() -> Unit)? = null,
@@ -1462,13 +1317,14 @@ private fun CurrentNodeCard(
         // siblings crowded it — 16.dp side padding, 12.dp gaps, a 40.dp
         // avatar left ~149.dp for the name on a 360.dp phone, so names
         // truncated to "VLESS-1…". Padding 12, gaps 8 and a 36.dp avatar
-        // hand the name ~173.dp (+24.dp, +16%). The row still opens the
-        // node list, and the detail view still shows the full name — that
-        // is the way back for the truncated value.
+        // hand the name ~173.dp (+24.dp, +16%). The row opens the node's
+        // detail page (the shared-element pair above), and the detail view
+        // still shows the full name — that is the way back for the
+        // truncated value.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onOpenServers)
+                .clickable(onClick = onOpenDetail)
                 .padding(horizontal = Spacing.ContentPadding, vertical = Spacing.Medium),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(Spacing.ItemGap),
@@ -1521,31 +1377,10 @@ private fun CurrentNodeCard(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
                 // Decorative: the row itself is the action; the chevron only
-                // shows that it opens the node list.
+                // shows that it opens the node's detail page.
                 contentDescription = null,
                 tint = TextSecondary,
                 modifier = Modifier.size(IconSize.Small),
-            )
-        }
-        GroupDivider(startIndent = Spacing.XLarge)
-        Row(modifier = Modifier.fillMaxWidth()) {
-            NodeQuickAction(
-                text = if (latencyTesting) "测速中…" else "测速",
-                icon = Icons.Rounded.Speed,
-                onClick = onRetestLatency,
-                modifier = Modifier.weight(1f),
-            )
-            NodeQuickAction(
-                text = "详情",
-                icon = Icons.Rounded.Info,
-                onClick = onOpenDetail,
-                modifier = Modifier.weight(1f),
-            )
-            NodeQuickAction(
-                text = "切换",
-                icon = Icons.Rounded.SwapHoriz,
-                onClick = onOpenServers,
-                modifier = Modifier.weight(1f),
             )
         }
         if (onOpenConnectionHealth != null) {
@@ -1557,38 +1392,6 @@ private fun CurrentNodeCard(
                 onClick = onOpenConnectionHealth,
             )
         }
-    }
-}
-
-@Composable
-private fun NodeQuickAction(
-    text: String,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .clickable(onClick = onClick)
-            .heightIn(min = TouchTarget.Min)
-            .padding(vertical = Spacing.ContentPadding),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        // Decorative: the action text beside it is the accessible name.
-        Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(IconSize.Small))
-        Spacer(modifier = Modifier.width(Spacing.Small))
-        // 13.sp Medium read as a caption, not an action — the three actions
-        // are the card's controls (better-typography: body text starts at
-        // 16.sp; 15.sp is this scale's body step and keeps all three labels
-        // on one line). The row already clears the 48.dp touch target.
-        Text(
-            text = uiText(text),
-            color = TextPrimary,
-            fontSize = TypeScale.Body,
-            lineHeight = TypeScale.BodyLine,
-            fontWeight = FontWeight.Medium,
-        )
     }
 }
 
@@ -1685,11 +1488,11 @@ internal fun ServersScreen(
      * "暂无结果" on the card instead of the pre-test bolt). */
     latencyProvisionalIds: Set<String> = emptySet(),
     onTestLatency: (String) -> Unit,
-    /** S8: the Boolean is forceRetest — the dialog's "强制全测". */
+    /** S8: the Boolean is forceRetest — the dialog's "重测已测节点". */
     onTestGroupLatency: (List<String>, Boolean) -> Unit,
     downloadGroupId: String?,
     speedTestSizeMb: Int,
-    onTestGroupDownload: (groupId: String, nodeIds: List<String>) -> Unit,
+    onTestGroupDownload: (groupId: String, nodeIds: List<String>, forceRetest: Boolean) -> Unit,
     /** True until the first warmServerSections() lands (MallocGfwApp). */
     serversLoading: Boolean = false,
     onSpeedTestSizeChange: (Int) -> Unit = {},
@@ -1712,7 +1515,6 @@ internal fun ServersScreen(
     locateNonce: Int = 0,
     oneTapLatencyNonce: Int = 0,
     speedTestDialogOpen: Boolean = false,
-    speedTestDialogInitialType: String = "latency",
     /** Dismiss the speed-test dialog (the top bar opens it). */
     onSpeedTestDialogDismiss: () -> Unit = {},
     /**
@@ -2012,9 +1814,8 @@ internal fun ServersScreen(
     if (speedTestDialogOpen) {
         NodesSpeedTestDialog(
             // The dialog always tests the current group's visible cards.
-            // Opened only from the top-bar download button, preset to
-            // download (the button sets initialTestType first).
-            initialTestType = speedTestDialogInitialType,
+            // Opened only from the top-bar download button; download-only
+            // since 2026-12-04 (latency is the top-bar bolt's one tap).
             nodes = visible,
             sizeMb = speedTestSizeMb,
             onSizeChange = onSpeedTestSizeChange,
@@ -2024,13 +1825,9 @@ internal fun ServersScreen(
             // so after "开始测试" the dialog played its exit animation and
             // then stayed mounted invisible, with back/outside-tap
             // swallowed by the frame's exit guard).
-            onTestLatency = { ids, forceRetest ->
+            onTestDownload = { groupId, ids, forceRetest ->
                 onSpeedTestDialogDismiss()
-                onTestGroupLatency(ids, forceRetest)
-            },
-            onTestDownload = { groupId, ids ->
-                onSpeedTestDialogDismiss()
-                onTestGroupDownload(groupId, ids)
+                onTestGroupDownload(groupId, ids, forceRetest)
             },
             onOpenSpeedTestSettings = onOpenSpeedTestSettings,
             onDismiss = onSpeedTestDialogDismiss,

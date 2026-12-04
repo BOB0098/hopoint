@@ -53,7 +53,7 @@ object VpnBootAutoConnect {
             return
         }
         AppLogManager.append(context, TAG, "开机自动连接：正在连接 ${server.name}。")
-        runCatching { VpnServiceController.start(context, server) }
+        runCatching { VpnServiceController.start(context, server, automatic = true) }
             .onFailure { AppLogManager.append(context, TAG, "开机自动连接：启动失败：${it.message}") }
     }
 }

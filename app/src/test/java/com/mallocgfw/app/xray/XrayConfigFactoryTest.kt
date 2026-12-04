@@ -10,6 +10,7 @@ import com.mallocgfw.app.stats.RuleTags
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -632,7 +633,7 @@ class XrayConfigFactoryTest {
         assertEquals("proxy", balancer.getString("tag"))
         assertEquals(listOf("keeptop-0", "keeptop-1", "keeptop-2"), List(balancer.getJSONArray("selector").length()) { balancer.getJSONArray("selector").getString(it) })
         assertEquals("roundRobin", balancer.getJSONObject("strategy").getString("type"))
-        assertEquals("keeptop-0", balancer.getString("fallbackTag"))
+        assertFalse(balancer.has("fallbackTag"))
         // Every rule that used to send to the "proxy" outbound now points
         // at the balancer instead — final catch-all included.
         val rules = config.rules()

@@ -1185,41 +1185,6 @@ internal fun NoteBox(text: String, onClick: (() -> Unit)? = null) {
 }
 
 @Composable
-internal fun PendingSwitchBanner(
-    serverName: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(Radius.LargeShape)
-            .background(PendingBannerColor)
-            .clickable(onClick = onClick)
-            .padding(horizontal = Spacing.XLarge, vertical = Spacing.Large),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = uiText("待切换节点"),
-                color = TextSecondary,
-                fontSize = TypeScale.Tiny,
-                lineHeight = TypeScale.TinyLine,
-            )
-            Text(
-                text = serverName,
-                color = TextPrimary,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        TextAction(text = "去切换", onClick = onClick)
-    }
-}
-
-@Composable
 internal fun ButtonRow(
     primaryText: String,
     onPrimary: () -> Unit,

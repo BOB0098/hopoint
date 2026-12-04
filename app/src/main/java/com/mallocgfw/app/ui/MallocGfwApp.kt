@@ -322,8 +322,12 @@ fun MallocGfwApp(
     var showUpdatePrompt by rememberSaveable { mutableStateOf(false) }
     var showLatestVersionDialog by rememberSaveable { mutableStateOf(false) }
     var pendingVpnServerId by rememberSaveable { mutableStateOf<String?>(null) }
+    /** Whether the pending permission-grant connect was automatic: carried to beginConnect's guard. */
+    var pendingVpnAutomatic by rememberSaveable { mutableStateOf(false) }
     var pendingReconnectServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingReconnectMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    /** Whether the queued blocking reconnect was automatic (not a tap): carried to beginConnect's guard. */
+    var pendingReconnectAutomatic by rememberSaveable { mutableStateOf(false) }
     var blockingReconnectInFlight by rememberSaveable { mutableStateOf(false) }
     var ruleAnalysisReport by remember { mutableStateOf<RuleAnalysisReport?>(null) }
     var ruleAnalysisInFlight by remember { mutableStateOf(false) }
@@ -335,8 +339,6 @@ fun MallocGfwApp(
     var pendingStreamingRoutingApply by rememberSaveable { mutableStateOf(false) }
     var disconnectInFlight by rememberSaveable { mutableStateOf(false) }
     var lastAutoLatencyProbeServerId by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingHomeSwitchPromptServerId by rememberSaveable { mutableStateOf<String?>(null) }
-    var homeSwitchFocusNonce by rememberSaveable { mutableIntStateOf(0) }
     var lastRequestedConnectionServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var lastFallbackTargetServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var defaultRulesBootstrapped by rememberSaveable { mutableStateOf(false) }
@@ -455,16 +457,15 @@ fun MallocGfwApp(
         mainTab = target.toMainTab(fallback = mainTab)
     }
 
+    // Selection only — it must never connect by itself: opening a node's
+    // detail page or a pre-proxy/fallback picker selects the node to show
+    // it, and switching the live tunnel is a separate, explicit step
+    // (the Servers list's onSelectServer switches directly; the detail
+    // page has its own "连接" button). The staging assignment that lived
+    // here ("待切换节点" banner + a second tap) was removed 2026-12-04:
+    // tapping a node while connected switches at once.
     fun selectServerForUi(serverId: String) {
         selectedServerId = serverId
-        val activeServerId = vpnSnapshot.activeServerId
-        pendingHomeSwitchPromptServerId = when {
-            screen != AppScreen.Servers -> null
-            connectionStatus != ConnectionStatus.Connected -> null
-            activeServerId.isNullOrBlank() -> null
-            serverId == activeServerId -> null
-            else -> serverId
-        }
     }
 
     fun navigateSecondary(target: AppScreen) {
@@ -478,20 +479,22 @@ fun MallocGfwApp(
         screen = target
     }
 
-    fun startVpnService(serverId: String) {
+    fun startVpnService(serverId: String, automatic: Boolean = false) {
         lastRequestedConnectionServerId = serverId
         val server = servers.firstOrNull { it.id == serverId }
             ?: error("未找到要连接的节点。")
-        VpnServiceController.start(context, server)
+        VpnServiceController.start(context, server, automatic = automatic)
     }
 
     fun scheduleBlockingReconnect(
         server: ServerNode,
         message: String,
         disconnectFirst: Boolean,
+        automatic: Boolean = true,
     ) {
         pendingReconnectServerId = server.id
         pendingReconnectMessage = message
+        pendingReconnectAutomatic = automatic
         blockingReconnectInFlight = true
         blockingReconnectMessage = message
         blockingReconnectSawDrop = !disconnectFirst
@@ -507,11 +510,18 @@ fun MallocGfwApp(
         }
     }
 
-    fun reconnectVpnForSettingsChange(server: ServerNode, message: String) {
+    /**
+     * [automatic]: a settings change / failover reconnect, not a tap.
+     * Defaults to true — every caller except the manual node switch in
+     * [connectOrSwitchServer] is automatic. Automatic reconnects stand
+     * down at the service when another app's VPN owns the slot.
+     */
+    fun reconnectVpnForSettingsChange(server: ServerNode, message: String, automatic: Boolean = true) {
         scheduleBlockingReconnect(
             server = server,
             message = message,
             disconnectFirst = true,
+            automatic = automatic,
         )
     }
 
@@ -573,6 +583,8 @@ fun MallocGfwApp(
     val vpnPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val serverId = pendingVpnServerId
         pendingVpnServerId = null
+        val automatic = pendingVpnAutomatic
+        pendingVpnAutomatic = false
         vpnPermissionGranted = VpnService.prepare(context) == null
         if (serverId == null) {
             // Asked from the permission page only: no connection to start.
@@ -582,7 +594,7 @@ fun MallocGfwApp(
             disconnectInFlight = false
             connectionStatus = ConnectionStatus.Connecting
             runtimeMessage = "VPN 权限已授予，正在启动连接…"
-            startVpnService(serverId)
+            startVpnService(serverId, automatic = automatic)
         } else {
             disconnectInFlight = false
             connectionStatus = ConnectionStatus.Disconnected
@@ -861,7 +873,7 @@ fun MallocGfwApp(
         }
     }
 
-    fun requestVpnConnection(server: ServerNode?, navigateHomeAfterStart: Boolean = false) {
+    fun requestVpnConnection(server: ServerNode?, navigateHomeAfterStart: Boolean = false, automatic: Boolean = false) {
         if (server == null) {
             runtimeMessage = "请先导入并选择一个节点。"
             goToMain(MainTab.Import)
@@ -873,13 +885,15 @@ fun MallocGfwApp(
         val prepareIntent = VpnService.prepare(context)
         if (prepareIntent != null) {
             pendingVpnServerId = server.id
+            pendingVpnAutomatic = automatic
             vpnPermissionLauncher.launch(prepareIntent)
         } else {
             pendingVpnServerId = null
+            pendingVpnAutomatic = false
             disconnectInFlight = false
             connectionStatus = ConnectionStatus.Connecting
             runtimeMessage = "正在申请系统 VPN 并启动连接…"
-            startVpnService(server.id)
+            startVpnService(server.id, automatic = automatic)
         }
     }
 
@@ -890,6 +904,7 @@ fun MallocGfwApp(
             return
         }
         pendingVpnServerId = null
+        pendingVpnAutomatic = false
         vpnPermissionLauncher.launch(prepareIntent)
     }
 
@@ -2358,7 +2373,7 @@ fun MallocGfwApp(
         }
     }
 
-    fun connectOrSwitchServer(server: ServerNode?, navigateHomeAfterStart: Boolean = false) {
+    fun connectOrSwitchServer(server: ServerNode?, navigateHomeAfterStart: Boolean = false, automatic: Boolean = false) {
         if (server == null) {
             runtimeMessage = "请先导入并选择一个节点。"
             goToMain(MainTab.Import)
@@ -2366,7 +2381,7 @@ fun MallocGfwApp(
         }
         if (connectionStatus != ConnectionStatus.Connected || !VpnServiceController.isRunning()) {
             manualDisconnectRequested = false
-            requestVpnConnection(server, navigateHomeAfterStart)
+            requestVpnConnection(server, navigateHomeAfterStart, automatic = automatic)
             return
         }
         val activeServerId = vpnSnapshot.activeServerId
@@ -2384,6 +2399,8 @@ fun MallocGfwApp(
         reconnectVpnForSettingsChange(
             server = server,
             message = tr("正在切换到 ${server.name}，将重新连接 VPN 以应用新线路…", "Switching to ${server.name}; reconnecting VPN to apply the new node…", "Переключение на ${server.name}: VPN переподключится для применения нового узла…"),
+            // Manual tap on another node while connected: never guarded.
+            automatic = false,
         )
     }
 
@@ -2416,15 +2433,40 @@ fun MallocGfwApp(
         }
     }
 
-    fun testGroupDownload(groupId: String, nodeIds: List<String>) {
+    fun testGroupDownload(groupId: String, nodeIds: List<String>, forceRetest: Boolean = false) {
         if (downloadGroupJob?.isActive == true) {
             showAppSnackbar(tr("已经有分组在测速，请等它完成或先停止。", "Another group is being tested; wait or stop it first.", "Уже идёт проверка другой группы; дождитесь или остановите её."))
             return
         }
         val targets = nodeIds.mapNotNull { id -> servers.firstOrNull { it.id == id } }
-        val supported = targets.filter { NodeSpeedTester.supports(context, it) }
+        // S8 (download parity with the latency path): nodes whose download
+        // was tested in the last 15 minutes are skipped by default — the
+        // dialog's "重测已测节点" runs them all anyway, and its estimate
+        // partitions the same way, so the dialog count and the real run
+        // agree. A download result stamps downloadTestedAtMs (see
+        // StateOps.setNodeDownload); latencyTestedAtMs is not consulted
+        // here — a node latency-tested 5 minutes ago but never
+        // download-tested still runs.
+        val nowMs = System.currentTimeMillis()
+        val (recentlyTested, candidates) = if (forceRetest) {
+            emptyList<ServerNode>() to targets
+        } else {
+            targets.partition { it.downloadTestedAtMs > nowMs - LATENCY_RECENT_SKIP_MS }
+        }
+        val skippedRecentCount = recentlyTested.size
+        val supported = candidates.filter { NodeSpeedTester.supports(context, it) }
         if (supported.isEmpty()) {
-            showAppSnackbar(NodeSpeedTester.unsupportedMessage())
+            // Nothing to run: either everything was recently tested (say
+            // so — a silent tap looks broken) or nothing is supported.
+            if (skippedRecentCount > 0) {
+                runtimeMessage = tr(
+                    "这 $skippedRecentCount 个节点 15 分钟内已测过下载，已跳过；要全部重测请在测速弹窗里打开“重测已测节点”。",
+                    "$skippedRecentCount nodes had their download tested in the last 15 minutes and were skipped; turn on “Retest tested nodes” in the speed-test dialog to retest them all.",
+                    "Эти узлы ($skippedRecentCount) уже проверялись на загрузку за последние 15 минут и пропущены; чтобы проверить все заново, включите «Перепроверить проверенные» в диалоге.",
+                )
+            } else {
+                showAppSnackbar(NodeSpeedTester.unsupportedMessage())
+            }
             return
         }
         downloadGroupId = groupId
@@ -2449,12 +2491,18 @@ fun MallocGfwApp(
                         warmServerSections()
                     }
                 }
-                val skipped = targets.size - supported.size
+                // `skipped` counts only the unsupported ones among the
+                // candidates — the recently-tested ones were partitioned
+                // out above and are reported separately, like the
+                // latency path does, so a run that tested nothing can
+                // never hide behind "下载测速完成：0 个".
+                val skipped = candidates.size - supported.size
                 val best = fastest
                 val message = buildString {
                     append(tr("下载测速完成：$tested 个", "Download test done: $tested nodes", "Проверка завершена: $tested"))
                     if (best != null) append(tr("，最快 ${best.first.name}（${formatRate(best.second)}）", "; fastest ${best.first.name} (${formatRate(best.second)})", "; быстрее всех ${best.first.name} (${formatRate(best.second)})"))
                     if (skipped > 0) append(tr("，跳过 $skipped 个不支持的节点", "; $skipped unsupported skipped", "; пропущено неподдерживаемых: $skipped"))
+                    if (skippedRecentCount > 0) append(tr("，另跳过 $skippedRecentCount 个（15 分钟内已测过下载）", "; skipped $skippedRecentCount more (download-tested in the last 15 min)", "; пропущено ещё $skippedRecentCount (загрузка проверялась за последние 15 мин)"))
                 }
                 runtimeMessage = message
                 showAppSnackbar(message)
@@ -2673,7 +2721,7 @@ fun MallocGfwApp(
      *
      * S8: nodes tested within [LATENCY_RECENT_SKIP_MS] are skipped by
      * default, so tapping "测延迟" twice doesn't re-run all 332 nodes.
-     * [forceRetest] (the dialog's "强制全测") runs them all anyway.
+     * [forceRetest] (the dialog's "重测已测节点") runs them all anyway.
      * Pass-2 retries are part of the same run and are never re-filtered
      * (they were just stamped by pass 1 — filtering them would skip the
      * retry entirely). Single-node manual tests ([testServerLatency])
@@ -2715,9 +2763,9 @@ fun MallocGfwApp(
             // flight (the old silent return, unchanged).
             if (skippedRecentCount > 0) {
                 runtimeMessage = tr(
-                    "这 $skippedRecentCount 个节点 15 分钟内已测过，已跳过；要全部重测请在测速弹窗里勾选“强制全测”。",
-                    "$skippedRecentCount nodes were tested in the last 15 minutes and were skipped; tick “Force full test” in the speed-test dialog to retest them all.",
-                    "Эти узлы ($skippedRecentCount) уже проверялись за последние 15 минут и пропущены; чтобы проверить все заново, включите «Принудительную проверку» в диалоге.",
+                    "这 $skippedRecentCount 个节点 15 分钟内已测过，已跳过；要全部重测请在测速弹窗里打开“重测已测节点”。",
+                    "$skippedRecentCount nodes were tested in the last 15 minutes and were skipped; turn on “Retest tested nodes” in the speed-test dialog to retest them all.",
+                    "Эти узлы ($skippedRecentCount) уже проверялись за последние 15 минут и пропущены; чтобы проверить все заново, включите «Перепроверить проверенные» в диалоге.",
                 )
             }
             return
@@ -2956,9 +3004,9 @@ fun MallocGfwApp(
                 runtimeMessage = message
             }
 
-            override fun connect(server: ServerNode) {
+            override fun connect(server: ServerNode, automatic: Boolean) {
                 selectedServerId = server.id
-                connectOrSwitchServer(server)
+                connectOrSwitchServer(server, automatic = automatic)
             }
 
             override fun disconnect(internal: Boolean) {
@@ -2986,8 +3034,8 @@ fun MallocGfwApp(
                 }
             }
 
-            override fun reconnect(server: ServerNode, message: String) {
-                reconnectVpnForSettingsChange(server, message)
+            override fun reconnect(server: ServerNode, message: String, automatic: Boolean) {
+                reconnectVpnForSettingsChange(server, message, automatic = automatic)
             }
 
             override fun restartTailscale(settings: com.mallocgfw.app.model.AppSettings, message: String) {
@@ -3159,6 +3207,8 @@ fun MallocGfwApp(
         pendingReconnectServerId = null
         val message = pendingReconnectMessage
         pendingReconnectMessage = null
+        val automatic = pendingReconnectAutomatic
+        pendingReconnectAutomatic = false
         if (server == null) {
             blockingReconnectInFlight = false
             blockingReconnectMessage = null
@@ -3174,7 +3224,7 @@ fun MallocGfwApp(
             return@LaunchedEffect
         }
         runtimeMessage = message ?: "设置已更新，正在重新连接当前线路…"
-        requestVpnConnection(server)
+        requestVpnConnection(server, automatic = automatic)
     }
 
     LaunchedEffect(xraySnapshot.status, xraySnapshot.message, vpnSnapshot.status) {
@@ -3357,9 +3407,8 @@ fun MallocGfwApp(
                 onSizeChange = { size -> AppController.edit { StateOps.setSpeedTestOptions(it, size, appSettings.speedTestServer) } },
                 onClearResults = { AppController.edit { StateOps.clearTestResults(it) } },
                 // Settings mode never starts a test (onSave guards on
-                // settingsMode), so these are defensive no-ops.
-                onTestLatency = { _, _ -> },
-                onTestDownload = { _, _ -> },
+                // settingsMode), so this is a defensive no-op.
+                onTestDownload = { _, _, _ -> },
                 onDismiss = { showSettingsSpeedTestDialog = false },
                 settingsMode = true,
             )
@@ -3374,18 +3423,6 @@ fun MallocGfwApp(
         ConnectionStatus.Disconnecting -> activeServer ?: selectedServer
         ConnectionStatus.Disconnected -> selectedServer
     }
-    val homePendingServer = if (
-        connectionStatus in setOf(
-            ConnectionStatus.Connected,
-            ConnectionStatus.Connecting,
-            ConnectionStatus.Disconnecting,
-        ) && selectedServer?.id != null &&
-        selectedServer.id != homeDisplayedServer?.id
-    ) {
-        selectedServer
-    } else {
-        null
-    }
 
     LaunchedEffect(screen, homeDisplayedServer?.id, homeDisplayedServer?.latencyMs) {
         if (screen != AppScreen.Home) return@LaunchedEffect
@@ -3397,17 +3434,6 @@ fun MallocGfwApp(
         testServerLatency(server.id)
     }
 
-    LaunchedEffect(screen, pendingHomeSwitchPromptServerId) {
-        val promptServerId = pendingHomeSwitchPromptServerId ?: return@LaunchedEffect
-        if (screen != AppScreen.Servers) {
-            pendingHomeSwitchPromptServerId = null
-            return@LaunchedEffect
-        }
-        delay(5_000)
-        if (pendingHomeSwitchPromptServerId == promptServerId) {
-            pendingHomeSwitchPromptServerId = null
-        }
-    }
     val selectedServerGroup = selectedServer?.let { server ->
         serverGroups.firstOrNull { it.id == server.groupId }
     }
@@ -3487,7 +3513,6 @@ fun MallocGfwApp(
                 var serversLocateNonce by rememberSaveable { mutableIntStateOf(0) }
                 var serversOneTapLatencyNonce by rememberSaveable { mutableIntStateOf(0) }
                 var serversSpeedDialogOpen by rememberSaveable { mutableStateOf(false) }
-                var serversSpeedDialogInitialType by rememberSaveable { mutableStateOf("latency") }
                 // The three buttons only show once a subscription group
                 // exists (the old action row was hidden the same way);
                 // locate is dimmed when the selected node is not in the
@@ -3539,7 +3564,6 @@ fun MallocGfwApp(
                     serversLocateEnabled = serversLocateEnabled,
                     onServersTestLatency = { serversOneTapLatencyNonce++ },
                     onServersTestDownload = {
-                        serversSpeedDialogInitialType = "download"
                         serversSpeedDialogOpen = true
                     },
                     onServersOpenSpeedTestSettings = openSpeedTestSettings,
@@ -3575,8 +3599,6 @@ fun MallocGfwApp(
                             // The Rules page's global switch overrides routing (see XrayVpnService).
                             proxyMode = if (appSettings.globalProxyEnabled) ProxyMode.Global else proxyMode,
                             currentServer = homeDisplayedServer,
-                            pendingServer = homePendingServer,
-                            focusPendingSwitchNonce = homeSwitchFocusNonce,
                             coreVersion = xraySnapshot.version,
                             latencyTesting = homeDisplayedServer?.id?.let { latencyTestInFlight[it] == true } == true,
                             latencyProvisional = homeDisplayedServer?.id?.let { latencyProvisionalIds[it] == true } == true,
@@ -3585,14 +3607,6 @@ fun MallocGfwApp(
                                 homeDisplayedServer?.id?.let(::testServerLatency)
                                 if (connectionStatus == ConnectionStatus.Connected) {
                                     VpnServiceController.refreshSpeedMeasurement(context)
-                                }
-                            },
-                            onOpenServers = {
-                                val pending = homePendingServer
-                                if (pending != null) {
-                                    connectOrSwitchServer(pending, navigateHomeAfterStart = true)
-                                } else {
-                                    goToMain(MainTab.Servers)
                                 }
                             },
                             onOpenNodeDetail = { openNodeDetailForServer(selectedServer?.id) },
@@ -3607,10 +3621,8 @@ fun MallocGfwApp(
                             onOpenStats = { navigateSecondary(AppScreen.Stats) },
                             onOpenImport = { goToMain(MainTab.Import) },
                             // W3 simplify/home: mode changes go through
-                            // updateProxyMode (reconnects a running VPN);
-                            // subscriptions open the existing screen.
+                            // updateProxyMode (reconnects a running VPN).
                             onSelectProxyMode = ::updateProxyMode,
-                            onOpenSubscriptions = { navigateSecondary(AppScreen.Subscriptions) },
                             // TOP-1 Smart Routing: rule switches go through
                             // the same toggle the Rules page uses (it also
                             // downloads a list that was never fetched); the
@@ -3636,9 +3648,30 @@ fun MallocGfwApp(
                             currentGroupId = currentServerGroupId,
                             onSelectGroup = { currentServerGroupId = it },
                             selectedServerId = selectedServerId,
+                            // Tapping a node switches at once (user
+                            // feedback 2026-12-04): no staging, no
+                            // "待切换节点" banner, no second tap. While
+                            // connected and the tap is not the active
+                            // node, the same connectOrSwitchServer path
+                            // the banner used to run on the second tap
+                            // runs now — including the "正在切换到…"
+                            // transient and the trip back Home. While
+                            // disconnected (or tapping the active node)
+                            // this stays a plain selection: the power
+                            // button connects to the selected node. A
+                            // second tap mid-switch is a no-op: the first
+                            // tap already moved the status to
+                            // Disconnecting, so the Connected check fails.
                             onSelectServer = { id ->
                                 stopAutoSelectForManualChoice(id)
                                 selectServerForUi(id)
+                                if (connectionStatus == ConnectionStatus.Connected) {
+                                    val server = servers.firstOrNull { it.id == id }
+                                    val activeId = vpnSnapshot.activeServerId
+                                    if (server != null && !activeId.isNullOrBlank() && id != activeId) {
+                                        connectOrSwitchServer(server, navigateHomeAfterStart = true)
+                                    }
+                                }
                             },
                             onOpenServerDetail = ::openNodeDetailForServer,
                             latencyTestingIds = latencyTestInFlight.keys,
@@ -3658,7 +3691,6 @@ fun MallocGfwApp(
                             locateNonce = serversLocateNonce,
                             oneTapLatencyNonce = serversOneTapLatencyNonce,
                             speedTestDialogOpen = serversSpeedDialogOpen,
-                            speedTestDialogInitialType = serversSpeedDialogInitialType,
                             onSpeedTestDialogDismiss = { serversSpeedDialogOpen = false },
                             hideTimeoutProxies = appSettings.hideTimeoutProxies,
                             // P3 merge wiring: threads the shared-transition scopes into
@@ -4633,21 +4665,6 @@ fun MallocGfwApp(
                     }
                 }
             }
-            val promptServer = servers.firstOrNull { it.id == pendingHomeSwitchPromptServerId }
-            if (screen == AppScreen.Servers && promptServer != null) {
-                PendingSwitchBanner(
-                    serverName = promptServer.name,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(horizontal = Spacing.XXLarge, vertical = 96.dp),
-                    onClick = {
-                        // The banner says "Switch": switch right away instead of
-                        // sending the user to Home to tap a second Switch.
-                        pendingHomeSwitchPromptServerId = null
-                        connectOrSwitchServer(promptServer, navigateHomeAfterStart = true)
-                    },
-                )
-                }
             }
         }
     }
