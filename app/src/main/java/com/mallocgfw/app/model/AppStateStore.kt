@@ -322,6 +322,7 @@ object AppStateStore {
             recentImports = json.optJSONArray("recentImports").toStrings(),
             protectedApps = json.optJSONArray("protectedApps").toProtectedApps(),
             selectedServerId = json.optString("selectedServerId"),
+            currentServerGroupId = json.optString("currentServerGroupId"),
             proxyMode = json.optString("proxyMode").toEnumOrDefault(ProxyMode.Smart),
             settings = json.optJSONObject("settings").toSettings(),
         )
@@ -434,6 +435,7 @@ object AppStateStore {
                 }
             })
             put("selectedServerId", state.selectedServerId)
+            put("currentServerGroupId", state.currentServerGroupId)
             put("proxyMode", state.proxyMode.name)
             put("settings", JSONObject().apply {
                 put("autoConnectOnLaunch", state.settings.autoConnectOnLaunch)

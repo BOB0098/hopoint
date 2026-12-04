@@ -226,6 +226,14 @@ fun MallocGfwApp(
     var selectedServerId: String by AppStateField(
         { s -> s.selectedServerId.ifBlank { s.servers.firstOrNull { !it.hiddenUnsupported }?.id.orEmpty() } },
     ) { s, v -> s.copy(selectedServerId = v) }
+    // Nodes page current group (FlClash proxies tab): the chip bar shows
+    // this group; "" means "the group holding the selected node, else
+    // the first" (currentServerSection).
+    var currentServerGroupId: String by AppStateField({ it.currentServerGroupId }) { s, v -> s.copy(currentServerGroupId = v) }
+    // Speed-test dialog open state, hoisted out of ServersScreen so the
+    // top-bar bolt (AppScaffold, outside the screen) can open it. The
+    // dialog always tests the current group's visible rows.
+    var serversSpeedTestOpen by rememberSaveable { mutableStateOf(false) }
     var selectedRuleSourceId by rememberSaveable {
         mutableStateOf(initialState.ruleSources.firstOrNull()?.id.orEmpty())
     }
@@ -241,23 +249,10 @@ fun MallocGfwApp(
     val ruleSources: List<RuleSourceItem> by AppStateView { it.ruleSources }
     val recentImports: List<String> by AppStateView { it.recentImports }
     val protectedApps: List<ProtectedApp> by AppStateView { it.protectedApps }
-    // Nodes tab: only the group holding the node in use starts expanded (Local
-    // when nothing is in use yet, so its "add a node" hint shows). Fixed at
-    // launch, so picking a node never folds a group under the finger; groups
-    // the user opens or closes keep that.
-    val initialExpandedGroupId = remember(initialState) {
-        val inUseId = initialState.selectedServerId.ifBlank {
-            initialState.servers.firstOrNull { !it.hiddenUnsupported }?.id.orEmpty()
-        }
-        initialState.servers.firstOrNull { it.id == inUseId }?.groupId ?: ImportParser.LOCAL_GROUP_ID
-    }
-    val expandedGroups = remember {
-        mutableStateMapOf<String, Boolean>().apply {
-            initialState.serverGroups.forEach { group ->
-                put(group.id, group.id == initialExpandedGroupId)
-            }
-        }
-    }
+    // Nodes tab: the chip bar shows one group at a time (FlClash proxies
+    // tab); the group is remembered in [currentServerGroupId]. There are
+    // no collapsible sections anymore, so there is no per-group expanded
+    // map to keep.
     var diagnostics by remember { mutableStateOf(buildDiagnostics()) }
     var diagnosticRunId by remember { mutableIntStateOf(0) }
     var pendingImport by remember { mutableStateOf<ImportPreview?>(null) }
@@ -273,6 +268,14 @@ fun MallocGfwApp(
     /** "Geo data updated", shown for a moment in the Geo line at the bottom of Rules. */
     var geoDataUpdatedNotice by remember { mutableStateOf(false) }
     var subscriptionMessage by remember { mutableStateOf<String?>(null) }
+    // "全部同步" batch (FlClash profiles.dart _handleRefreshAll): the
+    // per-item failures of the last batch, shown when the user taps the
+    // "更新失败 N 项" banner. Cleared when a new batch starts and by any
+    // single refresh, so the banner never opens a stale list.
+    var refreshFailures by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    // Monotonic id so only the newest "全部同步" batch may write the
+    // final summary; an older batch finishing late must not overwrite it.
+    var refreshAllBatchId by remember { mutableIntStateOf(0) }
     var settingsMessage by remember { mutableStateOf<String?>(null) }
     var updateState by remember { mutableStateOf(AppUpdateUiState()) }
     // Red dots on Me, Settings, About and "Check for updates" while a newer
@@ -334,7 +337,6 @@ fun MallocGfwApp(
     var syncInFlight by remember { mutableStateOf(false) }
     var logViewerText by remember { mutableStateOf("") }
     val homeListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
-    val serversListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val rulesListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val latencyTestInFlight = remember { mutableStateMapOf<String, Boolean>() }
     // A group test finishes hundreds of nodes; rebuilding every section for
@@ -411,6 +413,7 @@ fun MallocGfwApp(
         screen = when (tab) {
             MainTab.Home -> AppScreen.Home
             MainTab.Servers -> AppScreen.Servers
+            MainTab.Subscriptions -> AppScreen.Subscriptions
             MainTab.Settings -> AppScreen.Settings
             MainTab.Import -> AppScreen.Import
         }
@@ -637,7 +640,6 @@ fun MallocGfwApp(
         // Downloaded rule lists aren't in a backup: fetch the ones that are on.
         defaultRulesBootstrapped = false
         ruleBootstrapNonce += 1
-        expandedGroups.clear()
         warmServerSections()
         AppLogManager.append(context, "BACKUP", "已从备份恢复配置：${restored.servers.size} 个节点，${restored.subscriptions.size} 个订阅")
         settingsMessage = tr(
@@ -984,13 +986,6 @@ fun MallocGfwApp(
         }
     }
 
-    /** A group with no explicit state yet is expanded: a beginner sees the
-     * nodes immediately instead of a row of closed headers. Collapsing is
-     * one tap and is remembered in [expandedGroups] until the group is
-     * removed or a backup is restored (which clears the map, so a fresh
-     * state shows everything again). */
-    fun isServerGroupExpanded(groupId: String): Boolean = expandedGroups[groupId] ?: true
-
     fun onBack() {
         if (screen == AppScreen.Launch || screen == AppScreen.Onboarding) return
         // Import is still a main "tab" internally but is opened from another page
@@ -1049,12 +1044,68 @@ fun MallocGfwApp(
         // The import dropped the connected node and left nothing usable
         // (the app's own disconnect: lockdown mode doesn't block it).
         outcome.disconnectMessage?.let { AppController.uiHost?.disconnect(internal = true) }
-        expandedGroups[preview.group.id] = true
         return ImportApplyResult(
             selectedServerChanged = outcome.selectedServerChanged,
             message = outcome.message,
             reconnectServer = outcome.reconnectServer,
         )
+    }
+
+    /**
+     * Batch subscription import (FlClash profiles.dart importFromUrl
+     * de-dupe): the input's every non-blank line is an http(s) URL
+     * (the caller checked). URLs that already have a subscription are
+     * skipped, the rest are fetched and applied one by one, and the
+     * outcome is summarized in one message. Single-URL imports, pasted
+     * node links and Clash bodies never reach here — they keep the
+     * existing confirm flow.
+     */
+    suspend fun importBatchSubscriptions(urls: List<String>) {
+        val distinct = urls.distinct()
+        val existingUrls = subscriptions.mapNotNull { it.sourceUrl?.trim() }.toSet()
+        val fresh = distinct.filter { it !in existingUrls }
+        val skipped = distinct.size - fresh.size
+        if (fresh.isEmpty()) {
+            importError = tr(
+                "这 ${distinct.size} 个订阅链接都已存在，已跳过。",
+                "These ${distinct.size} subscription links already exist and were skipped.",
+                "Эти ссылки подписок (${distinct.size}) уже существуют и пропущены.",
+            )
+            return
+        }
+        var imported = 0
+        var reconnectServer: ServerNode? = null
+        val failed = mutableListOf<String>()
+        for (url in fresh) {
+            runCatching { ImportParser.buildPreview(url) }
+                .onSuccess { preview ->
+                    val result = applyImport(preview)
+                    imported++
+                    result.reconnectServer?.let { reconnectServer = it }
+                }
+                .onFailure { failed += url }
+        }
+        if (imported == 0) {
+            importError = tr(
+                "这 ${fresh.size} 个订阅都导入失败，请检查链接是否有效。",
+                "All ${fresh.size} subscriptions failed to import. Check the links and try again.",
+                "Не удалось импортировать подписки (${fresh.size}). Проверьте ссылки и попробуйте снова.",
+            )
+            return
+        }
+        subscriptionMessage = buildString {
+            append(tr("已导入 $imported 个订阅", "Imported $imported subscriptions", "Импортировано подписок: $imported"))
+            if (skipped > 0) append(tr("，跳过 $skipped 个已存在", ", skipped $skipped already present", ", пропущено уже существующих: $skipped"))
+            if (failed.isNotEmpty()) append(tr("，${failed.size} 个失败", ", ${failed.size} failed", ", не удалось: ${failed.size}"))
+            append("。")
+        }
+        goToMain(MainTab.Subscriptions)
+        reconnectServer?.let { server ->
+            reconnectVpnForSettingsChange(
+                server = server,
+                message = "订阅已更新，正在重新连接当前线路…",
+            )
+        }
     }
 
     /** A subscription refresh: null when it no longer applies (StateOps.applySubscriptionRefresh). */
@@ -1073,7 +1124,6 @@ fun MallocGfwApp(
         }
         val outcome = applied ?: return null
         warmServerSections()
-        expandedGroups[preview.group.id] = true
         outcome.disconnectMessage?.let { AppController.uiHost?.disconnect(internal = true) }
         return ImportApplyResult(
             selectedServerChanged = outcome.selectedServerChanged,
@@ -1233,7 +1283,6 @@ fun MallocGfwApp(
             AppController.edit { StateOps.saveLocalNode(it, node, editingLocalNodeId, description) }
             editingLocalNodeId = null
             localNodeCompatibilityWarning = null
-            expandedGroups[ImportParser.LOCAL_GROUP_ID] = true
             warmServerSections()
             // Back to wherever the builder was opened from: the manual-nodes
             // list (create) or the node detail (edit). It used to land on
@@ -1270,21 +1319,35 @@ fun MallocGfwApp(
      * node list. The result shows in Subscriptions' message, and as a toast
      * when started anywhere else (where that message isn't seen).
      */
-    fun refreshSubscription(subscriptionId: String) {
+    /**
+     * Refreshes one subscription. [onResult] is the batch hook for
+     * [refreshAllSubscriptions]: when set, the terminal outcome is
+     * reported to the batch instead of (only) the message banner, so
+     * "全部同步" can collect per-item failures and report them together
+     * (FlClash profiles.dart _handleRefreshAll). Single refreshes pass
+     * null and behave exactly as before.
+     */
+    fun refreshSubscription(subscriptionId: String, onResult: ((name: String, error: String?) -> Unit)? = null) {
         val fromSubscriptions = screen == AppScreen.Subscriptions
         fun report(message: String) {
             subscriptionMessage = message
+            // A single refresh supersedes the last batch's failures, so
+            // the "失败 N 项" banner never opens a stale list. Batch items
+            // pass onResult and never clear it; the batch finalize owns it.
+            if (onResult == null) refreshFailures = emptyList()
             if (!fromSubscriptions) showAppSnackbar(message)
         }
             val index = subscriptions.indexOfFirst { it.id == subscriptionId }
             if (index < 0 || subscriptionRefreshInFlight[subscriptionId] == true) return
             val subscription = subscriptions[index]
             if (!subscription.autoUpdate || subscription.sourceUrl.isNullOrBlank()) {
-                report(if (subscription.sourceUrl.isNullOrBlank()) {
+                val message = if (subscription.sourceUrl.isNullOrBlank()) {
                     tr("${subscription.name} 来自文件导入，没有可刷新的订阅 URL，请重新导入文件。", "${subscription.name} was imported from a file and has no URL to refresh. Import the file again.", "${subscription.name} импортирована из файла, URL для обновления нет. Импортируйте файл снова.")
                 } else {
                     tr("${subscription.name} 是快照，不参与刷新。可在“订阅管理”里点“恢复刷新”重新开启。", "${subscription.name} is a snapshot and isn't refreshed. Tap “Resume refresh” in Subscriptions to turn refreshing back on.", "${subscription.name} — снимок и не обновляется. Нажмите «Возобновить обновление» в подписках, чтобы включить обновление снова.")
-                })
+                }
+                report(message)
+                onResult?.invoke(subscription.name, message)
                 return
             }
             subscriptionRefreshInFlight[subscriptionId] = true
@@ -1301,16 +1364,20 @@ fun MallocGfwApp(
                         // Deleted, re-pointed or refreshed again while downloading:
                         // nothing applied. Don't leave "刷新中" behind.
                         AppController.edit { StateOps.endDroppedSubscriptionRefresh(it, subscriptionId, previousStatus) }
-                        report(tr(
+                        val droppedMessage = tr(
                             "${subscription.name} 在刷新期间已修改、删除或已被更新的刷新覆盖，本次结果未保存。",
                             "${subscription.name} was changed, deleted or refreshed again while refreshing; this result wasn't saved.",
                             "${subscription.name} изменена, удалена или обновлена повторно во время обновления; результат не сохранён.",
-                        ))
+                        )
+                        report(droppedMessage)
+                        onResult?.invoke(subscription.name, droppedMessage)
                         subscriptionRefreshInFlight.remove(subscriptionId)
                         return@launch
                     }
-                    report(applyResult.message
-                        ?: tr("${preview.group.name} 刷新完成，共同步 ${preview.nodes.count { !it.hiddenUnsupported }} 个节点。", "${preview.group.name} refreshed: ${preview.nodes.count { !it.hiddenUnsupported }} nodes synced.", "${preview.group.name}: обновлено, синхронизировано узлов: ${preview.nodes.count { !it.hiddenUnsupported }}."))
+                    val successMessage = applyResult.message
+                        ?: tr("${preview.group.name} 刷新完成，共同步 ${preview.nodes.count { !it.hiddenUnsupported }} 个节点。", "${preview.group.name} refreshed: ${preview.nodes.count { !it.hiddenUnsupported }} nodes synced.", "${preview.group.name}: обновлено, синхронизировано узлов: ${preview.nodes.count { !it.hiddenUnsupported }}.")
+                    report(successMessage)
+                    onResult?.invoke(subscription.name, null)
                     if (applyResult.selectedServerChanged) {
                         goToMain(MainTab.Servers)
                     }
@@ -1325,8 +1392,10 @@ fun MallocGfwApp(
                         StateOps.markSubscriptionRefreshFailed(it, subscriptionId, sourceUrl, fetchStartedAtMs)
                             ?: StateOps.endDroppedSubscriptionRefresh(it, subscriptionId, previousStatus)
                     }
-                    report((error.message ?: tr("订阅刷新失败。", "Subscription refresh failed.", "Не удалось обновить подписку.")) +
-                        tr(" 原有节点已保留。", " Your existing nodes were kept.", " Прежние узлы сохранены."))
+                    val failureMessage = (error.message ?: tr("订阅刷新失败。", "Subscription refresh failed.", "Не удалось обновить подписку.")) +
+                        tr(" 原有节点已保留。", " Your existing nodes were kept.", " Прежние узлы сохранены.")
+                    report(failureMessage)
+                    onResult?.invoke(subscription.name, failureMessage)
                 }
                 subscriptionRefreshInFlight.remove(subscriptionId)
             }
@@ -1336,11 +1405,18 @@ fun MallocGfwApp(
     /**
      * W4 item 6 (subscriptions flat): the AppBar "sync all" action. Refreshes
      * every subscription that can be refreshed (auto-update on + a URL);
-     * snapshots and file imports never participate. Each refresh reports its
-     * own result into [subscriptionMessage], same as a single refresh.
+     * snapshots and file imports never participate. The per-item outcomes
+     * are collected and reported together (FlClash profiles.dart
+     * _handleRefreshAll): 0 failures = no prompt, 1 = its error banner,
+     * many = "失败 N 项", tappable for the per-subscription details. Each
+     * item still reports its own result into [subscriptionMessage] while
+     * it runs; the batch finalize overwrites it at the end. Only the
+     * newest batch may finalize (see [refreshAllBatchId]).
      */
     fun refreshAllSubscriptions() {
-        val refreshable = subscriptions.filter { it.autoUpdate && !it.sourceUrl.isNullOrBlank() }
+        val refreshable = subscriptions.filter {
+            it.autoUpdate && !it.sourceUrl.isNullOrBlank() && subscriptionRefreshInFlight[it.id] != true
+        }
         if (refreshable.isEmpty()) {
             subscriptionMessage = tr(
                 "没有可同步的订阅：快照和文件导入的订阅不会参与同步。",
@@ -1349,12 +1425,35 @@ fun MallocGfwApp(
             )
             return
         }
+        refreshFailures = emptyList()
+        val batchId = ++refreshAllBatchId
+        val pendingIds = refreshable.map { it.id }.toMutableSet()
+        val failures = mutableListOf<Pair<String, String>>()
         subscriptionMessage = tr(
             "正在同步 ${refreshable.size} 个订阅…",
             "Syncing ${refreshable.size} subscriptions…",
             "Синхронизация подписок: ${refreshable.size}…",
         )
-        refreshable.forEach { refreshSubscription(it.id) }
+        refreshable.forEach { subscription ->
+            refreshSubscription(subscription.id) { name, error ->
+                if (batchId != refreshAllBatchId) return@refreshSubscription
+                if (error != null) failures += name to error
+                pendingIds -= subscription.id
+                if (pendingIds.isNotEmpty()) return@refreshSubscription
+                when {
+                    failures.isEmpty() -> subscriptionMessage = null
+                    failures.size == 1 -> subscriptionMessage = failures.single().second
+                    else -> {
+                        refreshFailures = failures.toList()
+                        subscriptionMessage = tr(
+                            "更新失败 ${failures.size} 项，点击查看详情。",
+                            "${failures.size} subscriptions failed to update. Tap for details.",
+                            "Не удалось обновить подписок: ${failures.size}. Нажмите, чтобы увидеть подробности.",
+                        )
+                    }
+                }
+            }
+        }
     }
 
     /**
@@ -1406,7 +1505,6 @@ fun MallocGfwApp(
     fun removeSubscriptionGroup(groupId: String) {
         AppController.removeNodes { StateOps.removeSubscriptionGroup(it, groupId) } ?: return
         warmServerSections()
-        expandedGroups.remove(groupId)
         // W4 item 6 (Hiddify: back Home only when the last subscription is
         // gone). Deleting one of several stays on the list; NodeDetail still
         // exits, because the node it showed is gone. Before, any delete from
@@ -2827,11 +2925,11 @@ fun MallocGfwApp(
                     onSelectTab = ::goToMain,
                     onToggleTheme = ::toggleThemeMode,
                     onOpenScan = ::scanSubscriptionQr,
-                    // Nodes top bar: the "订阅" button next to "+" opens
-                    // the subscriptions screen (FlClash Profiles is a
-                    // top-level tab; Hopoint keeps 3 bottom tabs, so the
-                    // top bar is the equivalent always-visible entry).
-                    onOpenSubscriptions = { navigateSecondary(AppScreen.Subscriptions) },
+                    // Nodes top-bar bolt (FlClash proxies.dart bolt): opens
+                    // the existing speed-test dialog for the current group.
+                    // The dialog's Start is disabled with no nodes, so the
+                    // bolt needs no enabled state of its own.
+                    onOpenSpeedTest = { serversSpeedTestOpen = true },
                     onBack = ::onBack,
                     updateBadge = updateBadge,
                     openedFrom = screenHistory.lastOrNull(),
@@ -2910,31 +3008,19 @@ fun MallocGfwApp(
 
                         AppScreen.Servers -> ServersScreen(
                             padding = padding,
-                            listState = serversListState,
                             sections = serverSections,
+                            currentGroupId = currentServerGroupId,
+                            onSelectGroup = { currentServerGroupId = it },
                             unsupportedCount = servers.count { it.hiddenUnsupported },
-                            isGroupExpanded = ::isServerGroupExpanded,
                             selectedServerId = selectedServerId,
                             onSelectServer = { id ->
                                 stopAutoSelectForManualChoice(id)
                                 selectServerForUi(id)
                             },
                             onOpenServerDetail = ::openNodeDetailForServer,
-                            onToggleGroup = { groupId ->
-                                expandedGroups[groupId] = !isServerGroupExpanded(groupId)
-                            },
-                            onToggleFavorite = { id ->
-                                AppController.edit { StateOps.toggleFavorite(it, id) }
-                                warmServerSections()
-                            },
                             latencyTestingIds = latencyTestInFlight.keys,
                             onTestLatency = ::testServerLatency,
                             onTestGroupLatency = ::testGroupLatency,
-                            onDeleteServer = ::removeServerNode,
-                            onDeleteSubscriptionGroup = ::removeSubscriptionGroup,
-                            refreshingGroupIds = subscriptionRefreshInFlight.keys,
-                            onRefreshSubscriptionGroup = ::refreshSubscription,
-                            downloadTestingIds = downloadTestInFlight.keys,
                             downloadGroupId = downloadGroupId,
                             downloadProgress = downloadGroupProgress,
                             speedTestSizeMb = appSettings.speedTestSizeMb,
@@ -2943,6 +3029,11 @@ fun MallocGfwApp(
                             serversLoading = !serverSectionsWarmed,
                             onTestGroupDownload = ::testGroupDownload,
                             onStopGroupDownload = ::stopGroupDownload,
+                            // Speed-test dialog, hoisted so the top-bar bolt
+                            // can open it; it always tests the current
+                            // group's visible rows.
+                            speedTestDialogOpen = serversSpeedTestOpen,
+                            onSpeedTestDialogChange = { serversSpeedTestOpen = it },
                             // "连最快": a manual choice (auto-select stops,
                             // like tapping a row), then the existing
                             // connect/switch path; after starting it lands
@@ -2952,7 +3043,7 @@ fun MallocGfwApp(
                                 servers.firstOrNull { it.id == id }?.let { connectOrSwitchServer(it, navigateHomeAfterStart = true) }
                             },
                             // P3 merge wiring: threads the shared-transition scopes into
-                            // ServersScreen -> GroupSectionRows -> ServerCard ("servers"
+                            // ServersScreen -> ServerGridCard ("servers"
                             // prefix matches nodeDetailSharedPrefix on the detail side).
                             sharedTransitionScope = this@SharedTransitionLayout,
                             animatedVisibilityScope = this@AnimatedContent,
@@ -3087,12 +3178,33 @@ fun MallocGfwApp(
                                     importInFlight = true
                                     importError = null
                                     pendingImport = null
-                                    runCatching { ImportParser.buildPreview(submittedInput) }
-                                        .onSuccess {
-                                            pendingImport = it
-                                            navigateSecondary(AppScreen.ConfirmImport)
+                                    // Batch subscription import (FlClash
+                                    // importFromUrl de-dupe): every
+                                    // non-blank line an http(s) URL, and
+                                    // none of them an HTTP node share link
+                                    // (userInfo/fragment — see
+                                    // ImportParser.looksLikeHttpProxyShareLink).
+                                    // Anything else keeps the single-preview
+                                    // confirm flow.
+                                    val batchUrls = submittedInput.lines()
+                                        .map { it.trim() }
+                                        .filter { it.isNotEmpty() }
+                                        .takeIf { lines ->
+                                            lines.size >= 2 && lines.all { line ->
+                                                (line.startsWith("http://") || line.startsWith("https://")) &&
+                                                    !ImportParser.looksLikeHttpProxyShareLink(line)
+                                            }
                                         }
-                                        .onFailure { importError = it.message ?: "导入失败，请检查链接格式。" }
+                                    if (batchUrls != null) {
+                                        importBatchSubscriptions(batchUrls)
+                                    } else {
+                                        runCatching { ImportParser.buildPreview(submittedInput) }
+                                            .onSuccess {
+                                                pendingImport = it
+                                                navigateSecondary(AppScreen.ConfirmImport)
+                                            }
+                                            .onFailure { importError = it.message ?: "导入失败，请检查链接格式。" }
+                                    }
                                     importInput = ""
                                     importInFlight = false
                                 }
@@ -3146,7 +3258,10 @@ fun MallocGfwApp(
                                         tr("已设为快照：${subscription.name} 的现有节点会保留，手动刷新和每日同步都不再拉取这个链接。", "Set as a snapshot: ${subscription.name} keeps its current nodes, and neither manual refresh nor the daily sync fetches this link again.", "Сделано снимком: ${subscription.name} сохраняет текущие узлы, ни ручное обновление, ни ежедневная синхронизация больше не загружают эту ссылку.")
                                     }
                             },
-                            onBack = ::onBack,
+                            // The 配置 tab is a tab root: no back button
+                            // there (the tab bar is the way out). Reached
+                            // from Home or the import flow it keeps ::onBack.
+                            onBack = if (mainTab == MainTab.Subscriptions) null else ::onBack,
                             onOpenSettings = { navigateSecondary(AppScreen.Settings) },
                             onDelete = ::removeSubscriptionGroup,
                             // W4 item 6: the active subscription is the one
@@ -3154,7 +3269,10 @@ fun MallocGfwApp(
                             // it on entry (FlClash _revealSelected).
                             activeSubscriptionId = selectedServer?.groupId,
                             onRefreshAll = ::refreshAllSubscriptions,
-                            onAdd = { navigateSecondary(AppScreen.Import) },
+                            // Per-item failures of the last "全部同步" batch;
+                            // the banner opens them on tap.
+                            refreshFailures = refreshFailures,
+                            onAdd = { importReturnTab = mainTab; navigateSecondary(AppScreen.Import) },
                             onGetDeleteUsages = ::subscriptionDeleteUsages,
                         )
 

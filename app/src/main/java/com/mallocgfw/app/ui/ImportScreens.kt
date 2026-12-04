@@ -7,6 +7,8 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.CircleShape
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -38,6 +41,7 @@ import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -291,10 +295,9 @@ internal fun ConfirmImportScreen(
  * (`subscription-userinfo`), as of the last refresh.
  */
 @Composable
-private fun SubscriptionUsageBlock(usage: SubscriptionUsage, nowMs: Long) {
+private fun SubscriptionUsageBlock(usage: SubscriptionUsage) {
     val used = usage.usedBytes
     val limit = usage.limitBytes
-    val expired = usage.isExpired(nowMs)
     val usedUp = usage.isUsedUp()
     val traffic = when {
         used != null && limit != null -> uiText(
@@ -306,18 +309,11 @@ private fun SubscriptionUsageBlock(usage: SubscriptionUsage, nowMs: Long) {
         limit != null -> uiText("总流量 ${formatDataSize(limit)}", "${formatDataSize(limit)} total", "Всего ${formatDataSize(limit)}")
         else -> null
     }
-    val expiry = usage.expiresAtSec?.let { expireSec ->
-        val date = java.time.Instant.ofEpochSecond(expireSec).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
-        val daysLeft = ((expireSec * 1000L - nowMs) / 86_400_000L).toInt()
-        when {
-            expired -> uiText("已于 $date 到期", "Expired on $date", "Истекла $date")
-            daysLeft < 1 -> uiText("今天到期", "Expires today", "Истекает сегодня")
-            else -> uiText("$date 到期（剩 $daysLeft 天）", "Expires $date (${if (daysLeft == 1) "1 day" else "$daysLeft days"} left)", "До $date (осталось дней: $daysLeft)")
-        }
-    }
-    val line = listOfNotNull(traffic, expiry).joinToString(" · ")
-    if (line.isEmpty()) return
-    val warn = expired || usedUp
+    // Expiry no longer lives in this line: it has its own chip next to
+    // the card title (FlClash profiles.dart:402-420 — the trailing is a
+    // state), so this line is traffic only.
+    val line = traffic ?: return
+    val warn = usedUp
     Column(modifier = Modifier.fillMaxWidth().padding(top = Spacing.Medium)) {
         if (used != null && limit != null) {
             val fraction = (used.toDouble() / limit.toDouble()).coerceIn(0.0, 1.0).toFloat()
@@ -351,6 +347,15 @@ private fun SubscriptionUsageBlock(usage: SubscriptionUsage, nowMs: Long) {
     }
 }
 
+/** Expiry chip for a subscription card (FlClash profiles.dart:402-420):
+ * the provider-reported expiry date (yyyy-MM-dd), red when expired.
+ * Null when the provider reported no expiry. */
+private fun expiryChip(usage: SubscriptionUsage, nowMs: Long): Pair<String, Boolean>? {
+    val expireSec = usage.expiresAtSec ?: return null
+    val date = java.time.Instant.ofEpochSecond(expireSec).atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()
+    return date to usage.isExpired(nowMs)
+}
+
 /** Display sort for the flat subscription list. Screen-local only; the persisted order is untouched. */
 private enum class SubscriptionSort { Recent, Name, Nodes }
 
@@ -373,13 +378,16 @@ internal fun SubscriptionsScreen(
     onRefresh: (String) -> Unit,
     onSetAutoUpdate: (String, Boolean) -> Unit,
     onOpenWebPage: (String) -> Unit,
-    onBack: () -> Unit,
+    /** Null on the 配置 tab root (no back button there); ::onBack when reached as a sub-page. */
+    onBack: (() -> Unit)? = null,
     onOpenSettings: () -> Unit,
     onDelete: (String) -> Unit,
     /** The subscription holding the currently selected node; null when nothing is selected. */
     activeSubscriptionId: String? = null,
     /** Sync every refreshable subscription at once (AppBar action). */
     onRefreshAll: () -> Unit = {},
+    /** Per-item failures of the last "全部同步" batch; the banner opens them on tap. Empty when the last batch had at most one failure. */
+    refreshFailures: List<Pair<String, String>> = emptyList(),
     /** Bottom-right add button and empty-state button: opens the Import screen. */
     onAdd: () -> Unit = {},
     /** What uses a subscription (current node, rules, per-app, media routes), for the delete guard. Empty when nothing uses it. */
@@ -408,6 +416,9 @@ internal fun SubscriptionsScreen(
     var deleteTargetId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteUsages by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     val deleteTarget = subscriptions.firstOrNull { it.id == deleteTargetId }
+    // "失败 N 项" details dialog (FlClash _handleRefreshAll): the banner
+    // opens it; the list itself is owned by the caller.
+    var showRefreshFailureDetails by rememberSaveable { mutableStateOf(false) }
     // Sort: display-only, default 最近更新 (Hiddify profilesSort =
     // (lastUpdate, descending)).
     var sort by rememberSaveable { mutableStateOf(SubscriptionSort.Recent) }
@@ -490,7 +501,18 @@ internal fun SubscriptionsScreen(
                 }
             }
             if (!message.isNullOrBlank()) {
-                item { NoteBox(text = message) }
+                item {
+                    // "失败 N 项" opens the per-subscription details; any
+                    // other message is plain text.
+                    NoteBox(
+                        text = message,
+                        onClick = if (refreshFailures.size > 1) {
+                            { showRefreshFailureDetails = true }
+                        } else {
+                            null
+                        },
+                    )
+                }
             }
             items(sorted, key = { it.id }, contentType = { "subscription" }) { subscription ->
                 val refreshable = subscription.autoUpdate && !subscription.sourceUrl.isNullOrBlank()
@@ -526,17 +548,37 @@ internal fun SubscriptionsScreen(
                     ) {
                         RowIcon(icon = Icons.Rounded.Inventory2, tint = if (failed) Error else Primary)
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = uiText(subscription.name),
-                                color = TextPrimary,
-                                // FlClash profiles.dart:371 — headline
-                                // 17sp semibold.
-                                fontSize = TypeScale.CardTitle,
-                                lineHeight = TypeScale.CardTitleLine,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
+                            ) {
+                                Text(
+                                    text = uiText(subscription.name),
+                                    color = TextPrimary,
+                                    // FlClash profiles.dart:371 — headline
+                                    // 17sp semibold.
+                                    fontSize = TypeScale.CardTitle,
+                                    lineHeight = TypeScale.CardTitleLine,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                // Expiry chip (FlClash profiles.dart:402-420):
+                                // the provider-reported date, red once
+                                // expired. The usage line below is traffic
+                                // only, so the date is not repeated.
+                                subscription.usage?.let { usage ->
+                                    expiryChip(usage, nowMs)?.let { (date, expired) ->
+                                        StatusPill(
+                                            text = date,
+                                            color = if (expired) Error else Primary,
+                                            background = (if (expired) Error else Primary).copy(alpha = 0.12f),
+                                            compact = true,
+                                        )
+                                    }
+                                }
+                            }
                             Text(
                                 // FlClash profiles.dart:388-400,412-418 —
                                 // subtitle is node count + relative
@@ -649,7 +691,7 @@ internal fun SubscriptionsScreen(
                             }
                         }
                     }
-                    subscription.usage?.let { usage -> SubscriptionUsageBlock(usage, nowMs) }
+                    subscription.usage?.let { usage -> SubscriptionUsageBlock(usage) }
                 }
             }
             if (subscriptions.isEmpty()) {
@@ -750,6 +792,48 @@ internal fun SubscriptionsScreen(
                 onDelete(target.id)
             },
             onDismiss = { deleteTargetId = null },
+        )
+    }
+
+    if (showRefreshFailureDetails && refreshFailures.size > 1) {
+        AlertDialog(
+            onDismissRequest = { showRefreshFailureDetails = false },
+            title = {
+                Text(uiText(
+                    "更新失败 ${refreshFailures.size} 项",
+                    "${refreshFailures.size} subscriptions failed to update",
+                    "Не удалось обновить подписок: ${refreshFailures.size}",
+                ))
+            },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.Medium),
+                ) {
+                    refreshFailures.forEach { (name, error) ->
+                        Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
+                            Text(
+                                text = uiText(name),
+                                color = TextPrimary,
+                                fontSize = TypeScale.Body,
+                                lineHeight = TypeScale.BodyLine,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = uiText(error),
+                                color = TextSecondary,
+                                fontSize = TypeScale.Meta,
+                                lineHeight = TypeScale.MetaLine,
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showRefreshFailureDetails = false }) {
+                    Text(uiText("知道了", "OK", "Понятно"))
+                }
+            },
         )
     }
 }

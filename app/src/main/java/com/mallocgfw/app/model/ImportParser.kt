@@ -784,7 +784,12 @@ object ImportParser {
         }.getOrNull()
     }
 
-    private fun looksLikeHttpProxyShareLink(raw: String): Boolean {
+    // Internal (not private) so the batch-import guard in MallocGfwApp
+    // can exclude these lines: an http(s) URL with userInfo or a fragment
+    // is a single HTTP node share link, never a subscription (this is the
+    // misroute behind the 2026-12-04 "1 node" bug — see
+    // SUBSCRIPTION-1-NODE-BUG.md).
+    internal fun looksLikeHttpProxyShareLink(raw: String): Boolean {
         val uri = runCatching { URI(raw) }.getOrNull() ?: return false
         val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
         if (scheme != "http" && scheme != "https") return false

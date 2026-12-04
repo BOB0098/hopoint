@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -173,8 +174,25 @@ internal fun AppScreen.toMainTab(fallback: MainTab): MainTab = when (this) {
     AppScreen.Settings, AppScreen.SettingsGeneral, AppScreen.SettingsAdvanced, AppScreen.Diagnostics, AppScreen.Permission,
     AppScreen.OpenSourceLicenses, AppScreen.About, AppScreen.Mcp, AppScreen.LogViewer,
     AppScreen.Tailscale, AppScreen.Stats, AppScreen.WifiRules -> MainTab.Settings
-    AppScreen.Import, AppScreen.ConfirmImport, AppScreen.Subscriptions -> MainTab.Import
+    AppScreen.Import, AppScreen.ConfirmImport -> MainTab.Import
+    AppScreen.Subscriptions -> MainTab.Subscriptions
     else -> fallback
+}
+
+/** Nodes page current group (FlClash proxies tab): the stored group when
+ * it still exists, else the group holding the selected node, else the
+ * first group, else null. Single source for ServersScreen and the
+ * top-bar speed-test bolt, so they cannot disagree about which group is
+ * current. */
+internal fun currentServerSection(
+    sections: List<ServerSection>,
+    storedGroupId: String,
+    selectedServerId: String,
+): ServerSection? {
+    if (sections.isEmpty()) return null
+    sections.firstOrNull { it.group.id == storedGroupId }?.let { return it }
+    sections.firstOrNull { section -> section.servers.any { it.id == selectedServerId } }?.let { return it }
+    return sections.first()
 }
 
 internal fun proxyModeText(mode: ProxyMode): String {

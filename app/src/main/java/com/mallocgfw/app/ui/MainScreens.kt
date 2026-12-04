@@ -17,6 +17,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
@@ -42,7 +46,6 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PowerSettingsNew
-import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
@@ -73,9 +76,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -108,7 +109,6 @@ import com.mallocgfw.app.ui.theme.TextSecondary
 import com.mallocgfw.app.xray.NodeLatencyTester
 import com.mallocgfw.app.xray.VpnRuntimeSnapshot
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 /**
  * Tabular figures for values that change (better-typography: "Tabular
@@ -1271,16 +1271,14 @@ internal fun LatencyText(
 @Composable
 internal fun ServersScreen(
     padding: PaddingValues,
-    listState: LazyListState,
     sections: List<ServerSection>,
-    isGroupExpanded: (String) -> Boolean,
+    /** The group the chip bar shows; "" means "the group holding the
+     * selected node, else the first" (currentServerSection). */
+    currentGroupId: String,
+    onSelectGroup: (String) -> Unit,
     selectedServerId: String,
     onSelectServer: (String) -> Unit,
     onOpenServerDetail: (String) -> Unit,
-    onToggleGroup: (String) -> Unit,
-    // Retained for call-site compatibility: the new ServerCard has no row
-    // long-press anymore — favourite lives on the detail screen.
-    onToggleFavorite: (String) -> Unit,
     latencyTestingIds: Set<String>,
     onTestLatency: (String) -> Unit,
     onTestGroupLatency: (List<String>) -> Unit,
@@ -1288,14 +1286,6 @@ internal fun ServersScreen(
      * existing select+connect path (MallocGfwApp wires this to
      * connectOrSwitchServer). Default no-op keeps other call sites compiling. */
     onConnectFastest: (String) -> Unit = {},
-    // Retained for call-site compatibility: node delete lives on the
-    // detail screen now (the old row offered it via the card's delete
-    // action, which the new ServerCard removes).
-    onDeleteServer: (String) -> Unit,
-    onDeleteSubscriptionGroup: (String) -> Unit,
-    refreshingGroupIds: Set<String>,
-    onRefreshSubscriptionGroup: (String) -> Unit,
-    downloadTestingIds: Set<String>,
     downloadGroupId: String?,
     downloadProgress: String?,
     speedTestSizeMb: Int,
@@ -1307,22 +1297,22 @@ internal fun ServersScreen(
     serversLoading: Boolean = false,
     onSpeedTestSizeChange: (Int) -> Unit = {},
     onClearTestResults: (() -> Unit)? = null,
+    /** Speed-test dialog, hoisted so the top-bar bolt can open it; the
+     * dialog always tests the current group's visible rows. */
+    speedTestDialogOpen: Boolean = false,
+    onSpeedTestDialogChange: (Boolean) -> Unit = {},
     // P3 merge wiring: shared-transition scopes + key prefix ("servers"), null from any
     // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     sharedKeyPrefix: String? = null,
 ) {
-    // Dialog targets survive rotation: only the ids are saved, the
-    // objects are resolved back from the current sections (scan 1.13).
-    var pendingDeleteGroupId by rememberSaveable { mutableStateOf<String?>(null) }
     // Manual nodes live in Settings now (Settings → 高级 → 手动节点):
     // this page shows subscription groups only, never the Local group —
     // the filter applies to every number and list below, so the summary
     // header, search, speed test and bulk results all describe the
     // subscription working set the list actually shows.
     val subscriptionSections = remember(sections) { sections.filter { it.group.type != ServerGroupType.Local } }
-    val pendingDeleteGroup = subscriptionSections.map { it.group }.firstOrNull { it.id == pendingDeleteGroupId }
 
     // ---- Status header: every number from real state (no fabricated counts) ----
     // sections arrive already filtered by the search text (groupedServers in
@@ -1342,8 +1332,8 @@ internal fun ServersScreen(
     val testingCount = latencyTestingIds.size
 
     // ---- Local controls: one tap each, survive rotation ----
-    var showSpeedTestDialog by rememberSaveable { mutableStateOf(false) }
-    var speedTestDialogGroupId by rememberSaveable { mutableStateOf<String?>(null) }
+    // (The speed-test dialog open state is hoisted to MallocGfwApp so the
+    // top-bar bolt can open it; see speedTestDialogOpen.)
     // Bulk-test results panel (Throne pattern, research §2.7): opens by
     // hand from the summary header ("查看测速结果"), or on its own when a
     // bulk test started from the speed-test dialog finishes. Single-node
@@ -1389,131 +1379,102 @@ internal fun ServersScreen(
         }
     }
 
-    // Visible rows per section, in display order: fastest first, by
-    // measured speed (Hiddify default sort — see sortSectionNodes). There
-    // is no search or filter anymore, so every node of every section is
-    // visible; the only thing that re-orders rows is new measurements.
-    val visibleBySection = remember(subscriptionSections, pinnedNodeId, pinnedIndex) {
-        subscriptionSections.associate { section ->
-            section.group.id to sortSectionNodes(
-                nodes = section.servers,
-                pinnedNodeId = pinnedNodeId,
-                pinnedIndex = pinnedIndex,
-            )
-        }
+    // FlClash proxies tab: one group at a time. The chip bar shows the
+    // stored group (or the group holding the selected node, or the
+    // first); switching chips only switches the group, never the
+    // configuration.
+    val currentSection = currentServerSection(subscriptionSections, currentGroupId, selectedServerId)
+    // Visible cards, in display order: fastest first, by measured speed
+    // (Hiddify default sort — see sortSectionNodes). There is no search
+    // or filter anymore, so every node of the group is visible; the only
+    // thing that re-orders cards is new measurements.
+    val visible = remember(currentSection, pinnedNodeId, pinnedIndex) {
+        sortSectionNodes(
+            nodes = currentSection?.servers.orEmpty(),
+            pinnedNodeId = pinnedNodeId,
+            pinnedIndex = pinnedIndex,
+        )
     }
+    // Per-group scroll memory (FlClash ProxiesTabView PageStorageKey):
+    // each group keeps its own grid position, restored on switch-back
+    // and across rotation.
+    val gridGroupId = currentSection?.group?.id.orEmpty()
+    val gridState = rememberSaveable(key = "servers-grid-$gridGroupId", saver = LazyGridState.Saver) { LazyGridState() }
 
-    // Which conditional items are shown (in this fixed order): the loading
-    // gate replaces the empty state, never both (research pattern 8).
+    // Which conditional states are shown: the loading gate replaces the
+    // empty state, never both (research pattern 8).
     val showLoading = serversLoading && subscriptionSections.isEmpty()
     val showEmpty = !showLoading && allNodes.isEmpty()
     val showUnsupported = unsupportedCount > 0
-    // Nodes the speed-test dialog runs on: the scoped group's visible
-    // rows when opened from a section header menu, else all visible rows.
-    val speedTestNodes = remember(visibleBySection, speedTestDialogGroupId) {
-        val groupId = speedTestDialogGroupId
-        if (groupId != null) visibleBySection[groupId].orEmpty() else visibleBySection.values.flatten()
-    }
-    // P4-W1: per-group stagger gate (see GroupSectionRows). The flag must
-    // live here, not in the rows composable: the rows item leaves
-    // composition when its section scrolls out of the viewport, so a
-    // remember inside it would reset and the stagger would replay on
-    // return. Plain remember (not saveable): after process death the
-    // stagger plays once more on first expansion, which is harmless.
-    val staggerPlayedGroups = remember { mutableStateMapOf<String, Boolean>() }
-
-    val listScope = rememberCoroutineScope()
-    fun locateGroup(groupId: String) {
-        val sectionIndex = subscriptionSections.indexOfFirst { it.group.id == groupId }
-        if (sectionIndex < 0) return
-        if (!isGroupExpanded(groupId)) onToggleGroup(groupId)
-        // The rows item always exists (collapsed = zero height), so the
-        // header index below is stable across expand/collapse — no need to
-        // wait for the expand recomposition before scrolling.
-        listScope.launch {
-            listState.scrollToItem(
-                serversSectionHeaderIndex(
-                    sectionIndex = sectionIndex,
-                    showLoading = showLoading,
-                    showEmpty = showEmpty,
-                    showUnsupported = showUnsupported,
-                ),
-            )
-        }
-    }
-    // Records the tapped row's displayed index for the pin (research
+    // Records the tapped card's displayed index for the pin (research
     // pattern 7). Set before the select/detail action runs.
-    fun pinRow(visible: List<ServerNode>, id: String) {
+    fun pinRow(id: String) {
         pinnedNodeId = id
         pinnedIndex = visible.indexOfFirst { it.id == id }.takeIf { it >= 0 }
     }
 
-    // The list itself is dense (4.dp between rows); the header and the
-    // controls each carry a 20.dp bottom pad so the gap between those
-    // groups is the 24.dp section gap
-    // (better-layout: "Group with space, not lines" — 2x the 12.dp
-    // gaps inside a group; here 20.dp pad + 4.dp arrangement = 24.dp).
-    // Each section's rows item carries the same 20.dp bottom pad, so the
-    // gap between sections is 24.dp too.
-    LazyColumn(
+    // The page is a fixed column now (FlClash proxies tab): the status
+    // header and the chip bar stay put, only the grid scrolls. Gaps keep
+    // the old rhythm — a 20.dp bottom pad + 4.dp arrangement = the 24.dp
+    // section gap (better-layout: "Group with space, not lines").
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(padding),
-        state = listState,
-        contentPadding = mainScreenPadding(),
+            .padding(padding)
+            .padding(mainScreenPadding()),
         verticalArrangement = Arrangement.spacedBy(Spacing.XSmall),
     ) {
-        item(key = "servers-status") {
-            NodesStatusHeader(
-                testedCount = testedCount,
-                totalCount = totalCount,
-                availableCount = availableCount,
-                unavailableCount = unavailableCount,
-                untestedCount = untestedCount,
-                fastestLatencyMs = fastestLatency,
-                testingCount = testingCount,
-                downloadProgress = downloadProgress.takeIf { downloadGroupId != null },
-                onStopDownload = onStopGroupDownload,
-                onOpenSpeedTest = {
-                    speedTestDialogGroupId = null
-                    showSpeedTestDialog = true
-                },
-                speedTestEnabled = allNodes.isNotEmpty(),
-                onOpenBulkResults = { showBulkResults = true },
-                bulkResultsEnabled = testedCount > 0,
-                modifier = Modifier.padding(bottom = Spacing.XXLarge),
-            )
-        }
+        NodesStatusHeader(
+            testedCount = testedCount,
+            totalCount = totalCount,
+            availableCount = availableCount,
+            unavailableCount = unavailableCount,
+            untestedCount = untestedCount,
+            fastestLatencyMs = fastestLatency,
+            testingCount = testingCount,
+            downloadProgress = downloadProgress.takeIf { downloadGroupId != null },
+            onStopDownload = onStopGroupDownload,
+            onOpenBulkResults = { showBulkResults = true },
+            bulkResultsEnabled = testedCount > 0,
+            modifier = Modifier.padding(bottom = Spacing.XXLarge),
+        )
         // FlClash (profiles.dart / navigation.dart): subscriptions live on
-        // their own page, never in the proxies body — so neither the
-        // "订阅管理" row nor the "自动选择节点" row (moved to Settings →
-        // 通用, owned by the parallel agent) is rendered here anymore.
-        // The subscriptions entry is the top-bar button next to "+"
-        // (MainTopBar, AppScaffold.kt), one tap, always visible.
+        // their own page (the 配置 bottom tab), never in the proxies body
+        // — so neither the "订阅管理" row nor the "自动选择节点" row
+        // (moved to Settings → 通用) is rendered here anymore.
         // Hidden-nodes notice, demoted from a full card to a caption
         // row directly under the status header: same exact text, Meta size,
         // no card chrome. The count also lives in the summary card and
         // in each group header's meta line (FlClash shows counts there).
         if (showUnsupported) {
-            item(key = "servers-unsupported") {
-                Text(
-                    text = uiText(
-                        "$unsupportedCount 个节点因协议不受支持已隐藏（多为旧版本保存的 SSR / TUIC 等）。节点数据保留，未删除。",
-                        "$unsupportedCount node(s) are hidden because their protocol isn't supported (usually SSR / TUIC saved by an older build). Their data is kept, not deleted.",
-                        "$unsupportedCount узлов скрыто: протокол не поддерживается (обычно SSR / TUIC из старой версии). Данные сохранены.",
-                    ),
-                    color = TextSecondary,
-                    fontSize = TypeScale.Meta,
-                    lineHeight = TypeScale.MetaLine,
-                    modifier = Modifier.padding(
-                        start = Spacing.TightGap,
-                        bottom = Spacing.XXLarge,
-                    ),
-                )
-            }
+            Text(
+                text = uiText(
+                    "$unsupportedCount 个节点因协议不受支持已隐藏（多为旧版本保存的 SSR / TUIC 等）。节点数据保留，未删除。",
+                    "$unsupportedCount node(s) are hidden because their protocol isn't supported (usually SSR / TUIC saved by an older build). Their data is kept, not deleted.",
+                    "$unsupportedCount узлов скрыто: протокол не поддерживается (обычно SSR / TUIC из старой версии). Данные сохранены.",
+                ),
+                color = TextSecondary,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                modifier = Modifier.padding(
+                    start = Spacing.TightGap,
+                    bottom = Spacing.XXLarge,
+                ),
+            )
         }
-        if (showLoading) {
-            item(key = "servers-loading") {
+        // FlClash proxies tab: the chip bar switches group; the grid
+        // below shows only the current group's cards. Hidden while the
+        // sections are still loading (no groups to switch between yet).
+        if (subscriptionSections.isNotEmpty()) {
+            GroupChipBar(
+                groups = subscriptionSections.map { it.group },
+                currentGroupId = currentSection?.group?.id.orEmpty(),
+                onSelectGroup = onSelectGroup,
+                modifier = Modifier.padding(bottom = Spacing.XXLarge),
+            )
+        }
+        Box(modifier = Modifier.weight(1f)) {
+            if (showLoading) {
                 // Loading gate (research pattern 8, MikuRay's
                 // hasLoadedData): sections have not arrived yet — show a
                 // spinner and never flash the empty state.
@@ -1532,10 +1493,7 @@ internal fun ServersScreen(
                         lineHeight = TypeScale.BodyLine,
                     )
                 }
-            }
-        }
-        if (showEmpty) {
-            item(key = "servers-empty") {
+            } else if (showEmpty) {
                 SurfaceCard(
                     contentArrangement = Arrangement.spacedBy(Spacing.Large),
                     modifier = Modifier.padding(bottom = Spacing.XXLarge),
@@ -1582,77 +1540,64 @@ internal fun ServersScreen(
                         }
                     }
                 }
-            }
-        }
-        // FlClash collapsible sections (research pattern 3): one
-        // stickyHeader + one rows item per section, groups flat (no
-        // nesting). The header gets no animateItem; the rows item glides
-        // with the P3 placement spring.
-        subscriptionSections.forEach { section ->
-            val visible = visibleBySection[section.group.id].orEmpty()
-            val expanded = isGroupExpanded(section.group.id)
-            stickyHeader(key = "servers-group-header-${section.group.id}") {
-                GroupSectionHeader(
-                    section = section,
-                    expanded = expanded,
-                    selectedServerId = selectedServerId,
-                    latencyTestingIds = latencyTestingIds,
-                    refreshing = refreshingGroupIds.contains(section.group.id),
-                    downloadProgress = downloadProgress.takeIf { downloadGroupId == section.group.id },
-                    onToggleGroup = { onToggleGroup(section.group.id) },
-                    onLocateGroup = { locateGroup(section.group.id) },
-                    onTestGroupLatency = { onTestGroupLatency(section.servers.map { it.id }) },
-                    onOpenSpeedTest = {
-                        speedTestDialogGroupId = section.group.id
-                        showSpeedTestDialog = true
-                    },
-                    onStopGroupDownload = onStopGroupDownload,
-                    onRefreshGroup = { onRefreshSubscriptionGroup(section.group.id) },
-                    onDeleteGroup = { pendingDeleteGroupId = it.id },
+            } else if (visible.isEmpty()) {
+                // A subscription group with no nodes (all its nodes were
+                // hidden, or the subscription is empty).
+                Text(
+                    text = uiText("该分组暂无节点", "No nodes in this group", "В этой группе нет узлов"),
+                    color = TextSecondary,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                    modifier = Modifier.padding(
+                        start = Spacing.TightGap,
+                        top = Spacing.XXLarge,
+                    ),
                 )
-            }
-            item(key = "servers-group-rows-${section.group.id}") {
-                GroupSectionRows(
-                    section = section,
-                    servers = visible,
-                    expanded = expanded,
-                    selectedServerId = selectedServerId,
-                    latencyTestingIds = latencyTestingIds,
-                    onSelectServer = { id ->
-                        pinRow(visible, id)
-                        onSelectServer(id)
-                    },
-                    onOpenServerDetail = { id ->
-                        pinRow(visible, id)
-                        onOpenServerDetail(id)
-                    },
-                    onTestLatency = onTestLatency,
-                    downloadTestingIds = downloadTestingIds,
-                    sharedTransitionScope = sharedTransitionScope,
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    sharedKeyPrefix = sharedKeyPrefix,
-                    // P4-W1: stagger plays on the first expansion only;
-                    // viewport re-entry must not replay it (P3 known issue).
-                    playStagger = staggerPlayedGroups[section.group.id] != true,
-                    onStaggerPlayed = { staggerPlayedGroups[section.group.id] = true },
-                    modifier = Modifier
-                        .animateItem(
-                            placementSpec = motionSpring(),
-                            fadeInSpec = motionSpec(MotionDuration.Card),
-                            fadeOutSpec = motionSpec(
-                                MotionDuration.Card * MotionDuration.ExitRatioNumerator / MotionDuration.ExitRatioDenominator,
-                                MotionEasing.Exit,
-                            ),
+            } else {
+                // FlClash proxies tab (tab.dart:260-268): 2 columns,
+                // 8.dp gaps, fixed 86.dp card height, per-group scroll
+                // memory. Cards re-order themselves as results land
+                // (sortSectionNodes, Hiddify default) — no style or sort
+                // menu: one fixed style, one fixed sort (user decision).
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    state = gridState,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(visible, key = { it.id }) { server ->
+                        ServerGridCard(
+                            server = server,
+                            selected = selectedServerId == server.id,
+                            testing = latencyTestingIds.contains(server.id),
+                            onSelect = {
+                                pinRow(server.id)
+                                onSelectServer(server.id)
+                            },
+                            onOpenDetail = {
+                                pinRow(server.id)
+                                onOpenServerDetail(server.id)
+                            },
+                            onTestLatency = { onTestLatency(server.id) },
+                            sharedTransitionScope = sharedTransitionScope,
+                            animatedVisibilityScope = animatedVisibilityScope,
+                            sharedKeyPrefix = sharedKeyPrefix,
+                            // Placement spring only, no fade: the grid
+                            // re-sorts as results land, and a fade on
+                            // every re-sort would flash the whole page.
+                            modifier = Modifier.animateItem(placementSpec = motionSpring()),
                         )
-                        .padding(bottom = Spacing.XXLarge),
-                )
+                    }
+                }
             }
         }
     }
 
-    if (showSpeedTestDialog) {
+    if (speedTestDialogOpen) {
         NodesSpeedTestDialog(
-            nodes = speedTestNodes,
+            // The dialog always tests the current group's visible cards
+            // (the top-bar bolt opens it with no group scope).
+            nodes = visible,
             sizeMb = speedTestSizeMb,
             onSizeChange = onSpeedTestSizeChange,
             onClearResults = onClearTestResults,
@@ -1664,22 +1609,15 @@ internal fun ServersScreen(
             // panel's auto-open for when this bulk test finishes.
             onTestLatency = { ids ->
                 bulkTestPending = true
-                showSpeedTestDialog = false
-                speedTestDialogGroupId = null
+                onSpeedTestDialogChange(false)
                 onTestGroupLatency(ids)
             },
             onTestDownload = { groupId, ids ->
                 bulkTestPending = true
-                showSpeedTestDialog = false
-                speedTestDialogGroupId = null
+                onSpeedTestDialogChange(false)
                 onTestGroupDownload(groupId, ids)
             },
-            // Also clears the group scope, so the next open from the
-            // status header tests all visible nodes again.
-            onDismiss = {
-                showSpeedTestDialog = false
-                speedTestDialogGroupId = null
-            },
+            onDismiss = { onSpeedTestDialogChange(false) },
         )
     }
 
@@ -1694,22 +1632,6 @@ internal fun ServersScreen(
                 onConnectFastest(id)
             },
             onDismiss = { showBulkResults = false },
-        )
-    }
-
-    pendingDeleteGroup?.let { group ->
-        ConfirmDeleteDialog(
-            title = "删除订阅组",
-            message = uiText(
-                "确认删除订阅组“${group.name}”？组内所有节点都会一起删除。",
-                "Delete subscription group \"${group.name}\" and all nodes in it?", "Удалить группу подписки «${group.name}» и все её узлы?",
-            ),
-            confirmText = "删除",
-            onConfirm = {
-                onDeleteSubscriptionGroup(group.id)
-                pendingDeleteGroupId = null
-            },
-            onDismiss = { pendingDeleteGroupId = null },
         )
     }
 }
@@ -1755,32 +1677,10 @@ private fun sortSectionNodes(
 }
 
 /**
- * Lazy-list index of a section's sticky header, as a pure function of
- * which conditional items are shown — locate() scrolls to exactly this.
- *
- * Item order: 0 status header, 1 hidden-nodes caption (only when some
- * nodes are hidden), then one slot each for loading / empty (only when
- * shown), then 2 items per displayed section: header + rows. So
- * header(sectionIndex) = 1 + (caption) + (conditional items shown) +
- * sectionIndex * 2.
- */
-private fun serversSectionHeaderIndex(
-    sectionIndex: Int,
-    showLoading: Boolean,
-    showEmpty: Boolean,
-    showUnsupported: Boolean,
-): Int {
-    var index = 1
-    if (showUnsupported) index++
-    if (showLoading) index++
-    if (showEmpty) index++
-    return index + sectionIndex * 2
-}
-
-/**
  * Status summary at the top of the nodes page (Hiddify model): tested /
  * total with a progress bar, available / unavailable / untested counts,
- * fastest latency, live test progress, and the speed-test entry.
+ * fastest latency, and live test progress. The speed-test entry lives in
+ * the top bar (the bolt next to "+"), not here — one test entry only.
  * Every number comes from the caller's state — nothing is fabricated.
  * Deliberately no mode chip: Hiddify's KeepTop card carries a run-mode
  * chip ("最快 N 个" / "全部" / "手动选的"), but Hopoint has no keep-top
@@ -1798,8 +1698,6 @@ private fun NodesStatusHeader(
     testingCount: Int,
     downloadProgress: String?,
     onStopDownload: () -> Unit,
-    onOpenSpeedTest: () -> Unit,
-    speedTestEnabled: Boolean,
     /** Manual entry to the bulk-test results panel; hidden while nothing is tested yet. */
     onOpenBulkResults: () -> Unit = {},
     bulkResultsEnabled: Boolean = false,
@@ -1809,14 +1707,11 @@ private fun NodesStatusHeader(
         contentArrangement = Arrangement.spacedBy(Spacing.Medium),
         modifier = modifier,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
+        // The speed-test entry moved to the top bar (the bolt next to "+"):
+        // one test entry only, so the header carries no button anymore.
+        Column(
+            verticalArrangement = Arrangement.spacedBy(Spacing.TightGap),
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(Spacing.TightGap),
-            ) {
                 Text(
                     text = uiText("已测 $testedCount / 共 $totalCount", "Tested $testedCount / $totalCount", "Проверено: $testedCount из $totalCount"),
                     color = TextPrimary,
@@ -1844,39 +1739,6 @@ private fun NodesStatusHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            // The speed-test entry: one tap, always at the top — Hiddify's
-            // floating test button, docked in the header instead of buried
-            // in a per-group menu.
-            Box(
-                modifier = Modifier
-                    .heightIn(min = TouchTarget.Min)
-                    .clip(Radius.MediumShape)
-                    .background(if (speedTestEnabled) Primary else SurfaceLow)
-                    .clickable(enabled = speedTestEnabled, onClick = onOpenSpeedTest)
-                    .padding(horizontal = Spacing.XLarge, vertical = Spacing.Medium),
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Speed,
-                        contentDescription = null,
-                        tint = if (speedTestEnabled) AccentContentColor else TextSecondary,
-                        modifier = Modifier.size(IconSize.Small),
-                    )
-                    Text(
-                        text = uiText("测速", "Test", "Проверить"),
-                        color = if (speedTestEnabled) AccentContentColor else TextSecondary,
-                        fontSize = TypeScale.Body,
-                        lineHeight = TypeScale.BodyLine,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
         LinearProgressIndicator(
             progress = { if (totalCount > 0) testedCount.toFloat() / totalCount else 0f },
             modifier = Modifier.fillMaxWidth(),

@@ -106,8 +106,8 @@ internal fun AppScaffold(
     onToggleTheme: () -> Unit,
     onOpenScan: () -> Unit,
     onOpenImport: () -> Unit = { onSelectTab(MainTab.Import) },
-    /** Nodes top bar: the "订阅" button next to "+". Default no-op keeps other call sites compiling. */
-    onOpenSubscriptions: () -> Unit = {},
+    /** Nodes top bar: the lightning button opens the speed-test dialog. */
+    onOpenSpeedTest: () -> Unit = {},
     onBack: () -> Unit = {},
     updateBadge: Boolean = false,
     /** The page this one was opened from, for pages reachable from more than one tab. */
@@ -132,7 +132,7 @@ internal fun AppScaffold(
                         screen = screen,
                         onOpenScan = onOpenScan,
                         onOpenImport = onOpenImport,
-                        onOpenSubscriptions = onOpenSubscriptions,
+                        onOpenSpeedTest = onOpenSpeedTest,
                         onBack = onBack,
                     )
                 }
@@ -168,13 +168,16 @@ private val TabBarBottomMargin = Spacing.Medium
 internal val SelectedRowBackgroundColor: Color
     get() = Primary.copy(alpha = if (IsLightTheme) 0.08f else 0.16f)
 
-/** Three top-level tabs (simplify/nav, research §7.1): 首页 / 节点 / 设置.
- * Rules lives under Settings → 路由 and Me is dismantled, so neither
- * has a tab anymore. Import lives behind the "+" on the Nodes tab, so it
- * highlights Nodes. Plain Chinese names (research §7.10). */
+/** Four top-level tabs (2026-12-04, user decision (a), superseding the
+ * 3-tab decision): 首页 / 节点 / 配置 / 设置 (FlClash order: 仪表盘 /
+ * 代理 / 配置 / 工具). Rules lives under Settings → 路由 and Me is
+ * dismantled, so neither has a tab anymore. Import lives behind the "+"
+ * on the Nodes tab, so it highlights Nodes. Plain Chinese names
+ * (research §7.10). */
 private val VisibleTabs = listOf(
     MainTab.Home to GlassTabItem("首页", Icons.Rounded.Home),
     MainTab.Servers to GlassTabItem("节点", Icons.Rounded.Dns),
+    MainTab.Subscriptions to GlassTabItem("配置", Icons.Rounded.Inventory2),
     MainTab.Settings to GlassTabItem("设置", Icons.Rounded.Settings),
 )
 
@@ -228,7 +231,8 @@ internal fun screenMatchesTab(screen: AppScreen, tab: MainTab): Boolean {
             screen == AppScreen.Permission || screen == AppScreen.LogViewer || screen == AppScreen.Update ||
             screen == AppScreen.OpenSourceLicenses || screen == AppScreen.About || screen == AppScreen.Tailscale || screen == AppScreen.Mcp ||
             screen == AppScreen.Stats || screen == AppScreen.WifiRules
-        MainTab.Import -> screen == AppScreen.Import || screen == AppScreen.ConfirmImport || screen == AppScreen.Subscriptions
+        MainTab.Subscriptions -> screen == AppScreen.Subscriptions
+        MainTab.Import -> screen == AppScreen.Import || screen == AppScreen.ConfirmImport
     }
 }
 
@@ -245,7 +249,7 @@ internal fun FixedMainTopBar(
     screen: AppScreen,
     onOpenScan: () -> Unit,
     onOpenImport: () -> Unit,
-    onOpenSubscriptions: () -> Unit = {},
+    onOpenSpeedTest: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     Box(
@@ -257,7 +261,7 @@ internal fun FixedMainTopBar(
             screen = screen,
             onOpenScan = onOpenScan,
             onOpenImport = onOpenImport,
-            onOpenSubscriptions = onOpenSubscriptions,
+            onOpenSpeedTest = onOpenSpeedTest,
             onBack = onBack,
         )
     }
@@ -269,7 +273,7 @@ internal fun MainTopBar(
     screen: AppScreen,
     onOpenScan: () -> Unit,
     onOpenImport: () -> Unit,
-    onOpenSubscriptions: () -> Unit = {},
+    onOpenSpeedTest: () -> Unit = {},
     onBack: () -> Unit = {},
 ) {
     val title = when (screen) {
@@ -327,17 +331,18 @@ internal fun MainTopBar(
                     onClick = onOpenScan,
                 )
                 AppScreen.Servers -> {
-                    // Subscriptions entry (FlClash Profiles is an
-                    // always-visible top-level tab): a neutral button
-                    // left of the green "+", one tap, always visible.
-                    // Chosen over a "+" menu because a menu would demote
-                    // the add action behind an extra tap; the "+" stays
-                    // the rightmost, primary action.
+                    // Speed test (FlClash proxies.dart bolt): the only
+                    // test entry now — the summary card's 测速 button is
+                    // gone. The "+" stays the rightmost, primary action.
                     IconButtonCard(
-                        icon = Icons.Rounded.Inventory2,
-                        contentDescription = uiText("订阅管理", "Subscriptions", "Подписки"),
-                        onClick = onOpenSubscriptions,
+                        icon = Icons.Rounded.Bolt,
+                        contentDescription = uiText("测速", "Test", "Проверить"),
+                        onClick = onOpenSpeedTest,
                     )
+                    // The subscriptions entry used to be a "订阅" button
+                    // here; it is now the 4th bottom tab (2026-12-04,
+                    // decision (a)), so the "+" is the only top-bar
+                    // action on the Nodes page.
                     IconButtonCard(
                         icon = Icons.Rounded.Add,
                         // TalkBack name (was unnamed).
@@ -450,9 +455,8 @@ internal fun ServerCard(
     downloadTesting: Boolean = false,
     // P3-A: shared-transition scopes + key prefix ("servers"), null until
     // the caller threads them through. See sharedElementOrSelf in
-    // MallocGfwApp.kt. ServerCard is rendered by GroupSectionRows
-    // (ServerGroupComponents.kt), which passes these through from
-    // ServersScreen, so the Servers-row side of the pair animates.
+    // MallocGfwApp.kt. The Nodes page threads them into ServerGridCard;
+    // ManualNodesScreen leaves them null.
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     sharedKeyPrefix: String? = null,

@@ -1155,17 +1155,20 @@ internal fun flattenJsonParameters(
 }
 
 @Composable
-internal fun NoteBox(text: String) {
+internal fun NoteBox(text: String, onClick: (() -> Unit)? = null) {
+    val base = Modifier
+        .fillMaxWidth()
+        .padding(top = 10.dp)
+        .clip(Radius.MediumShape)
+        .background(ControlSurfaceColor)
     Text(
         text = uiText(text),
         color = TextSecondary,
         fontSize = TypeScale.Meta,
         lineHeight = TypeScale.MetaLine,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 10.dp)
-            .clip(Radius.MediumShape)
-            .background(ControlSurfaceColor)
+        // Tappable only when onClick is supplied (the "失败 N 项" banner);
+        // plain text elsewhere. The banner text itself says to tap it.
+        modifier = (if (onClick != null) base.clickable(onClick = onClick) else base)
             .padding(horizontal = Spacing.Large, vertical = 10.dp),
     )
 }

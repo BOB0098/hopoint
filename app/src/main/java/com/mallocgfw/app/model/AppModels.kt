@@ -44,6 +44,14 @@ enum class MainTab {
     Home,
     Servers,
     /**
+     * Subscriptions is the 4th bottom tab (2026-12-04, user decision (a),
+     * superseding the earlier 3-tab decision): 首页 / 节点 / 配置 / 设置.
+     * It hosts the subscriptions/config list (FlClash Profiles is a
+     * top-level tab). The Nodes top-bar "订阅" button is gone — the tab
+     * is now the only entry.
+     */
+    Subscriptions,
+    /**
      * Settings is a top-level tab (simplify/nav, research §7.1): it owns
      * the former Rules tab's screens (Rules and its detail/editor screens)
      * and the former Me tab's screens (Settings itself plus Diagnostics,
@@ -425,6 +433,10 @@ data class PersistedAppState(
     val recentImports: List<String>,
     val protectedApps: List<ProtectedApp>,
     val selectedServerId: String,
+    /** Nodes page: the group the chip bar shows. "" (old saves) means
+     * "the group holding the selected node, else the first group"
+     * (currentServerSection in MiscUiHelpers.kt). */
+    val currentServerGroupId: String = "",
     val proxyMode: ProxyMode,
     val settings: AppSettings,
 )
