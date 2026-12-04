@@ -67,7 +67,10 @@ object AppStateStore {
 
     fun loadWithStartupCleanup(context: Context): LoadedAppState {
         return synchronized(stateLock) {
+            // getSharedPreferences never returns null on a real device, but a
+            // torn-down test context can: bail to defaults instead of NPEing.
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                ?: return@synchronized LoadedAppState(defaults())
             val raw = prefs.getString(STATE_KEY, null)
             if (raw == null) {
                 // A fresh install already has the current defaults: the one-time
@@ -132,6 +135,7 @@ object AppStateStore {
 
     private fun readState(context: Context): PersistedAppState {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?: return defaults()
         val raw = prefs.getString(STATE_KEY, null) ?: return defaults()
         return runCatching {
             parseState(JSONObject(raw)).normalized()
@@ -139,7 +143,11 @@ object AppStateStore {
     }
 
     private fun writeState(context: Context, state: PersistedAppState) {
+        // The 500ms debounced save can fire after a test session's context is
+        // torn down (getSharedPreferences then returns null). Dropping that
+        // save is correct: nothing on a real device ever takes this path.
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?: return
         val editor = prefs.edit()
         editor.putString(STATE_KEY, serializeState(state.normalized()).toString())
         editor.apply()
