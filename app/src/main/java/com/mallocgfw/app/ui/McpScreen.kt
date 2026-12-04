@@ -10,7 +10,6 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.PersistableBundle
 import android.provider.Settings
-import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
@@ -20,16 +19,19 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.QrCode2
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,6 +40,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,6 +51,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.google.zxing.BarcodeFormat
@@ -63,7 +67,6 @@ import com.mallocgfw.app.mcp.McpScope
 import com.mallocgfw.app.mcp.McpSettings
 import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.Primary
-import com.mallocgfw.app.ui.theme.SurfaceHigh
 import com.mallocgfw.app.ui.theme.SurfaceLow
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
@@ -91,12 +94,15 @@ internal fun McpScreen(
     val context = LocalContext.current
     val status by McpRuntime.status.collectAsState()
     var config by remember { mutableStateOf(McpSettings.load(context)) }
+    // Deliberately not saveable: the token must not survive rotation revealed.
     var tokenVisible by remember { mutableStateOf(false) }
-    var showQr by remember { mutableStateOf(false) }
-    var confirmReset by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf<McpEdit?>(null) }
+    var showQr by rememberSaveable { mutableStateOf(false) }
+    var confirmReset by rememberSaveable { mutableStateOf(false) }
+    // The enum itself is not Bundle-saveable; its name is.
+    var editingName by rememberSaveable { mutableStateOf<String?>(null) }
+    val editing = editingName?.let { runCatching { McpEdit.valueOf(it) }.getOrNull() }
     var audit by remember { mutableStateOf(McpAuditLog.read(context)) }
-    var showAllAudit by remember { mutableStateOf(false) }
+    var showAllAudit by rememberSaveable { mutableStateOf(false) }
 
     fun change(update: (McpConfig) -> McpConfig) {
         config = McpSettings.update(context, update)
@@ -105,11 +111,9 @@ internal fun McpScreen(
 
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) {
-            Toast.makeText(
-                context,
+            showAppSnackbar(
                 tr3("未授予通知权限：需要确认的操作只能在打开 App 时处理。", "No notification permission: approvals only work while the app is open.", "Нет разрешения на уведомления: подтверждать можно только в открытом приложении."),
-                Toast.LENGTH_LONG,
-            ).show()
+            )
         }
         McpRuntime.start(context)
     }
@@ -135,7 +139,7 @@ internal fun McpScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
         item { AppTopBar(title = uiText("AI 远程控制", "AI remote control", "Удалённое управление ИИ"), onBack = onBack) }
         item {
@@ -149,7 +153,7 @@ internal fun McpScreen(
             )
         }
         item {
-            SettingsGroup(title = uiText("服务", "Server", "Сервер")) {
+            SettingsGroup(title = uiText("服务", "Server", "Сервер"), contentArrangement = Arrangement.spacedBy(Spacing.Large)) {
                 SettingToggleRow(
                     title = uiText("开启 MCP 服务", "Turn on the MCP server", "Включить сервер MCP"),
                     subtitle = mcpSettingsSubtitle(),
@@ -157,7 +161,6 @@ internal fun McpScreen(
                     onToggle = { if (status.running) McpRuntime.stop(context) else turnOn() },
                 )
                 if (status.running) {
-                    Spacer(Modifier.height(12.dp))
                     SettingInfoRow(
                         title = uiText("已处理请求", "Requests handled", "Обработано запросов"),
                         subtitle = status.requestCount.toString(),
@@ -166,8 +169,8 @@ internal fun McpScreen(
             }
         }
         item {
-            SettingsGroup(title = uiText("监听范围", "Where it listens", "Где слушает")) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsGroup(title = uiText("监听范围", "Where it listens", "Где слушает"), contentArrangement = Arrangement.spacedBy(Spacing.Large)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
                     ModeChip(text = uiText("局域网（Wi-Fi）", "LAN (Wi-Fi)", "Локальная сеть (Wi-Fi)"), selected = config.scope == McpScope.Lan) {
                         change { it.copy(scope = McpScope.Lan) }
                     }
@@ -175,7 +178,6 @@ internal fun McpScreen(
                         change { it.copy(scope = McpScope.Tailnet) }
                     }
                 }
-                Spacer(Modifier.height(10.dp))
                 Text(
                     text = if (config.scope == McpScope.Lan) {
                         uiText(
@@ -194,33 +196,31 @@ internal fun McpScreen(
                     fontSize = TypeScale.Body,
                     lineHeight = TypeScale.BodyLine,
                 )
-                Spacer(Modifier.height(12.dp))
                 SettingActionRow(
                     title = uiText("端口", "Port", "Порт"),
                     subtitle = config.port.toString(),
                     actionText = uiText("修改", "Change", "Изменить"),
-                    onAction = { editing = McpEdit.Port },
+                    onAction = { editingName = McpEdit.Port.name },
                 )
-                Spacer(Modifier.height(12.dp))
                 if (config.scope == McpScope.Lan) {
                     SettingActionRow(
                         title = uiText("IP 白名单", "IP allowlist", "Список разрешённых IP"),
                         subtitle = config.ipAllowlist.joinToString().ifBlank { uiText("未设置：任何地址都需凭令牌访问", "None: any address with the token", "Не задан: любой адрес с токеном") },
                         actionText = uiText("修改", "Change", "Изменить"),
-                        onAction = { editing = McpEdit.IpAllowlist },
+                        onAction = { editingName = McpEdit.IpAllowlist.name },
                     )
                 } else {
                     SettingActionRow(
                         title = uiText("允许的 Tailscale 用户或设备", "Allowed Tailscale users or devices", "Разрешённые пользователи или устройства Tailscale"),
                         subtitle = config.tailnetAllowlist.joinToString().ifBlank { uiText("未设置：Tailnet 里的任何设备都需凭令牌访问", "None: any tailnet device with the token", "Не задано: любое устройство tailnet с токеном") },
                         actionText = uiText("修改", "Change", "Изменить"),
-                        onAction = { editing = McpEdit.TailnetAllowlist },
+                        onAction = { editingName = McpEdit.TailnetAllowlist.name },
                     )
                 }
             }
         }
         item {
-            SettingsGroup(title = uiText("令牌", "Token", "Токен")) {
+            SettingsGroup(title = uiText("令牌", "Token", "Токен"), contentArrangement = Arrangement.spacedBy(Spacing.Large)) {
                 SelectionContainer {
                     Text(
                         text = if (tokenVisible) config.token else "•".repeat(12) + config.token.takeLast(4),
@@ -229,8 +229,7 @@ internal fun McpScreen(
                         fontSize = TypeScale.Body,
                     )
                 }
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
                     ModeChip(text = if (tokenVisible) uiText("隐藏", "Hide", "Скрыть") else uiText("显示", "Show", "Показать"), selected = false) { tokenVisible = !tokenVisible }
                     ModeChip(text = uiText("复制", "Copy", "Копировать"), selected = false) { copyToClipboard(context, config.token, sensitive = true) }
                     ModeChip(text = uiText("二维码", "QR code", "QR-код"), selected = false) { showQr = true }
@@ -239,7 +238,7 @@ internal fun McpScreen(
             }
         }
         item {
-            SettingsGroup(title = uiText("连接电脑上的 AI", "Connect an AI on your computer", "Подключить ИИ на компьютере")) {
+            SettingsGroup(title = uiText("连接电脑上的 AI", "Connect an AI on your computer", "Подключить ИИ на компьютере"), contentArrangement = Arrangement.spacedBy(Spacing.Large)) {
                 Text(
                     text = uiText(
                         "在电脑终端运行下面的命令（地址和令牌已填好）。Codex 从环境变量读取令牌。",
@@ -250,33 +249,28 @@ internal fun McpScreen(
                     fontSize = TypeScale.Body,
                     lineHeight = TypeScale.BodyLine,
                 )
-                Spacer(Modifier.height(12.dp))
                 CommandBlock("Codex", codexCommand) { copyToClipboard(context, codexCommand, sensitive = true) }
-                Spacer(Modifier.height(12.dp))
                 CommandBlock("Claude Code", claudeCommand) { copyToClipboard(context, claudeCommand, sensitive = true) }
             }
         }
         item {
-            SettingsGroup(title = uiText("确认策略", "Approvals", "Подтверждения")) {
+            SettingsGroup(title = uiText("确认策略", "Approvals", "Подтверждения"), contentArrangement = Arrangement.spacedBy(Spacing.Large)) {
                 SettingToggleRow(
                     title = uiText("控制操作需要确认", "Ask before control actions", "Спрашивать перед управлением"),
                     subtitle = uiText("连接、断开、切换节点、测速、刷新订阅。", "Connect, disconnect, switch node, test latency, refresh.", "Подключение, отключение, смена узла, проверка, обновление."),
                     checked = config.approveControl,
                     onToggle = { change { it.copy(approveControl = !it.approveControl) } },
                 )
-                Spacer(Modifier.height(12.dp))
                 SettingToggleRow(
                     title = uiText("修改操作需要确认", "Ask before changes", "Спрашивать перед изменениями"),
                     subtitle = uiText("导入节点、改规则、DNS、分流、前置代理和备用节点。", "Import nodes, rules, DNS, routing, pre-proxy and fallback.", "Импорт узлов, правила, DNS, маршрутизация, предварительный прокси и резервный узел."),
                     checked = config.approveModify,
                     onToggle = { change { it.copy(approveModify = !it.approveModify) } },
                 )
-                Spacer(Modifier.height(12.dp))
                 SettingInfoRow(
                     title = uiText("删除和 Tailscale 设置总是需要确认", "Deletions and Tailscale changes always ask", "Удаление и настройки Tailscale всегда требуют подтверждения"),
                     subtitle = uiText("60 秒内没有处理按拒绝处理。", "No answer in 60 seconds counts as deny.", "Без ответа за 60 секунд запрос отклоняется."),
                 )
-                Spacer(Modifier.height(12.dp))
                 SettingToggleRow(
                     title = uiText("向 AI 提供节点地址", "Share node addresses with the AI", "Передавать ИИ адреса узлов"),
                     subtitle = uiText("地址和端口方便 AI 判断节点。密码、UUID、密钥永不提供。", "Address and port help the AI tell nodes apart. Passwords, UUIDs and keys are never shared.", "Адрес и порт помогают ИИ различать узлы. Пароли, UUID и ключи не передаются никогда."),
@@ -286,8 +280,8 @@ internal fun McpScreen(
             }
         }
         item {
-            SettingsGroup(title = uiText("闲置自动关闭", "Stop when idle", "Остановка при простое")) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingsGroup(title = uiText("闲置自动关闭", "Stop when idle", "Остановка при простое"), contentArrangement = Arrangement.spacedBy(Spacing.Large)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
                     McpIdleTimeoutOptions.forEach { minutes ->
                         ModeChip(
                             text = when (minutes) {
@@ -299,7 +293,6 @@ internal fun McpScreen(
                         ) { change { it.copy(idleTimeoutMinutes = minutes) } }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
                 SettingActionRow(
                     title = uiText("息屏后保持可连", "Stay reachable with the screen off", "Доступность при выключенном экране"),
                     subtitle = uiText(
@@ -315,7 +308,7 @@ internal fun McpScreen(
             }
         }
         item {
-            SettingsGroup(title = uiText("调用记录", "Call log", "Журнал вызовов")) {
+            SettingsGroup(title = uiText("调用记录", "Call log", "Журнал вызовов"), contentArrangement = Arrangement.spacedBy(Spacing.Large)) {
                 if (audit.isEmpty()) {
                     Text(uiText("暂无记录。", "No calls yet.", "Вызовов пока нет."), color = TextSecondary, fontSize = TypeScale.Body)
                 } else {
@@ -324,8 +317,7 @@ internal fun McpScreen(
                         shown.forEach { AuditRow(it) }
                     }
                 }
-                Spacer(Modifier.height(12.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
                     ModeChip(text = uiText("刷新", "Refresh", "Обновить"), selected = false) { audit = McpAuditLog.read(context) }
                     if (audit.size > 20) {
                         ModeChip(
@@ -344,36 +336,43 @@ internal fun McpScreen(
 
     if (showQr) {
         val payload = JSONObject().put("url", url).put("token", config.token).toString()
-        AlertDialog(
-            onDismissRequest = { showQr = false },
-            title = { Text(uiText("配对二维码", "Pairing QR code", "QR-код для подключения"), fontWeight = FontWeight.ExtraBold) },
-            text = {
-                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) {
-                    QrCode(payload, Modifier.size(240.dp))
-                    Spacer(Modifier.height(10.dp))
-                    Text(uiText("包含地址和令牌，不要给别人看。", "Contains the address and token. Don't show it to others.", "Содержит адрес и токен. Не показывайте его другим."), color = TextSecondary, fontSize = TypeScale.Body)
-                }
-            },
-            confirmButton = { TextButton(onClick = { showQr = false }) { Text(uiText("关闭", "Close", "Закрыть"), color = Primary) } },
-            containerColor = SurfaceHigh,
-        )
+        ChoiceDialogFrame(
+            icon = Icons.Rounded.QrCode2,
+            title = uiText("配对二维码", "Pairing QR code", "QR-код для подключения"),
+            subtitle = uiText("包含地址和令牌，不要给别人看。", "Contains the address and token. Don't show it to others.", "Содержит адрес и токен. Не показывайте его другим."),
+            note = null,
+            canSave = true,
+            onDismiss = { showQr = false },
+            onSave = { showQr = false },
+            saveText = uiText("关闭", "Close", "Закрыть"),
+            dismissText = null,
+        ) {
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                // High-contrast white quiet zone: the QR stays black on white
+                // in both themes (P0 L2). Sized from the dialog width.
+                QrCode(payload, Modifier.fillMaxWidth(0.62f).aspectRatio(1f))
+            }
+        }
     }
 
     if (confirmReset) {
-        AlertDialog(
-            onDismissRequest = { confirmReset = false },
-            title = { Text(uiText("重置令牌？", "Reset the token?", "Сбросить токен?"), fontWeight = FontWeight.ExtraBold) },
-            text = { Text(uiText("已配置的电脑需要换成新令牌才能继续连接。", "Computers set up with the old token will need the new one.", "Компьютерам со старым токеном понадобится новый."), color = TextSecondary) },
-            confirmButton = {
-                TextButton(onClick = {
-                    change { it.copy(token = McpSettings.newToken()) }
-                    confirmReset = false
-                    tokenVisible = true
-                }) { Text(uiText("重置", "Reset", "Сбросить"), color = Error, fontWeight = FontWeight.Bold) }
+        ChoiceDialogFrame(
+            icon = Icons.Rounded.Refresh,
+            title = uiText("重置令牌？", "Reset the token?", "Сбросить токен?"),
+            subtitle = uiText("已配置的电脑需要换成新令牌才能继续连接。", "Computers set up with the old token will need the new one.", "Компьютерам со старым токеном понадобится новый."),
+            note = null,
+            canSave = true,
+            onDismiss = { confirmReset = false },
+            onSave = {
+                change { it.copy(token = McpSettings.newToken()) }
+                confirmReset = false
+                tokenVisible = true
             },
-            dismissButton = { TextButton(onClick = { confirmReset = false }) { Text(uiText("取消")) } },
-            containerColor = SurfaceHigh,
-        )
+            saveText = uiText("重置", "Reset", "Сбросить"),
+            saveContainerColor = Error,
+        ) {
+            // No extra content: the question is the whole dialog.
+        }
     }
 
     editing?.let { edit ->
@@ -394,14 +393,14 @@ internal fun McpScreen(
                 McpEdit.TailnetAllowlist -> uiText("登录名或设备名，用逗号分隔，例如 me@example.com, my-mac", "Login names or device names, comma-separated, e.g. me@example.com, my-mac", "Логины или имена устройств через запятую, напр. me@example.com, my-mac")
             },
             initial = initial,
-            onDismiss = { editing = null },
+            onDismiss = { editingName = null },
             onSave = { value ->
                 val list = value.split(',', ' ', '\n').map { it.trim() }.filter { it.isNotEmpty() }
                 when (edit) {
                     McpEdit.Port -> {
                         val port = value.trim().toIntOrNull()
                         if (port == null || port !in 1024..65535) {
-                            Toast.makeText(context, tr3("端口需要在 1024–65535 之间。", "The port must be 1024–65535.", "Порт должен быть от 1024 до 65535."), Toast.LENGTH_SHORT).show()
+                            showAppSnackbar(tr3("端口需要在 1024–65535 之间。", "The port must be 1024–65535.", "Порт должен быть от 1024 до 65535."))
                             return@McpTextDialog
                         }
                         change { it.copy(port = port) }
@@ -409,7 +408,7 @@ internal fun McpScreen(
                     McpEdit.IpAllowlist -> change { it.copy(ipAllowlist = list) }
                     McpEdit.TailnetAllowlist -> change { it.copy(tailnetAllowlist = list) }
                 }
-                editing = null
+                editingName = null
             },
         )
     }
@@ -422,49 +421,40 @@ private enum class McpEdit { Port, IpAllowlist, TailnetAllowlist }
 internal fun McpApprovalDialogHost() {
     val pending by ApprovalBroker.pending.collectAsState()
     val request = pending.firstOrNull() ?: return
-    AlertDialog(
-        onDismissRequest = {},
-        title = {
-            Text(
-                if (request.dangerous) {
-                    uiText("AI 请求高风险操作", "AI asks for a risky change", "ИИ просит рискованное действие")
-                } else {
-                    uiText("AI 请求操作落点", "AI asks to change Hopoint", "ИИ просит изменить Hopoint")
-                },
-                fontWeight = FontWeight.ExtraBold,
-            )
+    // Backing out of the dialog is not a denial: the request stays pending
+    // until its 60-second deadline, so onDismiss is a no-op and Deny has
+    // its own button (onDismissButton).
+    ChoiceDialogFrame(
+        icon = if (request.dangerous) Icons.Rounded.WarningAmber else Icons.Rounded.Info,
+        title = if (request.dangerous) {
+            uiText("AI 请求高风险操作", "AI asks for a risky change", "ИИ просит рискованное действие")
+        } else {
+            uiText("AI 请求操作落点", "AI asks to change Hopoint", "ИИ просит изменить Hopoint")
         },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(request.summary, color = TextPrimary, fontSize = TypeScale.Body, lineHeight = TypeScale.BodyLine)
-                Text(uiText("来自：${request.caller}", "From: ${request.caller}", "Откуда: ${request.caller}"), color = TextSecondary, fontSize = TypeScale.Body)
-                Text(uiText("60 秒内不处理将自动拒绝。", "Denied automatically after 60 seconds.", "Через 60 секунд запрос будет отклонён."), color = TextSecondary, fontSize = TypeScale.Body)
+        subtitle = uiText("来自：${request.caller}", "From: ${request.caller}", "Откуда: ${request.caller}"),
+        note = uiText("60 秒内不处理将自动拒绝。", "Denied automatically after 60 seconds.", "Через 60 секунд запрос будет отклонён."),
+        canSave = true,
+        onDismiss = {},
+        onSave = { ApprovalBroker.answer(request.id, ApprovalBroker.Answer.Allow) },
+        saveText = uiText("允许", "Allow", "Разрешить"),
+        dismissText = uiText("拒绝", "Deny", "Отклонить"),
+        onDismissButton = { ApprovalBroker.answer(request.id, ApprovalBroker.Answer.Deny) },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
+            Text(request.summary, color = TextPrimary, fontSize = TypeScale.Body, lineHeight = TypeScale.BodyLine)
+            if (!request.dangerous) {
+                TextAction(
+                    text = uiText("10 分钟内同类都允许", "Allow similar for 10 min", "Разрешать такие 10 мин"),
+                    onClick = { ApprovalBroker.answer(request.id, ApprovalBroker.Answer.AllowSimilar) },
+                )
             }
-        },
-        confirmButton = {
-            Column(horizontalAlignment = Alignment.End) {
-                TextButton(onClick = { ApprovalBroker.answer(request.id, ApprovalBroker.Answer.Allow) }) {
-                    Text(uiText("允许", "Allow", "Разрешить"), color = Primary, fontWeight = FontWeight.Bold)
-                }
-                if (!request.dangerous) {
-                    TextButton(onClick = { ApprovalBroker.answer(request.id, ApprovalBroker.Answer.AllowSimilar) }) {
-                        Text(uiText("10 分钟内同类都允许", "Allow similar for 10 min", "Разрешать такие 10 мин"), color = Primary)
-                    }
-                }
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = { ApprovalBroker.answer(request.id, ApprovalBroker.Answer.Deny) }) {
-                Text(uiText("拒绝", "Deny", "Отклонить"), color = Error, fontWeight = FontWeight.Bold)
-            }
-        },
-        containerColor = SurfaceHigh,
-    )
+        }
+    }
 }
 
 @Composable
 private fun CommandBlock(label: String, command: String, onCopy: () -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(label, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = TypeScale.Body, modifier = Modifier.weight(1f))
             TextButton(onClick = onCopy) { Text(uiText("复制", "Copy", "Копировать"), color = Primary) }
@@ -472,7 +462,7 @@ private fun CommandBlock(label: String, command: String, onCopy: () -> Unit) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(Radius.MediumShape)
                 .background(SurfaceLow)
                 .padding(10.dp),
         ) {
@@ -499,7 +489,7 @@ private fun AuditRow(entry: AuditEntry) {
             fontSize = TypeScale.Body,
         )
         Text("$time · ${entry.caller}", color = TextSecondary, fontSize = TypeScale.Meta)
-        Text(entry.summary, color = TextSecondary, fontSize = TypeScale.Meta)
+        Text(entry.summary, color = TextSecondary, fontSize = TypeScale.Meta, maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (entry.result != "ok") Text(entry.result, color = TextSecondary, fontSize = TypeScale.Meta)
     }
 }
@@ -529,26 +519,24 @@ private fun McpTextDialog(
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
 ) {
-    var value by remember(initial) { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(title, fontWeight = FontWeight.ExtraBold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
-                    value = value,
-                    onValueChange = { value = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    singleLine = false,
-                )
-                Text(hint, color = TextSecondary, fontSize = TypeScale.Meta)
-            }
-        },
-        confirmButton = { TextButton(onClick = { onSave(value) }) { Text(uiText("保存"), color = Primary, fontWeight = FontWeight.Bold) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(uiText("取消")) } },
-        containerColor = SurfaceHigh,
-    )
+    var value by rememberSaveable(initial) { mutableStateOf(initial) }
+    ChoiceDialogFrame(
+        icon = Icons.Rounded.Edit,
+        title = title,
+        subtitle = hint,
+        note = null,
+        canSave = true,
+        onDismiss = onDismiss,
+        onSave = { onSave(value) },
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = { value = it },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            singleLine = false,
+        )
+    }
 }
 
 internal fun copyToClipboard(context: Context, text: String, sensitive: Boolean) {
@@ -559,7 +547,8 @@ internal fun copyToClipboard(context: Context, text: String, sensitive: Boolean)
     }
     clipboard.setPrimaryClip(clip)
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-        Toast.makeText(context, com.mallocgfw.app.model.tr("已复制", "Copied", "Скопировано"), Toast.LENGTH_SHORT).show()
+        // Android 13+ shows its own "Copied" notice; below it the snackbar is the feedback.
+        showAppSnackbar(com.mallocgfw.app.model.tr("已复制", "Copied", "Скопировано"))
     }
 }
 

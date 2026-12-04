@@ -56,15 +56,19 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -74,6 +78,7 @@ import com.mallocgfw.app.model.DnsInput
 import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.IsLightTheme
 import com.mallocgfw.app.ui.theme.Primary
+import com.mallocgfw.app.ui.theme.PrimaryStrong
 import com.mallocgfw.app.ui.theme.SurfaceHigh
 import com.mallocgfw.app.ui.theme.SurfaceLow
 import com.mallocgfw.app.ui.theme.TextPrimary
@@ -92,27 +97,35 @@ internal fun ChoiceDialogFrame(
     saveText: String? = null,
     /** Null: a single full-width primary button. */
     dismissText: String? = "",
+    /** Fill of the save button: [PrimaryStrong] normally, [Error] for destructive saves. */
+    saveContainerColor: Color = PrimaryStrong,
+    /**
+     * What the Cancel button does, when it must differ from [onDismiss]
+     * (e.g. the MCP approval dialog, where backing out of the dialog is not
+     * the same as denying). Defaults to [onDismiss].
+     */
+    onDismissButton: (() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = Spacing.XXLarge)
                 .imePadding(),
-            shape = RoundedCornerShape(28.dp),
+            shape = Radius.XXLargeShape,
             color = SurfaceHigh,
         ) {
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
-                    .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 18.dp),
+                    .padding(start = Spacing.XXLarge, end = Spacing.XXLarge, top = Spacing.XLarge, bottom = Spacing.XXLarge),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(Radius.MediumShape)
                             .background(Primary.copy(alpha = if (IsLightTheme) 0.12f else 0.20f)),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -127,25 +140,25 @@ internal fun ChoiceDialogFrame(
                 content()
                 if (note != null) {
                     Spacer(modifier = Modifier.height(14.dp))
-                    Text(note, color = TextSecondary, fontSize = TypeScale.Tiny, lineHeight = TypeScale.TinyLine, modifier = Modifier.padding(start = 4.dp))
+                    Text(note, color = TextSecondary, fontSize = TypeScale.Tiny, lineHeight = TypeScale.TinyLine, modifier = Modifier.padding(start = Spacing.XSmall))
                 }
                 Spacer(modifier = Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                     if (dismissText != null) {
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(46.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .height(ButtonHeight.Medium)
+                                .clip(Radius.MediumShape)
                                 .background(SurfaceLow)
-                                .clickable(onClick = onDismiss),
+                                .clickable(onClick = onDismissButton ?: onDismiss),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(dismissText.ifEmpty { uiText("取消") }, color = TextPrimary, fontSize = TypeScale.Body, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     Box(modifier = Modifier.weight(1f)) {
-                        CompactPrimaryActionButton(text = saveText ?: uiText("保存"), enabled = canSave, onClick = onSave, modifier = Modifier.fillMaxWidth())
+                        CompactPrimaryActionButton(text = saveText ?: uiText("保存"), enabled = canSave, onClick = onSave, modifier = Modifier.fillMaxWidth(), containerColor = saveContainerColor)
                     }
                 }
             }
@@ -162,8 +175,10 @@ internal fun DnsSettingsDialog(
     onDismiss: () -> Unit,
     onConfirm: (AppDnsMode, String) -> Unit,
 ) {
-    var mode by remember(initialMode) { mutableStateOf(initialMode) }
-    var custom by remember(initialCustomDns) { mutableStateOf(initialCustomDns) }
+    var modeName by rememberSaveable(initialMode) { mutableStateOf(initialMode.name) }
+    // Enums are not Bundle-saveable by default; the name is, and restores the value.
+    val mode = runCatching { AppDnsMode.valueOf(modeName) }.getOrElse { AppDnsMode.System }
+    var custom by rememberSaveable(initialCustomDns) { mutableStateOf(initialCustomDns) }
     val customValid = DnsInput.isValid(custom)
     val canSave = mode != AppDnsMode.Custom || customValid
 
@@ -183,14 +198,14 @@ internal fun DnsSettingsDialog(
                         badge = uiText("推荐", "Recommended", "Рекомендуется"),
                         subtitle = uiText("跟随手机当前 Wi-Fi 或移动网络的 DNS。", "Uses the DNS of the current Wi-Fi or mobile network.", "DNS текущей сети Wi-Fi или мобильной сети."),
                         selected = mode == AppDnsMode.System,
-                        onClick = { mode = AppDnsMode.System },
+                        onClick = { modeName = AppDnsMode.System.name },
                     )
                     ChoiceOptionCard(
                         icon = Icons.Rounded.Public,
                         title = "Cloudflare 1.1.1.1",
                         subtitle = uiText("经代理查询，避开本地网络的 DNS 污染。", "Queried through the proxy, away from local DNS tampering.", "Запросы через прокси, без подмены DNS в локальной сети."),
                         selected = mode == AppDnsMode.Remote,
-                        onClick = { mode = AppDnsMode.Remote },
+                        onClick = { modeName = AppDnsMode.Remote.name },
                     )
                     ChoiceOptionCard(
                         icon = Icons.Rounded.Edit,
@@ -201,7 +216,7 @@ internal fun DnsSettingsDialog(
                             uiText("上次填写：$custom", "Last used: $custom", "Ранее: $custom")
                         },
                         selected = mode == AppDnsMode.Custom,
-                        onClick = { mode = AppDnsMode.Custom },
+                        onClick = { modeName = AppDnsMode.Custom.name },
                     )
                 }
 
@@ -270,7 +285,7 @@ internal fun DnsSettingsDialog(
                         color = if ((custom.isNotBlank() && !customValid) || unreachableDoq) Error else TextSecondary,
                         fontSize = TypeScale.Meta,
                         lineHeight = TypeScale.MetaLine,
-                        modifier = Modifier.padding(top = 6.dp, start = 4.dp),
+                        modifier = Modifier.padding(top = Spacing.Small, start = Spacing.XSmall),
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     DnsPresetRow(DnsInput.presets, custom) { custom = it }
@@ -279,7 +294,7 @@ internal fun DnsSettingsDialog(
                         color = TextSecondary,
                         fontSize = TypeScale.Meta,
                         lineHeight = TypeScale.MetaLine,
-                        modifier = Modifier.padding(top = 10.dp, bottom = 8.dp, start = 4.dp),
+                        modifier = Modifier.padding(top = 10.dp, bottom = Spacing.Medium, start = Spacing.XSmall),
                     )
                     DnsPresetRow(DnsInput.encryptedPresets, custom) { custom = it }
                 }
@@ -301,17 +316,19 @@ private const val ADDRESS_ONLY_DNS_NOTE_RU =
 private fun DnsPresetRow(presets: List<DnsInput.Preset>, current: String, onPick: (String) -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
     ) {
         presets.forEach { preset ->
             val selected = current.trim() == preset.address
             Column(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(Radius.MediumShape)
                     .background(if (selected) Primary.copy(alpha = 0.18f) else SurfaceLow)
-                    .border(1.dp, if (selected) Primary.copy(alpha = 0.6f) else Color.Transparent, RoundedCornerShape(14.dp))
+                    .border(1.dp, if (selected) Primary.copy(alpha = 0.6f) else Color.Transparent, Radius.MediumShape)
+                    .heightIn(min = TouchTarget.Min)
                     .clickable { onPick(preset.address) }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = Spacing.Large, vertical = Spacing.Medium),
+                verticalArrangement = Arrangement.Center,
             ) {
                 Text(uiText(preset.name), color = if (selected) Primary else TextPrimary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine, fontWeight = FontWeight.SemiBold)
                 Text(preset.address.removePrefix("https://").removeSuffix("/dns-query"), color = TextSecondary, fontSize = TypeScale.Tiny, lineHeight = TypeScale.TinyLine)
@@ -327,7 +344,8 @@ internal fun LanguageDialog(
     onDismiss: () -> Unit,
     onConfirm: (AppLanguage) -> Unit,
 ) {
-    var pending by remember(selected) { mutableStateOf(selected) }
+    var pendingName by rememberSaveable(selected) { mutableStateOf(selected.name) }
+    val pending = runCatching { AppLanguage.valueOf(pendingName) }.getOrElse { selected }
     ChoiceDialogFrame(
         icon = Icons.Rounded.Translate,
         title = uiText("界面语言", "Display language", "Язык интерфейса"),
@@ -349,7 +367,7 @@ internal fun LanguageDialog(
                         AppLanguage.Russian -> uiText("俄语", "Russian", "Русский")
                     },
                     selected = pending == language,
-                    onClick = { pending = language },
+                    onClick = { pendingName = language.name },
                 )
             }
         }
@@ -371,7 +389,8 @@ internal fun LogLevelDialog(
     onDismiss: () -> Unit,
     onConfirm: (AppLogLevel) -> Unit,
 ) {
-    var pending by remember(selected) { mutableStateOf(selected) }
+    var pendingName by rememberSaveable(selected) { mutableStateOf(selected.name) }
+    val pending = runCatching { AppLogLevel.valueOf(pendingName) }.getOrElse { selected }
     ChoiceDialogFrame(
         icon = Icons.Rounded.Description,
         title = uiText("日志级别", "Log level", "Уровень журналов"),
@@ -415,7 +434,7 @@ internal fun LogLevelDialog(
                     badge = if (level == AppLogLevel.Warning) uiText("推荐", "Recommended", "Рекомендуется") else null,
                     subtitle = hint,
                     selected = pending == level,
-                    onClick = { pending = level },
+                    onClick = { pendingName = level.name },
                 )
             }
         }
@@ -485,18 +504,18 @@ internal fun QuickTileDialog(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
+                .clip(Radius.XLargeShape)
                 .background(SurfaceLow)
                 .padding(vertical = 18.dp),
             contentAlignment = Alignment.Center,
         ) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(50))
+                    .clip(CircleShape)
                     .background(Primary)
-                    .padding(start = 16.dp, end = 26.dp, top = 12.dp, bottom = 12.dp),
+                    .padding(start = Spacing.XLarge, end = 26.dp, top = Spacing.Large, bottom = Spacing.Large),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
             ) {
                 Icon(painterResource(R.drawable.ic_vpn_tile), contentDescription = null, tint = AccentContentColor, modifier = Modifier.size(26.dp))
                 Column {
@@ -544,7 +563,7 @@ internal fun HeartbeatIntervalDialog(
     onDismiss: () -> Unit,
     onConfirm: (Int) -> Unit,
 ) {
-    var pending by remember(selectedMinutes) {
+    var pending by rememberSaveable(selectedMinutes) {
         mutableStateOf(selectedMinutes.takeIf { it in HeartbeatIntervalOptionsMinutes } ?: 5)
     }
     ChoiceDialogFrame(
@@ -603,7 +622,7 @@ internal fun VpnMtuDialog(
     onDismiss: () -> Unit,
     onConfirm: (Int) -> Unit,
 ) {
-    var pending by remember(selectedMtu) { mutableStateOf(normalizedAppVpnMtu(selectedMtu)) }
+    var pending by rememberSaveable(selectedMtu) { mutableStateOf(normalizedAppVpnMtu(selectedMtu)) }
     ChoiceDialogFrame(
         icon = Icons.Rounded.SettingsEthernet,
         title = "VPN MTU",
@@ -663,17 +682,21 @@ internal fun ChoiceOptionCard(
     onClick: () -> Unit,
     badge: String? = null,
 ) {
-    val shape = RoundedCornerShape(18.dp)
+    val shape = Radius.LargeShape
+    // Renamed so the semantics block below reads the parameter, not the
+    // receiver's own `selected` property.
+    val isSelected = selected
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .semantics { selected = isSelected }
             .clip(shape)
             .background(if (selected) Primary.copy(alpha = if (IsLightTheme) 0.10f else 0.16f) else SurfaceLow)
             .border(1.5.dp, if (selected) Primary.copy(alpha = 0.7f) else Color.Transparent, shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = Spacing.Large),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
         Box(
             modifier = Modifier
@@ -688,7 +711,7 @@ internal fun ChoiceOptionCard(
             // Wraps: a long title (or a long badge, "Рекомендуется") puts the
             // badge on the next line whole rather than breaking it mid-word.
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
@@ -703,9 +726,9 @@ internal fun ChoiceOptionCard(
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(Radius.SmallShape)
                             .background(Primary.copy(alpha = 0.14f))
-                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                            .padding(horizontal = Spacing.Small, vertical = 1.dp),
                     )
                 }
             }
@@ -713,13 +736,13 @@ internal fun ChoiceOptionCard(
         }
         Box(
             modifier = Modifier
-                .size(22.dp)
+                .size(24.dp)
                 .clip(CircleShape)
                 .background(if (selected) Primary else Color.Transparent)
                 .border(1.5.dp, if (selected) Primary else TextSecondary.copy(alpha = 0.5f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            if (selected) Icon(Icons.Rounded.Check, contentDescription = null, tint = AccentContentColor, modifier = Modifier.size(15.dp))
+            if (selected) Icon(Icons.Rounded.Check, contentDescription = null, tint = AccentContentColor, modifier = Modifier.size(16.dp))
         }
     }
 }

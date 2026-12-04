@@ -14,6 +14,7 @@ import androidx.compose.animation.core.EaseOut
 import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
 import androidx.compose.foundation.MutatorMutex
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -67,8 +68,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.fastCoerceIn
 import androidx.compose.ui.util.fastFirstOrNull
 import androidx.compose.ui.util.fastRoundToInt
@@ -102,6 +103,20 @@ internal class GlassTabItem(val label: String, val icon: ImageVector, val badge:
 /** Height of the glass capsule itself, without outer margins. */
 internal val GlassTabBarHeight = 64.dp
 
+/** Height of the inner lens/tint layers: the 64.dp capsule minus the
+ * 4.dp padding on each side. Kept distinct from GlassTabBarHeight on
+ * purpose (scan 1.37) — the lens is inset inside the capsule. */
+private val GlassTabInnerHeight = 56.dp
+
+/**
+ * Spring vocabulary for the tab bar (scan 1.36). The drag-release spring
+ * is shared here; the DampedDragAnimation / InteractiveHighlight specs
+ * below stay distinct on purpose — value tracking needs stiffness 1000,
+ * press/scale need 250–300 — and unifying them would change the drag
+ * feel. They are named vals inside their classes, not inline copies.
+ */
+private val TabBarReleaseSpring = spring<Float>(dampingRatio = 1f, stiffness = 300f, visibilityThreshold = 0.5f)
+
 /**
  * Bottom tabs drawn as liquid glass over [backdrop]. The selection lens can be
  * dragged across the bar; while pressed it grows, refracts the content under
@@ -119,10 +134,16 @@ internal fun LiquidGlassTabBar(
     val glassSupported = isRuntimeShaderSupported()
     val blurSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val light = IsLightTheme
-    val containerColor = when {
-        light -> Color(0xFFFAFAFC).copy(alpha = if (blurSupported) 0.55f else 0.94f)
-        else -> Color(0xFF1C1C22).copy(alpha = if (blurSupported) 0.55f else 0.94f)
-    }
+    // The token's own base values (white / 0xFF1E1E25) replace the two
+    // literals that duplicated them (scan 1.35). Without blur the bar is
+    // nearly opaque (0.94f); with blur it lets the backdrop show through.
+    val containerColor = BottomBarSurfaceColor.copy(alpha = if (blurSupported) 0.55f else 0.94f)
+    // The selected-tab lens fill, as one named value (P0 L3): the same
+    // fill the lens draws on its surface. It intentionally differs from
+    // SelectedRowBackgroundColor — a lens over live glass needs the
+    // stronger light alpha, and dark uses white, not primary, so the
+    // lens reads over the dark glass.
+    val lensFillColor = if (light) Primary.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.10f)
     val contentColor = TextPrimary
     val accentColor = Primary
     val currentOnSelect by rememberUpdatedState(onSelect)
@@ -132,6 +153,15 @@ internal fun LiquidGlassTabBar(
         val density = LocalDensity.current
         val maxWidth = constraints.maxWidth.toFloat()
         val tabWidth = with(density) { (maxWidth - 8.dp.toPx()) / tabsCount }
+
+        // Effect radii hoisted out of the per-frame draw lambdas (M7):
+        // dp.toPx() is cheap math, but it has no business running on
+        // every frame while a drag is in flight.
+        val blurRadiusPx = with(density) { 8.dp.toPx() }
+        val lensRadiusPx = with(density) { 24.dp.toPx() }
+        val lensGrowPx = with(density) { 16.dp.toPx() }
+        val lensSmallPx = with(density) { 10.dp.toPx() }
+        val lensTallPx = with(density) { 14.dp.toPx() }
 
         // Rubber-band the whole bar a few dp in the drag direction.
         val offsetAnimation = remember { Animatable(0f) }
@@ -154,7 +184,7 @@ internal fun LiquidGlassTabBar(
                 onDragStopped = {
                     val target = targetValue.fastRoundToInt().fastCoerceIn(0, tabsCount - 1)
                     animateToValue(target.toFloat())
-                    animationScope.launch { offsetAnimation.animateTo(0f, spring(1f, 300f, 0.5f)) }
+                    animationScope.launch { offsetAnimation.animateTo(0f, TabBarReleaseSpring) }
                     // Report even an unchanged tab: the lens sits on top of the
                     // selected tab, so this is also how a tap on it arrives (e.g.
                     // back to the Nodes list from a node's detail page).
@@ -182,30 +212,37 @@ internal fun LiquidGlassTabBar(
             )
         }
 
-        // 1. The glass bar with neutral icons.
+        // 1. The glass bar with neutral icons. Without blur support there
+        // is no RenderEffect to allocate: a solid surface instead (1.41).
         Row(
             Modifier
                 .graphicsLayer { translationX = panelOffset }
-                .drawBackdrop(
-                    backdrop = backdrop,
-                    shape = { CircleShape },
-                    effects = {
-                        vibrancy()
-                        blur(8.dp.toPx())
-                        lens(24.dp.toPx(), 24.dp.toPx())
+                .then(
+                    if (blurSupported) {
+                        Modifier.drawBackdrop(
+                            backdrop = backdrop,
+                            shape = { CircleShape },
+                            effects = {
+                                vibrancy()
+                                blur(blurRadiusPx)
+                                lens(lensRadiusPx, lensRadiusPx)
+                            },
+                            layerBlock = {
+                                val progress = dragAnimation.pressProgress
+                                val scale = lerp(1f, 1f + lensGrowPx / size.width, progress)
+                                scaleX = scale
+                                scaleY = scale
+                            },
+                            onDrawSurface = { drawRect(containerColor) },
+                        )
+                    } else {
+                        Modifier.background(containerColor, CircleShape)
                     },
-                    layerBlock = {
-                        val progress = dragAnimation.pressProgress
-                        val scale = lerp(1f, 1f + 16.dp.toPx() / size.width, progress)
-                        scaleX = scale
-                        scaleY = scale
-                    },
-                    onDrawSurface = { drawRect(containerColor) },
                 )
                 .then(interactiveHighlight.modifier)
                 .height(GlassTabBarHeight)
                 .fillMaxWidth()
-                .padding(4.dp),
+                .padding(Spacing.TightGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             items.forEachIndexed { index, item ->
@@ -214,29 +251,38 @@ internal fun LiquidGlassTabBar(
         }
 
         // 2. An invisible copy tinted with the accent. The lens samples it, so
-        //    the icon under the lens turns purple and grows while pressed.
+        //    the icon under the lens turns accent-coloured and grows while pressed.
         Row(
             Modifier
                 .clearAndSetSemantics {}
                 .alpha(0f)
                 .layerBackdrop(tabsBackdrop)
                 .graphicsLayer { translationX = panelOffset }
-                .drawBackdrop(
-                    backdrop = backdrop,
-                    shape = { CircleShape },
-                    effects = {
-                        val progress = dragAnimation.pressProgress
-                        vibrancy()
-                        blur(8.dp.toPx())
-                        lens(24.dp.toPx() * progress, 24.dp.toPx() * progress)
+                .then(
+                    if (blurSupported) {
+                        Modifier.drawBackdrop(
+                            backdrop = backdrop,
+                            shape = { CircleShape },
+                            effects = {
+                                val progress = dragAnimation.pressProgress
+                                vibrancy()
+                                blur(blurRadiusPx)
+                                lens(lensRadiusPx * progress, lensRadiusPx * progress)
+                            },
+                            highlight = { Highlight.Default.copy(alpha = dragAnimation.pressProgress) },
+                            onDrawSurface = { drawRect(containerColor) },
+                        )
+                    } else {
+                        // Invisible row (alpha 0f): it only carries the taps,
+                        // so a plain surface is enough and no backdrop layer
+                        // is allocated.
+                        Modifier.background(containerColor, CircleShape)
                     },
-                    highlight = { Highlight.Default.copy(alpha = dragAnimation.pressProgress) },
-                    onDrawSurface = { drawRect(containerColor) },
                 )
                 .then(interactiveHighlight.modifier)
-                .height(56.dp)
+                .height(GlassTabInnerHeight)
                 .fillMaxWidth()
-                .padding(horizontal = 4.dp),
+                .padding(horizontal = Spacing.TightGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // This row sits above the visible one, so it also takes the taps.
@@ -254,40 +300,48 @@ internal fun LiquidGlassTabBar(
         // 3. The draggable lens that marks the selected tab.
         Box(
             Modifier
-                .padding(horizontal = 4.dp)
+                .padding(horizontal = Spacing.TightGap)
                 .graphicsLayer { translationX = dragAnimation.value * tabWidth + panelOffset }
                 .then(interactiveHighlight.gestureModifier)
                 .then(dragAnimation.modifier)
-                .drawBackdrop(
-                    backdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop),
-                    shape = { CircleShape },
-                    effects = {
-                        val progress = dragAnimation.pressProgress
-                        lens(10.dp.toPx() * progress, 14.dp.toPx() * progress, chromaticAberration = true)
-                    },
-                    highlight = { Highlight.Default.copy(alpha = dragAnimation.pressProgress) },
-                    shadow = { Shadow(alpha = dragAnimation.pressProgress) },
-                    innerShadow = {
-                        val progress = dragAnimation.pressProgress
-                        InnerShadow(radius = 8.dp * progress, alpha = progress)
-                    },
-                    layerBlock = {
-                        scaleX = dragAnimation.scaleX
-                        scaleY = dragAnimation.scaleY
-                        val velocity = dragAnimation.velocity / 10f
-                        scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
-                        scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
-                    },
-                    onDrawSurface = {
-                        val progress = dragAnimation.pressProgress
-                        drawRect(
-                            if (light) Primary.copy(alpha = 0.12f) else Color.White.copy(alpha = 0.10f),
-                            alpha = 1f - progress,
+                .then(
+                    if (blurSupported) {
+                        Modifier.drawBackdrop(
+                            backdrop = rememberCombinedBackdrop(backdrop, tabsBackdrop),
+                            shape = { CircleShape },
+                            effects = {
+                                val progress = dragAnimation.pressProgress
+                                lens(lensSmallPx * progress, lensTallPx * progress, chromaticAberration = true)
+                            },
+                            highlight = { Highlight.Default.copy(alpha = dragAnimation.pressProgress) },
+                            shadow = { Shadow(alpha = dragAnimation.pressProgress) },
+                            innerShadow = {
+                                val progress = dragAnimation.pressProgress
+                                InnerShadow(radius = 8.dp * progress, alpha = progress)
+                            },
+                            layerBlock = {
+                                scaleX = dragAnimation.scaleX
+                                scaleY = dragAnimation.scaleY
+                                val velocity = dragAnimation.velocity / 10f
+                                scaleX /= 1f - (velocity * 0.75f).fastCoerceIn(-0.2f, 0.2f)
+                                scaleY *= 1f - (velocity * 0.25f).fastCoerceIn(-0.2f, 0.2f)
+                            },
+                            onDrawSurface = {
+                                val progress = dragAnimation.pressProgress
+                                drawRect(
+                                    lensFillColor,
+                                    alpha = 1f - progress,
+                                )
+                                drawRect(Color.Black.copy(alpha = 0.03f * progress))
+                            },
                         )
-                        drawRect(Color.Black.copy(alpha = 0.03f * progress))
+                    } else {
+                        // No glass to refract: the lens is a solid pill in
+                        // the same fill colour.
+                        Modifier.background(lensFillColor, CircleShape)
                     },
                 )
-                .height(56.dp)
+                .height(GlassTabInnerHeight)
                 .fillMaxWidth(1f / tabsCount),
         )
 
@@ -298,9 +352,9 @@ internal fun LiquidGlassTabBar(
                 Modifier
                     .clearAndSetSemantics {}
                     .graphicsLayer { translationX = panelOffset }
-                    .height(56.dp)
+                    .height(GlassTabInnerHeight)
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
+                    .padding(horizontal = Spacing.TightGap),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 items.forEachIndexed { index, item ->
@@ -330,6 +384,10 @@ private fun RowScope.GlassTab(
     Column(
         Modifier
             .clip(CircleShape)
+            // No ripple: press feedback comes from the lens travelling
+            // and the highlight layer, and a ripple here would be
+            // invisible under the alpha-0 tint row that takes the taps.
+            // Needs a tap check on device (P5) to confirm it reads.
             .clickable(interactionSource = null, indication = null, role = Role.Tab, onClick = onClick)
             .fillMaxHeight()
             .weight(1f)
@@ -349,16 +407,17 @@ private fun RowScope.GlassTab(
 private fun GlassTabContent(item: GlassTabItem, color: Color, selected: Boolean) {
     val label = uiText(item.label)
     Box {
-        Icon(item.icon, contentDescription = label, tint = color, modifier = Modifier.size(24.dp))
+        Icon(item.icon, contentDescription = label, tint = color, modifier = Modifier.size(IconSize.Large))
         if (item.badge) RedDot(Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-2).dp))
     }
     Text(
         text = label,
         color = color,
-        fontSize = 11.sp,
-        lineHeight = 13.sp,
+        fontSize = TypeScale.Tiny,
+        lineHeight = TypeScale.TinyLine,
         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
         maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
     )
 }
 

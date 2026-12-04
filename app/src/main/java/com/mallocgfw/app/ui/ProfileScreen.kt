@@ -72,13 +72,13 @@ internal fun MeScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = mainScreenPadding(),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
         item {
             SurfaceCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RowIcon(

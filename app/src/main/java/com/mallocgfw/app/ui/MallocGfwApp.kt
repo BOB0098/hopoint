@@ -13,8 +13,16 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import android.net.VpnService
 import android.os.Build
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -26,6 +34,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Icon
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
@@ -58,6 +68,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -339,18 +350,7 @@ fun MallocGfwApp(
     }
 
     fun syncMainTabWithScreen(target: AppScreen) {
-        mainTab = when (target) {
-            AppScreen.Home, AppScreen.QrScanner -> MainTab.Home
-            AppScreen.Servers, AppScreen.NodeDetail, AppScreen.LocalNodeBuilder, AppScreen.PreProxyNodePicker, AppScreen.AutoSelect -> MainTab.Servers
-            AppScreen.Rules, AppScreen.RuleSourceDetail, AppScreen.AddRuleSource,
-            AppScreen.CustomRules, AppScreen.DefaultRules,
-            AppScreen.PerApp, AppScreen.PerAppNodePicker, AppScreen.MediaRouting, AppScreen.MediaRoutingNodePicker -> MainTab.Rules
-            AppScreen.Import, AppScreen.ConfirmImport, AppScreen.Subscriptions -> MainTab.Import
-            AppScreen.Me, AppScreen.Diagnostics, AppScreen.Settings, AppScreen.Permission,
-            AppScreen.OpenSourceLicenses, AppScreen.About, AppScreen.Mcp, AppScreen.LogViewer,
-            AppScreen.Tailscale, AppScreen.Stats, AppScreen.WifiRules -> MainTab.Me
-            else -> mainTab
-        }
+        mainTab = target.toMainTab(fallback = mainTab)
     }
 
     fun selectServerForUi(serverId: String) {
@@ -370,19 +370,7 @@ fun MallocGfwApp(
             subscriptionMessage = null
         }
         if (screen == target) return
-        previousMainTab = when (screen) {
-            AppScreen.Home, AppScreen.QrScanner -> MainTab.Home
-            AppScreen.Servers, AppScreen.NodeDetail, AppScreen.LocalNodeBuilder, AppScreen.AutoSelect -> MainTab.Servers
-            AppScreen.PreProxyNodePicker -> MainTab.Servers
-            AppScreen.Rules, AppScreen.RuleSourceDetail, AppScreen.AddRuleSource,
-            AppScreen.CustomRules, AppScreen.DefaultRules,
-            AppScreen.PerApp, AppScreen.PerAppNodePicker, AppScreen.MediaRouting, AppScreen.MediaRoutingNodePicker -> MainTab.Rules
-            AppScreen.Import, AppScreen.ConfirmImport, AppScreen.Subscriptions -> MainTab.Import
-            AppScreen.Me, AppScreen.Diagnostics, AppScreen.Settings, AppScreen.Permission,
-            AppScreen.OpenSourceLicenses, AppScreen.About, AppScreen.Mcp, AppScreen.LogViewer,
-            AppScreen.Tailscale, AppScreen.Stats, AppScreen.WifiRules -> MainTab.Me
-            else -> MainTab.Home
-        }
+        previousMainTab = screen.toMainTab(fallback = MainTab.Home)
         screenHistory = screenHistory + screen
         screen = target
     }
@@ -1251,7 +1239,7 @@ fun MallocGfwApp(
         val fromSubscriptions = screen == AppScreen.Subscriptions
         fun report(message: String) {
             subscriptionMessage = message
-            if (!fromSubscriptions) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            if (!fromSubscriptions) showAppSnackbar(message)
         }
             val index = subscriptions.indexOfFirst { it.id == subscriptionId }
             if (index < 0 || subscriptionRefreshInFlight[subscriptionId] == true) return
@@ -1800,7 +1788,7 @@ fun MallocGfwApp(
                     // The home screen shows no runtime message: say it where it's seen.
                     val message = VpnServiceController.lockdownDisconnectMessage()
                     runtimeMessage = message
-                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    showAppSnackbar(message)
                     return
                 }
                 scope.launch {
@@ -1854,7 +1842,7 @@ fun MallocGfwApp(
         if (downloadTestInFlight[nodeId] == true) return
         if (!NodeSpeedTester.supports(context, server)) {
             runtimeMessage = NodeSpeedTester.unsupportedMessage()
-            Toast.makeText(context, NodeSpeedTester.unsupportedMessage(), Toast.LENGTH_SHORT).show()
+            showAppSnackbar(NodeSpeedTester.unsupportedMessage())
             return
         }
         downloadTestInFlight[nodeId] = true
@@ -1880,13 +1868,13 @@ fun MallocGfwApp(
 
     fun testGroupDownload(groupId: String, nodeIds: List<String>) {
         if (downloadGroupJob?.isActive == true) {
-            Toast.makeText(context, tr("已经有分组在测速，请等它完成或先停止。", "Another group is being tested; wait or stop it first.", "Уже идёт проверка другой группы; дождитесь или остановите её."), Toast.LENGTH_SHORT).show()
+            showAppSnackbar(tr("已经有分组在测速，请等它完成或先停止。", "Another group is being tested; wait or stop it first.", "Уже идёт проверка другой группы; дождитесь или остановите её."))
             return
         }
         val targets = nodeIds.mapNotNull { id -> servers.firstOrNull { it.id == id } }
         val supported = targets.filter { NodeSpeedTester.supports(context, it) }
         if (supported.isEmpty()) {
-            Toast.makeText(context, NodeSpeedTester.unsupportedMessage(), Toast.LENGTH_SHORT).show()
+            showAppSnackbar(NodeSpeedTester.unsupportedMessage())
             return
         }
         downloadGroupId = groupId
@@ -1913,7 +1901,7 @@ fun MallocGfwApp(
                     if (skipped > 0) append(tr("，跳过 $skipped 个不支持的节点", "; $skipped unsupported skipped", "; пропущено неподдерживаемых: $skipped"))
                 }
                 runtimeMessage = message
-                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                showAppSnackbar(message)
             } finally {
                 supported.forEach { downloadTestInFlight.remove(it.id) }
                 downloadGroupId = null
@@ -1936,7 +1924,7 @@ fun MallocGfwApp(
         val current = appSettings.autoSelect
         if (current.enabled) {
             updateAutoSelect(current.copy(enabled = false))
-            Toast.makeText(context, tr("已关闭自动选择节点", "Auto-select is off", "Автовыбор выключен"), Toast.LENGTH_SHORT).show()
+            showAppSnackbar(tr("已关闭自动选择节点", "Auto-select is off", "Автовыбор выключен"))
             return
         }
         val inUse = servers.firstOrNull { it.id == (vpnSnapshot.activeServerId ?: selectedServerId) }
@@ -1944,12 +1932,10 @@ fun MallocGfwApp(
         val reset = if (current.regionMode == com.mallocgfw.app.model.AutoRegionMode.KeepCurrent) current.copy(lockedRegion = "") else current
         updateAutoSelect(AutoSelectRunner.withLockedRegion(reset.copy(enabled = true), inUse))
         val connected = connectionStatus == ConnectionStatus.Connected
-        Toast.makeText(
-            context,
+        showAppSnackbar(
             if (connected) tr("已开启自动选择节点，正在检测…", "Auto-select is on; checking…", "Автовыбор включён; проверка…")
             else tr("已开启自动选择节点，连接 VPN 后开始工作", "Auto-select is on; it works once the VPN is connected", "Автовыбор включён; заработает после подключения VPN"),
-            Toast.LENGTH_SHORT,
-        ).show()
+        )
     }
 
     fun autoSelectCheckNow() {
@@ -1974,7 +1960,7 @@ fun MallocGfwApp(
         if (!appSettings.autoSelect.enabled || nodeId == null) return
         if (nodeId == (vpnSnapshot.activeServerId ?: selectedServerId)) return
         updateAutoSelect(appSettings.autoSelect.copy(enabled = false))
-        Toast.makeText(context, tr("你手动选了节点，已关闭自动选择", "You picked a node, so auto-select is off", "Узел выбран вручную — автовыбор выключен"), Toast.LENGTH_SHORT).show()
+        showAppSnackbar(tr("你手动选了节点，已关闭自动选择", "You picked a node, so auto-select is off", "Узел выбран вручную — автовыбор выключен"))
     }
 
     suspend fun runLatencyTest(nodeId: String, allowTemporaryCore: Boolean, announce: Boolean) {
@@ -2229,7 +2215,7 @@ LaunchedEffect(Unit) {
                 if (!internal && VpnServiceController.manualDisconnectBlocked()) {
                     val message = VpnServiceController.lockdownDisconnectMessage()
                     runtimeMessage = message
-                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    showAppSnackbar(message)
                     return
                 }
                 // Drop reconnects queued by earlier setting changes, or the
@@ -2698,6 +2684,22 @@ LaunchedEffect(Unit) {
     // Messages built outside Compose (tr) follow the same language.
     AppTextLanguage.apply(appSettings.language)
 
+    // Root page transition (H2, 4.53): tab screens cross-fade and slide a
+    // short distance, so a tap reads as moving to a new page rather than the
+    // whole UI teleporting. Same direction both ways — the current navigation
+    // model has no forward/back distinction. The specs are computed here
+    // (motionSpec is @Composable) and only referenced inside the transition
+    // lambda, which is not a composable scope; motionSpec already returns a
+    // 0ms tween under reduced motion, so no separate branch is needed.
+    val pageFadeEnter: FiniteAnimationSpec<Float> = motionSpec(MotionDuration.Page, MotionEasing.Enter)
+    val pageSlideEnter: FiniteAnimationSpec<IntOffset> = motionSpec(MotionDuration.Page, MotionEasing.Enter)
+    val pageFadeExit: FiniteAnimationSpec<Float> = motionSpec(MotionDuration.Page * 3 / 5, MotionEasing.Exit)
+    val pageSlideExit: FiniteAnimationSpec<IntOffset> = motionSpec(MotionDuration.Page * 3 / 5, MotionEasing.Exit)
+    val pageTransitionSpec: AnimatedContentTransitionScope<AppScreen>.() -> ContentTransform = {
+        (fadeIn(animationSpec = pageFadeEnter) + slideInHorizontally(animationSpec = pageSlideEnter) { it / 6 }) togetherWith
+            (fadeOut(animationSpec = pageFadeExit) + slideOutHorizontally(animationSpec = pageSlideExit) { -it / 12 })
+    }
+
     CompositionLocalProvider(LocalAppLanguage provides resolvedLanguage) {
     MallocGfwTheme(lightTheme = lightTheme) {
         // Changes an AI client asked for over MCP, waiting for the phone owner's
@@ -2730,762 +2732,783 @@ LaunchedEffect(Unit) {
                     updateBadge = updateBadge,
                     openedFrom = screenHistory.lastOrNull(),
                 ) { padding ->
-                    when (screen) {
-                    AppScreen.Permission -> PermissionScreen(
-                        padding = padding,
-                        granted = vpnPermissionGranted,
-                        onGrant = ::requestVpnPermission,
-                        onClose = ::onBack,
-                    )
+                    AnimatedContent(
+                        targetState = screen,
+                        transitionSpec = pageTransitionSpec,
+                        label = "page-transition",
+                    ) { targetScreen ->
+                    when (targetScreen) {
+                        AppScreen.Permission -> PermissionScreen(
+                            padding = padding,
+                            granted = vpnPermissionGranted,
+                            onGrant = ::requestVpnPermission,
+                            onClose = ::onBack,
+                        )
 
-                    AppScreen.Home -> HomeScreen(
-                        padding = padding,
-                        listState = homeListState,
-                        connectionStatus = connectionStatus,
-                        vpnSnapshot = vpnSnapshot,
-                        // The Rules page's global switch overrides routing (see XrayVpnService).
-                        proxyMode = if (appSettings.globalProxyEnabled) ProxyMode.Global else proxyMode,
-                        currentServer = homeDisplayedServer,
-                        pendingServer = homePendingServer,
-                        focusPendingSwitchNonce = homeSwitchFocusNonce,
-                        coreVersion = xraySnapshot.version,
-                        latencyTesting = homeDisplayedServer?.id?.let { latencyTestInFlight[it] == true } == true,
-                        onToggleConnection = { toggleCore(selectedServer) },
-                        onRetestLatency = {
-                            homeDisplayedServer?.id?.let(::testServerLatency)
-                            if (connectionStatus == ConnectionStatus.Connected) {
-                                VpnServiceController.refreshSpeedMeasurement(context)
-                            }
-                        },
-                        onOpenServers = {
-                            val pending = homePendingServer
-                            if (pending != null) {
-                                connectOrSwitchServer(pending, navigateHomeAfterStart = true)
-                            } else {
-                                goToMain(MainTab.Servers)
-                            }
-                        },
-                        onOpenNodeDetail = { openNodeDetailForServer(selectedServer?.id) },
-                        onOpenImport = { goToMain(MainTab.Import) },
-                    )
-
-                    AppScreen.Servers -> ServersScreen(
-                        padding = padding,
-                        listState = serversListState,
-                        sections = serverSections,
-                        unsupportedCount = servers.count { it.hiddenUnsupported },
-                        isGroupExpanded = ::isServerGroupExpanded,
-                        selectedServerId = selectedServerId,
-                        filter = serverFilter,
-                        search = serverSearch,
-                        onFilterChange = { serverFilter = it },
-                        onSearchChange = { serverSearch = it },
-                        onSelectServer = { id ->
-                            stopAutoSelectForManualChoice(id)
-                            selectServerForUi(id)
-                        },
-                        onOpenServerDetail = ::openNodeDetailForServer,
-                        onToggleGroup = { groupId ->
-                            expandedGroups[groupId] = !isServerGroupExpanded(groupId)
-                        },
-                        onToggleFavorite = { id ->
-                            AppController.edit { StateOps.toggleFavorite(it, id) }
-                            warmServerSections()
-                        },
-                        latencyTestingIds = latencyTestInFlight.keys,
-                        onTestLatency = ::testServerLatency,
-                        onTestGroupLatency = ::testGroupLatency,
-                        onDeleteServer = ::removeServerNode,
-                        onDeleteSubscriptionGroup = ::removeSubscriptionGroup,
-                        refreshingGroupIds = subscriptionRefreshInFlight.keys,
-                        onRefreshSubscriptionGroup = ::refreshSubscription,
-                        onCreateLocalNode = ::openLocalNodeBuilder,
-                        autoSelect = appSettings.autoSelect,
-                        onOpenAutoSelect = { navigateSecondary(AppScreen.AutoSelect) },
-                        downloadTestingIds = downloadTestInFlight.keys,
-                        downloadGroupId = downloadGroupId,
-                        downloadProgress = downloadGroupProgress,
-                        speedTestSizeMb = appSettings.speedTestSizeMb,
-                        onTestGroupDownload = ::testGroupDownload,
-                        onStopGroupDownload = ::stopGroupDownload,
-                    )
-
-                    AppScreen.AutoSelect -> {
-                        if (showSpeedTestOptions) {
-                            SpeedTestOptionsDialog(
-                                sizeMb = appSettings.speedTestSizeMb,
-                                server = appSettings.speedTestServer,
-                                onDismiss = { showSpeedTestOptions = false },
-                                onSave = { size, server ->
-                                    showSpeedTestOptions = false
-                                    AppController.edit { StateOps.setSpeedTestOptions(it, size, server) }
-                                },
-                            )
-                        }
-                        AutoSelectScreen(
-                        padding = padding,
-                        appSettings = appSettings,
-                        servers = servers,
-                        groups = AppController.observed().serverGroups,
-                        currentNode = servers.firstOrNull { it.id == (vpnSnapshot.activeServerId ?: selectedServerId) },
-                        connectionStatus = connectionStatus,
-                        onBack = ::onBack,
-                        onChange = ::updateAutoSelect,
-                        onToggle = ::toggleAutoSelect,
-                        onCheckNow = ::autoSelectCheckNow,
-                        onOpenSpeedTestOptions = { showSpeedTestOptions = true },
-                    )
-                    }
-
-                    AppScreen.Rules -> RulesScreen(
-                        padding = padding,
-                        listState = rulesListState,
-                        ruleSources = ruleSources,
-                        geoDataSnapshot = geoDataSnapshot,
-                        geoDataUpdating = geoDataUpdating,
-                        geoDataUpdatedNotice = geoDataUpdatedNotice,
-                        geoRoutingRegion = appSettings.geoRoutingRegion,
-                        globalProxyEnabled = appSettings.globalProxyEnabled,
-                        ruleMessage = ruleMessage,
-                        onGlobalProxyChange = ::updateGlobalProxyEnabled,
-                        onGeoRoutingRegionChange = ::updateGeoRoutingRegion,
-                        onRefreshGeoData = ::refreshGeoData,
-                        onToggleEnabled = ::toggleRuleSourceEnabled,
-                        onOpenCustomRules = { navigateSecondary(AppScreen.CustomRules) },
-                        onOpenDefaultRules = { navigateSecondary(AppScreen.DefaultRules) },
-                        fallbackDirect = appSettings.fallbackDirect,
-                        onFallbackDirectChange = ::updateFallbackDirect,
-                        ruleAnalysisInFlight = ruleAnalysisInFlight,
-                        ruleAnalysisShowing = ruleAnalysisReport != null,
-                        perAppEnabled = proxyMode == ProxyMode.PerApp,
-                        perAppBypassCount = if (appSettings.bypassAppsEnabled && proxyMode != ProxyMode.PerApp) appSettings.bypassApps.size else 0,
-                        streamingRoutingEnabled = appSettings.streamingRoutingEnabled,
-                        onOpenPerApp = { navigateSecondary(AppScreen.PerApp) },
-                        onOpenMediaRouting = { navigateSecondary(AppScreen.MediaRouting) },
-                        onOpenTopRule = {
-                            ruleEditorSourceId = RuleSourceManager.TOP_RULE_ID
-                            ruleEditorKind = RuleSourceKind.LocalText
-                            navigateSecondary(AppScreen.AddRuleSource)
-                        },
-                        onAnalyzeRules = {
-                            if (!ruleAnalysisInFlight) {
-                                ruleAnalysisInFlight = true
-                                scope.launch {
-                                    try {
-                                        ruleAnalysisReport = RuleAnalysisCollector.collect(context.applicationContext)
-                                    } catch (error: kotlinx.coroutines.CancellationException) {
-                                        throw error
-                                    } catch (error: Exception) {
-                                        android.util.Log.w("RuleAnalysis", "Rule analysis failed", error)
-                                        ruleMessage = tr("规则分析失败：", "Rule analysis failed: ", "Ошибка анализа правил: ") + (error.message ?: error.javaClass.simpleName)
-                                    } finally {
-                                        ruleAnalysisInFlight = false
-                                    }
+                        AppScreen.Home -> HomeScreen(
+                            padding = padding,
+                            listState = homeListState,
+                            connectionStatus = connectionStatus,
+                            vpnSnapshot = vpnSnapshot,
+                            // The Rules page's global switch overrides routing (see XrayVpnService).
+                            proxyMode = if (appSettings.globalProxyEnabled) ProxyMode.Global else proxyMode,
+                            currentServer = homeDisplayedServer,
+                            pendingServer = homePendingServer,
+                            focusPendingSwitchNonce = homeSwitchFocusNonce,
+                            coreVersion = xraySnapshot.version,
+                            latencyTesting = homeDisplayedServer?.id?.let { latencyTestInFlight[it] == true } == true,
+                            onToggleConnection = { toggleCore(selectedServer) },
+                            onRetestLatency = {
+                                homeDisplayedServer?.id?.let(::testServerLatency)
+                                if (connectionStatus == ConnectionStatus.Connected) {
+                                    VpnServiceController.refreshSpeedMeasurement(context)
                                 }
-                            }
-                        },
-                    )
-
-                    AppScreen.NodeDetail -> NodeDetailScreen(
-                        padding = padding,
-                        server = selectedServer,
-                        group = selectedServerGroup,
-                        preProxyNode = servers.firstOrNull { it.id == selectedServer?.preProxyNodeId },
-                        fallbackNode = servers.firstOrNull { it.id == selectedServer?.fallbackNodeId },
-                        canSelectPreProxy = selectedServer?.let(ManualNodeFactory::supportsPreProxy) == true,
-                        // A node run by the compatibility core can be a hop but can't use one.
-                        preProxyUnsupported = selectedServer?.let { node ->
-                            ManualNodeFactory.isRunnable(node) && !ManualNodeFactory.supportsPreProxy(node)
-                        } == true,
-                        canSelectFallback = selectedServer?.let(ManualNodeFactory::isRunnable) == true,
-                        connectionStatus = connectionStatus,
-                        activeServerId = vpnSnapshot.activeServerId,
-                        runtimeMessage = runtimeMessage,
-                        onBack = ::onBack,
-                        onConnect = {
-                            stopAutoSelectForManualChoice(selectedServer?.id)
-                            connectOrSwitchServer(selectedServer, navigateHomeAfterStart = true)
-                        },
-                        onTestDownload = { selectedServer?.id?.let(::testNodeDownload) },
-                        downloadTesting = selectedServer?.id?.let { downloadTestInFlight[it] == true } == true,
-                        onTestLatency = { selectedServer?.id?.let(::testServerLatency) },
-                        latencyTesting = selectedServer?.id?.let { latencyTestInFlight[it] == true } == true,
-                        onOpenPreProxyPicker = { selectedServer?.id?.let(::openPreProxyPicker) },
-                        onOpenFallbackPicker = { selectedServer?.id?.let(::openFallbackNodePicker) },
-                        onEditLocalNode = { selectedServer?.id?.let(::openLocalNodeEditor) },
-                        onDeleteNode = ::removeServerNode,
-                        onDeleteGroup = ::removeSubscriptionGroup,
-                    )
-
-                    AppScreen.Import -> ImportScreen(
-                        padding = padding,
-                        input = importInput,
-                        recentImports = recentImports,
-                        importInFlight = importInFlight,
-                        errorMessage = importError,
-                        onInputChange = { importInput = it },
-                        onOpenFile = { fileLauncher.launch(arrayOf("*/*")) },
-                        onOpenConfirm = {
-                            scope.launch {
-                                val submittedInput = importInput
-                                importInFlight = true
-                                importError = null
-                                pendingImport = null
-                                runCatching { ImportParser.buildPreview(submittedInput) }
-                                    .onSuccess {
-                                        pendingImport = it
-                                        navigateSecondary(AppScreen.ConfirmImport)
-                                    }
-                                    .onFailure { importError = it.message ?: "导入失败，请检查链接格式。" }
-                                importInput = ""
-                                importInFlight = false
-                            }
-                        },
-                        onCreateManual = ::openLocalNodeBuilder,
-                    )
-
-                    AppScreen.ConfirmImport -> ConfirmImportScreen(
-                        padding = padding,
-                        preview = pendingImport,
-                        onConfirm = {
-                            pendingImport?.let {
-                                val applyResult = applyImport(it)
-                                applyResult.message?.let { message -> subscriptionMessage = message }
-                                // Single nodes land in Local: show them in Nodes, not the
-                                // (possibly empty) subscription list.
-                                if (it.group.type == ServerGroupType.Local) {
-                                    goToMain(MainTab.Servers)
+                            },
+                            onOpenServers = {
+                                val pending = homePendingServer
+                                if (pending != null) {
+                                    connectOrSwitchServer(pending, navigateHomeAfterStart = true)
                                 } else {
-                                    navigateSecondary(AppScreen.Subscriptions)
+                                    goToMain(MainTab.Servers)
                                 }
-                                applyResult.reconnectServer?.let { reconnectServer ->
-                                    reconnectVpnForSettingsChange(
-                                        server = reconnectServer,
-                                        message = "订阅已更新，正在重新连接当前线路…",
+                            },
+                            onOpenNodeDetail = { openNodeDetailForServer(selectedServer?.id) },
+                            onOpenImport = { goToMain(MainTab.Import) },
+                        )
+
+                        AppScreen.Servers -> ServersScreen(
+                            padding = padding,
+                            listState = serversListState,
+                            sections = serverSections,
+                            unsupportedCount = servers.count { it.hiddenUnsupported },
+                            isGroupExpanded = ::isServerGroupExpanded,
+                            selectedServerId = selectedServerId,
+                            filter = serverFilter,
+                            search = serverSearch,
+                            onFilterChange = { serverFilter = it },
+                            onSearchChange = { serverSearch = it },
+                            onSelectServer = { id ->
+                                stopAutoSelectForManualChoice(id)
+                                selectServerForUi(id)
+                            },
+                            onOpenServerDetail = ::openNodeDetailForServer,
+                            onToggleGroup = { groupId ->
+                                expandedGroups[groupId] = !isServerGroupExpanded(groupId)
+                            },
+                            onToggleFavorite = { id ->
+                                AppController.edit { StateOps.toggleFavorite(it, id) }
+                                warmServerSections()
+                            },
+                            latencyTestingIds = latencyTestInFlight.keys,
+                            onTestLatency = ::testServerLatency,
+                            onTestGroupLatency = ::testGroupLatency,
+                            onDeleteServer = ::removeServerNode,
+                            onDeleteSubscriptionGroup = ::removeSubscriptionGroup,
+                            refreshingGroupIds = subscriptionRefreshInFlight.keys,
+                            onRefreshSubscriptionGroup = ::refreshSubscription,
+                            onCreateLocalNode = ::openLocalNodeBuilder,
+                            autoSelect = appSettings.autoSelect,
+                            onOpenAutoSelect = { navigateSecondary(AppScreen.AutoSelect) },
+                            downloadTestingIds = downloadTestInFlight.keys,
+                            downloadGroupId = downloadGroupId,
+                            downloadProgress = downloadGroupProgress,
+                            speedTestSizeMb = appSettings.speedTestSizeMb,
+                            onTestGroupDownload = ::testGroupDownload,
+                            onStopGroupDownload = ::stopGroupDownload,
+                        )
+
+                        AppScreen.AutoSelect -> {
+                            if (showSpeedTestOptions) {
+                                SpeedTestOptionsDialog(
+                                    sizeMb = appSettings.speedTestSizeMb,
+                                    server = appSettings.speedTestServer,
+                                    onDismiss = { showSpeedTestOptions = false },
+                                    onSave = { size, server ->
+                                        showSpeedTestOptions = false
+                                        AppController.edit { StateOps.setSpeedTestOptions(it, size, server) }
+                                    },
+                                )
+                            }
+                            AutoSelectScreen(
+                            padding = padding,
+                            appSettings = appSettings,
+                            servers = servers,
+                            groups = AppController.observed().serverGroups,
+                            currentNode = servers.firstOrNull { it.id == (vpnSnapshot.activeServerId ?: selectedServerId) },
+                            connectionStatus = connectionStatus,
+                            onBack = ::onBack,
+                            onChange = ::updateAutoSelect,
+                            onToggle = ::toggleAutoSelect,
+                            onCheckNow = ::autoSelectCheckNow,
+                            onOpenSpeedTestOptions = { showSpeedTestOptions = true },
+                        )
+                        }
+
+                        AppScreen.Rules -> RulesScreen(
+                            padding = padding,
+                            listState = rulesListState,
+                            ruleSources = ruleSources,
+                            geoDataSnapshot = geoDataSnapshot,
+                            geoDataUpdating = geoDataUpdating,
+                            geoDataUpdatedNotice = geoDataUpdatedNotice,
+                            geoRoutingRegion = appSettings.geoRoutingRegion,
+                            globalProxyEnabled = appSettings.globalProxyEnabled,
+                            ruleMessage = ruleMessage,
+                            onGlobalProxyChange = ::updateGlobalProxyEnabled,
+                            onGeoRoutingRegionChange = ::updateGeoRoutingRegion,
+                            onRefreshGeoData = ::refreshGeoData,
+                            onToggleEnabled = ::toggleRuleSourceEnabled,
+                            onOpenCustomRules = { navigateSecondary(AppScreen.CustomRules) },
+                            onOpenDefaultRules = { navigateSecondary(AppScreen.DefaultRules) },
+                            fallbackDirect = appSettings.fallbackDirect,
+                            onFallbackDirectChange = ::updateFallbackDirect,
+                            ruleAnalysisInFlight = ruleAnalysisInFlight,
+                            ruleAnalysisShowing = ruleAnalysisReport != null,
+                            perAppEnabled = proxyMode == ProxyMode.PerApp,
+                            perAppBypassCount = if (appSettings.bypassAppsEnabled && proxyMode != ProxyMode.PerApp) appSettings.bypassApps.size else 0,
+                            streamingRoutingEnabled = appSettings.streamingRoutingEnabled,
+                            onOpenPerApp = { navigateSecondary(AppScreen.PerApp) },
+                            onOpenMediaRouting = { navigateSecondary(AppScreen.MediaRouting) },
+                            onOpenTopRule = {
+                                ruleEditorSourceId = RuleSourceManager.TOP_RULE_ID
+                                ruleEditorKind = RuleSourceKind.LocalText
+                                navigateSecondary(AppScreen.AddRuleSource)
+                            },
+                            onAnalyzeRules = {
+                                if (!ruleAnalysisInFlight) {
+                                    ruleAnalysisInFlight = true
+                                    scope.launch {
+                                        try {
+                                            ruleAnalysisReport = RuleAnalysisCollector.collect(context.applicationContext)
+                                        } catch (error: kotlinx.coroutines.CancellationException) {
+                                            throw error
+                                        } catch (error: Exception) {
+                                            android.util.Log.w("RuleAnalysis", "Rule analysis failed", error)
+                                            ruleMessage = tr("规则分析失败：", "Rule analysis failed: ", "Ошибка анализа правил: ") + (error.message ?: error.javaClass.simpleName)
+                                        } finally {
+                                            ruleAnalysisInFlight = false
+                                        }
+                                    }
+                                }
+                            },
+                        )
+
+                        AppScreen.NodeDetail -> NodeDetailScreen(
+                            padding = padding,
+                            server = selectedServer,
+                            group = selectedServerGroup,
+                            preProxyNode = servers.firstOrNull { it.id == selectedServer?.preProxyNodeId },
+                            fallbackNode = servers.firstOrNull { it.id == selectedServer?.fallbackNodeId },
+                            canSelectPreProxy = selectedServer?.let(ManualNodeFactory::supportsPreProxy) == true,
+                            // A node run by the compatibility core can be a hop but can't use one.
+                            preProxyUnsupported = selectedServer?.let { node ->
+                                ManualNodeFactory.isRunnable(node) && !ManualNodeFactory.supportsPreProxy(node)
+                            } == true,
+                            canSelectFallback = selectedServer?.let(ManualNodeFactory::isRunnable) == true,
+                            connectionStatus = connectionStatus,
+                            activeServerId = vpnSnapshot.activeServerId,
+                            runtimeMessage = runtimeMessage,
+                            onBack = ::onBack,
+                            onConnect = {
+                                stopAutoSelectForManualChoice(selectedServer?.id)
+                                connectOrSwitchServer(selectedServer, navigateHomeAfterStart = true)
+                            },
+                            onTestDownload = { selectedServer?.id?.let(::testNodeDownload) },
+                            downloadTesting = selectedServer?.id?.let { downloadTestInFlight[it] == true } == true,
+                            onTestLatency = { selectedServer?.id?.let(::testServerLatency) },
+                            latencyTesting = selectedServer?.id?.let { latencyTestInFlight[it] == true } == true,
+                            onOpenPreProxyPicker = { selectedServer?.id?.let(::openPreProxyPicker) },
+                            onOpenFallbackPicker = { selectedServer?.id?.let(::openFallbackNodePicker) },
+                            onEditLocalNode = { selectedServer?.id?.let(::openLocalNodeEditor) },
+                            onDeleteNode = ::removeServerNode,
+                            onDeleteGroup = ::removeSubscriptionGroup,
+                        )
+
+                        AppScreen.Import -> ImportScreen(
+                            padding = padding,
+                            input = importInput,
+                            recentImports = recentImports,
+                            importInFlight = importInFlight,
+                            errorMessage = importError,
+                            onInputChange = { importInput = it },
+                            onOpenFile = { fileLauncher.launch(arrayOf("*/*")) },
+                            onOpenConfirm = {
+                                scope.launch {
+                                    val submittedInput = importInput
+                                    importInFlight = true
+                                    importError = null
+                                    pendingImport = null
+                                    runCatching { ImportParser.buildPreview(submittedInput) }
+                                        .onSuccess {
+                                            pendingImport = it
+                                            navigateSecondary(AppScreen.ConfirmImport)
+                                        }
+                                        .onFailure { importError = it.message ?: "导入失败，请检查链接格式。" }
+                                    importInput = ""
+                                    importInFlight = false
+                                }
+                            },
+                            onCreateManual = ::openLocalNodeBuilder,
+                        )
+
+                        AppScreen.ConfirmImport -> ConfirmImportScreen(
+                            padding = padding,
+                            preview = pendingImport,
+                            onConfirm = {
+                                pendingImport?.let {
+                                    val applyResult = applyImport(it)
+                                    applyResult.message?.let { message -> subscriptionMessage = message }
+                                    // Single nodes land in Local: show them in Nodes, not the
+                                    // (possibly empty) subscription list.
+                                    if (it.group.type == ServerGroupType.Local) {
+                                        goToMain(MainTab.Servers)
+                                    } else {
+                                        navigateSecondary(AppScreen.Subscriptions)
+                                    }
+                                    applyResult.reconnectServer?.let { reconnectServer ->
+                                        reconnectVpnForSettingsChange(
+                                            server = reconnectServer,
+                                            message = "订阅已更新，正在重新连接当前线路…",
+                                        )
+                                    }
+                                }
+                            },
+                            onImportOnly = { goToMain(MainTab.Import) },
+                        )
+
+                        AppScreen.Subscriptions -> SubscriptionsScreen(
+                            padding = padding,
+                            subscriptions = subscriptions,
+                            message = subscriptionMessage,
+                            refreshingIds = subscriptionRefreshInFlight.keys,
+                            onRefresh = ::refreshSubscription,
+                            onOpenWebPage = { url ->
+                                runCatching { uriHandler.openUri(url) }
+                                    .onFailure { subscriptionMessage = tr("没有可以打开链接的浏览器。", "No browser available to open the link.", "Нет браузера, чтобы открыть ссылку.") }
+                            },
+                            onSetAutoUpdate = { subscriptionId, enabled ->
+                                val subscription = subscriptions.firstOrNull { it.id == subscriptionId } ?: return@SubscriptionsScreen
+                                AppController.edit { StateOps.setSubscriptionAutoUpdate(it, subscriptionId, enabled) }
+                                    ?: return@SubscriptionsScreen
+                                subscriptionMessage = if (enabled) {
+                                        tr("已恢复刷新：${subscription.name} 会在手动刷新和每日同步时重新拉取节点。", "Refresh resumed: ${subscription.name} will be fetched again on manual refresh and the daily sync.", "Обновление возобновлено: ${subscription.name} снова будет загружаться при ручном обновлении и ежедневной синхронизации.")
+                                    } else {
+                                        tr("已设为快照：${subscription.name} 的现有节点会保留，手动刷新和每日同步都不再拉取这个链接。", "Set as a snapshot: ${subscription.name} keeps its current nodes, and neither manual refresh nor the daily sync fetches this link again.", "Сделано снимком: ${subscription.name} сохраняет текущие узлы, ни ручное обновление, ни ежедневная синхронизация больше не загружают эту ссылку.")
+                                    }
+                            },
+                            onBack = ::onBack,
+                            onOpenSettings = { navigateSecondary(AppScreen.Settings) },
+                            onDelete = ::removeSubscriptionGroup,
+                        )
+
+                        AppScreen.PerApp -> PerAppScreen(
+                            lockdownActive = VpnServiceController.manualDisconnectBlocked(),
+                            globalProxyEnabled = appSettings.globalProxyEnabled,
+                            padding = padding,
+                            proxyMode = proxyMode,
+                            search = perAppSearch,
+                            apps = protectedApps,
+                            hasPendingChanges = pendingProtectedAppsApply,
+                            applyEnabled = (proxyMode == ProxyMode.PerApp || appSettings.bypassAppsEnabled) &&
+                                pendingProtectedAppsApply &&
+                                connectionStatus == ConnectionStatus.Connected,
+                            bypassMode = appSettings.bypassAppsEnabled && proxyMode != ProxyMode.PerApp,
+                            bypassApps = appSettings.bypassApps.toSet(),
+                            onBypassModeChange = ::setBypassAppsMode,
+                            onToggleBypassApp = ::toggleBypassApp,
+                            onBack = ::onBack,
+                            onModeChange = ::updateProxyMode,
+                            onSearchChange = { perAppSearch = it },
+                            onToggleApp = ::updateProtectedAppEnabled,
+                            onSetApps = ::setProtectedAppsEnabled,
+                            onApplyChanges = ::applyProtectedAppsSelection,
+                            serverNames = servers.associate { it.id to it.name },
+                            onOpenApp = { appId ->
+                                selectedPerAppId = appId
+                                navigateSecondary(AppScreen.PerAppNodePicker)
+                            },
+                        )
+
+                        AppScreen.PerAppNodePicker -> PerAppNodePickerScreen(
+                            padding = padding,
+                            app = protectedApps.firstOrNull { it.id == selectedPerAppId },
+                            currentServer = mediaRoutingDefaultServer,
+                            groups = serverGroups.filter { it.type == ServerGroupType.Local || it.type == ServerGroupType.Subscription },
+                            servers = servers.toList(),
+                            onBack = ::onBack,
+                            onSelect = { enabled, serverId ->
+                                updateProtectedAppRoute(selectedPerAppId, enabled, serverId)
+                                onBack()
+                            },
+                        )
+
+                        AppScreen.Diagnostics -> DiagnosticsScreen(
+                            padding = padding,
+                            steps = diagnostics,
+                            connectionStatus = connectionStatus,
+                            onBack = ::onBack,
+                            onRerun = ::rerunDiagnostics,
+                            onChangeServer = { goToMain(MainTab.Servers) },
+                            onCopySummary = { navigateSecondary(AppScreen.Settings) },
+                        )
+
+                        AppScreen.Settings -> SettingsScreen(
+                            onExportBackup = {
+                                runCatching { backupExportLauncher.launch(com.mallocgfw.app.model.ConfigBackup.fileName(System.currentTimeMillis())) }
+                                    .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
+                            },
+                            onImportBackup = { pickBackupFile() },
+                            legacyVersion = legacyApp?.versionName?.takeIf { it.isNotBlank() },
+                            onOpenLegacyMigration = { showLegacyDialog = true },
+                            onOpenSystemVpnSettings = {
+                                // No API turns Always-on VPN on; the system page does.
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(android.provider.Settings.ACTION_VPN_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }.onFailure {
+                                    settingsMessage = tr(
+                                        "无法打开系统 VPN 设置，请在系统设置中搜索“VPN”。",
+                                        "Couldn't open system VPN settings. Search for \"VPN\" in system settings.",
+                                        "Не удалось открыть настройки VPN. Найдите «VPN» в настройках системы.",
                                     )
                                 }
-                            }
-                        },
-                        onImportOnly = { goToMain(MainTab.Import) },
-                    )
-
-                    AppScreen.Subscriptions -> SubscriptionsScreen(
-                        padding = padding,
-                        subscriptions = subscriptions,
-                        message = subscriptionMessage,
-                        refreshingIds = subscriptionRefreshInFlight.keys,
-                        onRefresh = ::refreshSubscription,
-                        onOpenWebPage = { url ->
-                            runCatching { uriHandler.openUri(url) }
-                                .onFailure { subscriptionMessage = tr("没有可以打开链接的浏览器。", "No browser available to open the link.", "Нет браузера, чтобы открыть ссылку.") }
-                        },
-                        onSetAutoUpdate = { subscriptionId, enabled ->
-                            val subscription = subscriptions.firstOrNull { it.id == subscriptionId } ?: return@SubscriptionsScreen
-                            AppController.edit { StateOps.setSubscriptionAutoUpdate(it, subscriptionId, enabled) }
-                                ?: return@SubscriptionsScreen
-                            subscriptionMessage = if (enabled) {
-                                    tr("已恢复刷新：${subscription.name} 会在手动刷新和每日同步时重新拉取节点。", "Refresh resumed: ${subscription.name} will be fetched again on manual refresh and the daily sync.", "Обновление возобновлено: ${subscription.name} снова будет загружаться при ручном обновлении и ежедневной синхронизации.")
+                            },
+                            padding = padding,
+                            settings = appSettings,
+                            coreVersion = xraySnapshot.version,
+                            coreAbi = xraySnapshot.abi,
+                            coreStatus = xraySnapshot.status,
+                            systemVersion = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
+                            appVersion = APP_DISPLAY_VERSION,
+                            syncInFlight = syncInFlight,
+                            message = settingsMessage,
+                            onBack = ::onBack,
+                            onLanguageChange = ::updateLanguage,
+                            onAutoConnectChange = { enabled ->
+                                appSettings = appSettings.copy(autoConnectOnLaunch = enabled)
+                                settingsMessage = if (enabled) {
+                                    appText("已开启启动后自动连接。", "Auto connect enabled.", resolvedLanguage)
                                 } else {
-                                    tr("已设为快照：${subscription.name} 的现有节点会保留，手动刷新和每日同步都不再拉取这个链接。", "Set as a snapshot: ${subscription.name} keeps its current nodes, and neither manual refresh nor the daily sync fetches this link again.", "Сделано снимком: ${subscription.name} сохраняет текущие узлы, ни ручное обновление, ни ежедневная синхронизация больше не загружают эту ссылку.")
+                                    appText("已关闭启动后自动连接。", "Auto connect disabled.", resolvedLanguage)
                                 }
-                        },
-                        onBack = ::onBack,
-                        onOpenSettings = { navigateSecondary(AppScreen.Settings) },
-                        onDelete = ::removeSubscriptionGroup,
-                    )
+                            },
+                            onAutoReconnectChange = { enabled ->
+                                appSettings = appSettings.copy(autoReconnect = enabled)
+                                settingsMessage = if (enabled) {
+                                    appText("已开启断线自动重连。", "Auto reconnect enabled.", resolvedLanguage)
+                                } else {
+                                    appText("已关闭断线自动重连。", "Auto reconnect disabled.", resolvedLanguage)
+                                }
+                            },
+                            onSpeedTestOptionsChange = { size, server -> AppController.edit { StateOps.setSpeedTestOptions(it, size, server) } },
+                            onHeartbeatIntervalChange = { minutes ->
+                                AppController.edit { StateOps.setHeartbeat(it, minutes) }
+                                settingsMessage = appText("心跳检测间隔已设置为 $minutes 分钟。", "Fallback check interval set to $minutes minutes.", "Интервал проверки резервного узла: $minutes мин.", resolvedLanguage)
+                            },
+                            onVpnMtuChange = ::updateVpnMtu,
+                            onProxyQuicChange = ::updateProxyQuic,
+                            onDailyAutoUpdateChange = { enabled ->
+                                appSettings = appSettings.copy(dailyAutoUpdate = enabled)
+                                settingsMessage = if (enabled) {
+                                    appText("已开启每日自动更新。仅在非计费网络下执行。", "Daily updates enabled on unmetered networks.", resolvedLanguage)
+                                } else {
+                                    appText("已关闭每日自动更新。", "Daily updates disabled.", resolvedLanguage)
+                                }
+                            },
+                            onUpdateNotificationsChange = ::setUpdateNotificationsEnabled,
+                            onSubscriptionRemindersChange = ::setSubscriptionRemindersEnabled,
+                            updateBadge = updateBadge,
+                            onSyncNow = ::syncAllResources,
+                            onDnsChange = ::updateDnsSettings,
+                            onLogLevelChange = { level ->
+                                appSettings = appSettings.copy(logLevel = level)
+                                settingsMessage = appText("日志级别已切换为 ${level.displayName}。", "Log level changed to ${level.displayName}.", "Уровень журналов изменён на ${level.displayName}.", resolvedLanguage)
+                            },
+                            onAddQuickSettingsTile = ::requestQuickSettingsTile,
+                            onViewLogs = ::openLogViewer,
+                            onOpenAbout = { navigateSecondary(AppScreen.About) },
+                            onOpenMcp = { navigateSecondary(AppScreen.Mcp) },
+                            onOpenWifiRules = { navigateSecondary(AppScreen.WifiRules) },
+                        )
 
-                    AppScreen.PerApp -> PerAppScreen(
-                        lockdownActive = VpnServiceController.manualDisconnectBlocked(),
-                        globalProxyEnabled = appSettings.globalProxyEnabled,
-                        padding = padding,
-                        proxyMode = proxyMode,
-                        search = perAppSearch,
-                        apps = protectedApps,
-                        hasPendingChanges = pendingProtectedAppsApply,
-                        applyEnabled = (proxyMode == ProxyMode.PerApp || appSettings.bypassAppsEnabled) &&
-                            pendingProtectedAppsApply &&
-                            connectionStatus == ConnectionStatus.Connected,
-                        bypassMode = appSettings.bypassAppsEnabled && proxyMode != ProxyMode.PerApp,
-                        bypassApps = appSettings.bypassApps.toSet(),
-                        onBypassModeChange = ::setBypassAppsMode,
-                        onToggleBypassApp = ::toggleBypassApp,
-                        onBack = ::onBack,
-                        onModeChange = ::updateProxyMode,
-                        onSearchChange = { perAppSearch = it },
-                        onToggleApp = ::updateProtectedAppEnabled,
-                        onSetApps = ::setProtectedAppsEnabled,
-                        onApplyChanges = ::applyProtectedAppsSelection,
-                        serverNames = servers.associate { it.id to it.name },
-                        onOpenApp = { appId ->
-                            selectedPerAppId = appId
-                            navigateSecondary(AppScreen.PerAppNodePicker)
-                        },
-                    )
+                        AppScreen.About -> AboutScreen(
+                            padding = padding,
+                            appVersion = APP_DISPLAY_VERSION,
+                            coreVersion = xraySnapshot.version,
+                            systemVersion = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
+                            updateBadge = updateBadge,
+                            onBack = ::onBack,
+                            onOpenUpdates = ::openUpdateScreen,
+                            onOpenLicenses = { navigateSecondary(AppScreen.OpenSourceLicenses) },
+                            onOpenFailed = {
+                                runtimeMessage = tr("没有可以打开链接的浏览器。", "No browser available to open the link.", "Нет браузера, чтобы открыть ссылку.")
+                            },
+                        )
 
-                    AppScreen.PerAppNodePicker -> PerAppNodePickerScreen(
-                        padding = padding,
-                        app = protectedApps.firstOrNull { it.id == selectedPerAppId },
-                        currentServer = mediaRoutingDefaultServer,
-                        groups = serverGroups.filter { it.type == ServerGroupType.Local || it.type == ServerGroupType.Subscription },
-                        servers = servers.toList(),
-                        onBack = ::onBack,
-                        onSelect = { enabled, serverId ->
-                            updateProtectedAppRoute(selectedPerAppId, enabled, serverId)
-                            onBack()
-                        },
-                    )
-
-                    AppScreen.Diagnostics -> DiagnosticsScreen(
-                        padding = padding,
-                        steps = diagnostics,
-                        connectionStatus = connectionStatus,
-                        onBack = ::onBack,
-                        onRerun = ::rerunDiagnostics,
-                        onChangeServer = { goToMain(MainTab.Servers) },
-                        onCopySummary = { navigateSecondary(AppScreen.Settings) },
-                    )
-
-                    AppScreen.Settings -> SettingsScreen(
-                        onExportBackup = {
-                            runCatching { backupExportLauncher.launch(com.mallocgfw.app.model.ConfigBackup.fileName(System.currentTimeMillis())) }
-                                .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
-                        },
-                        onImportBackup = { pickBackupFile() },
-                        legacyVersion = legacyApp?.versionName?.takeIf { it.isNotBlank() },
-                        onOpenLegacyMigration = { showLegacyDialog = true },
-                        onOpenSystemVpnSettings = {
-                            // No API turns Always-on VPN on; the system page does.
-                            runCatching {
-                                context.startActivity(
-                                    Intent(android.provider.Settings.ACTION_VPN_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        AppScreen.Tailscale -> TailscaleScreen(
+                            padding = padding,
+                            settings = appSettings,
+                            snapshot = tailscaleSnapshot,
+                            onBack = ::onBack,
+                            onEnabledChange = { enabled ->
+                                val next = StateOps.setTailscaleEnabled(currentPersistedState(), enabled).settings
+                                if (!enabled) {
+                                    appSettings = next
+                                    scope.launch {
+                                        TailscaleRuntimeManager.stopNow(context)
+                                        runtimeMessage = "Tailscale 已关闭。"
+                                        reconnectForTailscaleChange("Tailscale 已关闭，正在重新加载分流…")
+                                    }
+                                } else {
+                                    appSettings = next
+                                    connectTailscale(next.tailscaleAuthKey)
+                                }
+                            },
+                            onAuthKeyChange = { authKey ->
+                                appSettings = appSettings.copy(tailscaleAuthKey = authKey)
+                            },
+                            onControlUrlChange = { url ->
+                                appSettings = appSettings.copy(tailscaleControlUrl = url)
+                            },
+                            onAlwaysDerpChange = { enabled ->
+                                restartTailscaleForSettings(
+                                    appSettings.copy(tailscaleAlwaysUseDerp = enabled),
+                                    if (enabled) "已启用始终使用 DERP。" else "已允许 Tailscale 尝试直连 UDP。",
                                 )
-                            }.onFailure {
-                                settingsMessage = tr(
-                                    "无法打开系统 VPN 设置，请在系统设置中搜索“VPN”。",
-                                    "Couldn't open system VPN settings. Search for \"VPN\" in system settings.",
-                                    "Не удалось открыть настройки VPN. Найдите «VPN» в настройках системы.",
-                                )
-                            }
-                        },
-                        padding = padding,
-                        settings = appSettings,
-                        coreVersion = xraySnapshot.version,
-                        coreAbi = xraySnapshot.abi,
-                        coreStatus = xraySnapshot.status,
-                        systemVersion = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
-                        appVersion = APP_DISPLAY_VERSION,
-                        syncInFlight = syncInFlight,
-                        message = settingsMessage,
-                        onBack = ::onBack,
-                        onLanguageChange = ::updateLanguage,
-                        onAutoConnectChange = { enabled ->
-                            appSettings = appSettings.copy(autoConnectOnLaunch = enabled)
-                            settingsMessage = if (enabled) {
-                                appText("已开启启动后自动连接。", "Auto connect enabled.", resolvedLanguage)
-                            } else {
-                                appText("已关闭启动后自动连接。", "Auto connect disabled.", resolvedLanguage)
-                            }
-                        },
-                        onAutoReconnectChange = { enabled ->
-                            appSettings = appSettings.copy(autoReconnect = enabled)
-                            settingsMessage = if (enabled) {
-                                appText("已开启断线自动重连。", "Auto reconnect enabled.", resolvedLanguage)
-                            } else {
-                                appText("已关闭断线自动重连。", "Auto reconnect disabled.", resolvedLanguage)
-                            }
-                        },
-                        onSpeedTestOptionsChange = { size, server -> AppController.edit { StateOps.setSpeedTestOptions(it, size, server) } },
-                        onHeartbeatIntervalChange = { minutes ->
-                            AppController.edit { StateOps.setHeartbeat(it, minutes) }
-                            settingsMessage = appText("心跳检测间隔已设置为 $minutes 分钟。", "Fallback check interval set to $minutes minutes.", "Интервал проверки резервного узла: $minutes мин.", resolvedLanguage)
-                        },
-                        onVpnMtuChange = ::updateVpnMtu,
-                        onProxyQuicChange = ::updateProxyQuic,
-                        onDailyAutoUpdateChange = { enabled ->
-                            appSettings = appSettings.copy(dailyAutoUpdate = enabled)
-                            settingsMessage = if (enabled) {
-                                appText("已开启每日自动更新。仅在非计费网络下执行。", "Daily updates enabled on unmetered networks.", resolvedLanguage)
-                            } else {
-                                appText("已关闭每日自动更新。", "Daily updates disabled.", resolvedLanguage)
-                            }
-                        },
-                        onUpdateNotificationsChange = ::setUpdateNotificationsEnabled,
-                        onSubscriptionRemindersChange = ::setSubscriptionRemindersEnabled,
-                        updateBadge = updateBadge,
-                        onSyncNow = ::syncAllResources,
-                        onDnsChange = ::updateDnsSettings,
-                        onLogLevelChange = { level ->
-                            appSettings = appSettings.copy(logLevel = level)
-                            settingsMessage = appText("日志级别已切换为 ${level.displayName}。", "Log level changed to ${level.displayName}.", "Уровень журналов изменён на ${level.displayName}.", resolvedLanguage)
-                        },
-                        onAddQuickSettingsTile = ::requestQuickSettingsTile,
-                        onViewLogs = ::openLogViewer,
-                        onOpenAbout = { navigateSecondary(AppScreen.About) },
-                        onOpenMcp = { navigateSecondary(AppScreen.Mcp) },
-                        onOpenWifiRules = { navigateSecondary(AppScreen.WifiRules) },
-                    )
-
-                    AppScreen.About -> AboutScreen(
-                        padding = padding,
-                        appVersion = APP_DISPLAY_VERSION,
-                        coreVersion = xraySnapshot.version,
-                        systemVersion = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
-                        updateBadge = updateBadge,
-                        onBack = ::onBack,
-                        onOpenUpdates = ::openUpdateScreen,
-                        onOpenLicenses = { navigateSecondary(AppScreen.OpenSourceLicenses) },
-                        onOpenFailed = {
-                            runtimeMessage = tr("没有可以打开链接的浏览器。", "No browser available to open the link.", "Нет браузера, чтобы открыть ссылку.")
-                        },
-                    )
-
-                    AppScreen.Tailscale -> TailscaleScreen(
-                        padding = padding,
-                        settings = appSettings,
-                        snapshot = tailscaleSnapshot,
-                        onBack = ::onBack,
-                        onEnabledChange = { enabled ->
-                            val next = StateOps.setTailscaleEnabled(currentPersistedState(), enabled).settings
-                            if (!enabled) {
-                                appSettings = next
+                            },
+                            onConnect = ::connectTailscale,
+                            onRefresh = {
                                 scope.launch {
-                                    TailscaleRuntimeManager.stopNow(context)
-                                    runtimeMessage = "Tailscale 已关闭。"
-                                    reconnectForTailscaleChange("Tailscale 已关闭，正在重新加载分流…")
+                                    TailscaleRuntimeManager.refresh(context)
+                                        .onFailure { error -> runtimeMessage = error.message ?: "无法刷新 Tailscale 状态。" }
                                 }
-                            } else {
-                                appSettings = next
-                                connectTailscale(next.tailscaleAuthKey)
-                            }
-                        },
-                        onAuthKeyChange = { authKey ->
-                            appSettings = appSettings.copy(tailscaleAuthKey = authKey)
-                        },
-                        onControlUrlChange = { url ->
-                            appSettings = appSettings.copy(tailscaleControlUrl = url)
-                        },
-                        onAlwaysDerpChange = { enabled ->
-                            restartTailscaleForSettings(
-                                appSettings.copy(tailscaleAlwaysUseDerp = enabled),
-                                if (enabled) "已启用始终使用 DERP。" else "已允许 Tailscale 尝试直连 UDP。",
-                            )
-                        },
-                        onConnect = ::connectTailscale,
-                        onRefresh = {
-                            scope.launch {
-                                TailscaleRuntimeManager.refresh(context)
-                                    .onFailure { error -> runtimeMessage = error.message ?: "无法刷新 Tailscale 状态。" }
-                            }
-                        },
-                        onSubnetRoutesChange = { routes ->
-                            val normalizedRoutes = routes
-                                .mapNotNull(::normalizePrivateTailscaleSubnet)
-                                .distinct()
-                            val advertisedRoutes = tailscaleSnapshot.peers
-                                .flatMap { it.routes }
-                                .mapNotNull(::normalizePrivateTailscaleSubnet)
-                                .toSet()
-                            val previousEffectiveRoutes = appSettings.tailscaleSubnetRoutes
-                                .mapNotNull(::normalizePrivateTailscaleSubnet)
-                                .filter { it in advertisedRoutes }
-                                .toSet()
-                            val nextEffectiveRoutes = normalizedRoutes
-                                .filter { it in advertisedRoutes }
-                                .toSet()
-                            AppController.edit { StateOps.setTailscaleSubnets(it, normalizedRoutes) }
-                            val message = when {
-                                normalizedRoutes.isEmpty() -> "已关闭 Tailscale 子网访问。"
-                                nextEffectiveRoutes.isEmpty() -> "子网设置已保存，当前 Tailnet 尚未公布对应路由。"
-                                else -> tr("已启用子网：${nextEffectiveRoutes.joinToString()}", "Subnets enabled: ${nextEffectiveRoutes.joinToString()}", "Включены подсети: ${nextEffectiveRoutes.joinToString()}")
-                            }
-                            runtimeMessage = message
-                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                            if (previousEffectiveRoutes != nextEffectiveRoutes) {
-                                reconnectForTailscaleChange("Tailscale 子网设置已变更，正在重新加载分流…")
-                            }
-                        },
-                        onExitNodeChange = { nodeId ->
-                            val previousNodeId = appSettings.tailscaleExitNodeId
-                            val targetNodeName = tailscaleSnapshot.peers
-                                .firstOrNull { it.id == nodeId }
-                                ?.let { peer -> peer.name.ifBlank { peer.dnsName } }
-                            AppController.edit { StateOps.setTailscaleExitNode(it, nodeId) }
-                            scope.launch {
-                                TailscaleRuntimeManager.setExitNode(context, nodeId)
-                                    .onSuccess {
-                                        val successMessage = if (nodeId.isBlank()) {
-                                            "已取消 Tailscale 出口节点。"
-                                        } else {
-                                            tr("已切换出口节点：${targetNodeName ?: "所选设备"}", "Exit node: ${targetNodeName ?: "the selected device"}", "Выходной узел: ${targetNodeName ?: "выбранное устройство"}")
+                            },
+                            onSubnetRoutesChange = { routes ->
+                                val normalizedRoutes = routes
+                                    .mapNotNull(::normalizePrivateTailscaleSubnet)
+                                    .distinct()
+                                val advertisedRoutes = tailscaleSnapshot.peers
+                                    .flatMap { it.routes }
+                                    .mapNotNull(::normalizePrivateTailscaleSubnet)
+                                    .toSet()
+                                val previousEffectiveRoutes = appSettings.tailscaleSubnetRoutes
+                                    .mapNotNull(::normalizePrivateTailscaleSubnet)
+                                    .filter { it in advertisedRoutes }
+                                    .toSet()
+                                val nextEffectiveRoutes = normalizedRoutes
+                                    .filter { it in advertisedRoutes }
+                                    .toSet()
+                                AppController.edit { StateOps.setTailscaleSubnets(it, normalizedRoutes) }
+                                val message = when {
+                                    normalizedRoutes.isEmpty() -> "已关闭 Tailscale 子网访问。"
+                                    nextEffectiveRoutes.isEmpty() -> "子网设置已保存，当前 Tailnet 尚未公布对应路由。"
+                                    else -> tr("已启用子网：${nextEffectiveRoutes.joinToString()}", "Subnets enabled: ${nextEffectiveRoutes.joinToString()}", "Включены подсети: ${nextEffectiveRoutes.joinToString()}")
+                                }
+                                runtimeMessage = message
+                                showAppSnackbar(message)
+                                if (previousEffectiveRoutes != nextEffectiveRoutes) {
+                                    reconnectForTailscaleChange("Tailscale 子网设置已变更，正在重新加载分流…")
+                                }
+                            },
+                            onExitNodeChange = { nodeId ->
+                                val previousNodeId = appSettings.tailscaleExitNodeId
+                                val targetNodeName = tailscaleSnapshot.peers
+                                    .firstOrNull { it.id == nodeId }
+                                    ?.let { peer -> peer.name.ifBlank { peer.dnsName } }
+                                AppController.edit { StateOps.setTailscaleExitNode(it, nodeId) }
+                                scope.launch {
+                                    TailscaleRuntimeManager.setExitNode(context, nodeId)
+                                        .onSuccess {
+                                            val successMessage = if (nodeId.isBlank()) {
+                                                "已取消 Tailscale 出口节点。"
+                                            } else {
+                                                tr("已切换出口节点：${targetNodeName ?: "所选设备"}", "Exit node: ${targetNodeName ?: "the selected device"}", "Выходной узел: ${targetNodeName ?: "выбранное устройство"}")
+                                            }
+                                            runtimeMessage = successMessage
+                                            showAppSnackbar(successMessage)
+                                            // Xray only needs a config reload when
+                                            // the fallback changes between normal
+                                            // proxy and Tailscale. Switching from
+                                            // one exit node to another is handled
+                                            // entirely inside the live bridge.
+                                            if (previousNodeId.isBlank() != nodeId.isBlank()) {
+                                                reconnectForTailscaleChange("出口路由模式已变更，正在重新加载分流…")
+                                            }
                                         }
-                                        runtimeMessage = successMessage
-                                        Toast.makeText(context, successMessage, Toast.LENGTH_SHORT).show()
-                                        // Xray only needs a config reload when
-                                        // the fallback changes between normal
-                                        // proxy and Tailscale. Switching from
-                                        // one exit node to another is handled
-                                        // entirely inside the live bridge.
-                                        if (previousNodeId.isBlank() != nodeId.isBlank()) {
-                                            reconnectForTailscaleChange("出口路由模式已变更，正在重新加载分流…")
+                                        .onFailure { error ->
+                                            AppController.edit { StateOps.setTailscaleExitNode(it, previousNodeId) }
+                                            val failureMessage = error.message ?: "无法切换 Tailscale 出口节点。"
+                                            runtimeMessage = failureMessage
+                                            showAppSnackbar(failureMessage)
                                         }
+                                }
+                            },
+                            onLogout = {
+                                scope.launch {
+                                    TailscaleRuntimeManager.logout(context)
+                                        .onSuccess {
+                                            appSettings = appSettings.copy(
+                                                tailscaleEnabled = false,
+                                                tailscaleExitNodeId = "",
+                                            )
+                                            runtimeMessage = "已从 Tailscale 退出并移除此设备。"
+                                            reconnectForTailscaleChange("Tailscale 已退出，正在重新加载分流…")
+                                        }
+                                        .onFailure { error -> runtimeMessage = error.message ?: "退出 Tailscale 失败。" }
+                                }
+                            },
+                        )
+
+                        AppScreen.OpenSourceLicenses -> OpenSourceLicensesScreen(
+                            padding = padding,
+                            onBack = ::onBack,
+                        )
+
+                        AppScreen.Mcp -> McpScreen(
+                            padding = padding,
+                            onBack = ::onBack,
+                        )
+
+                        AppScreen.Stats -> StatsScreen(
+                            padding = padding,
+                            onBack = ::onBack,
+                        )
+
+                        AppScreen.WifiRules -> WifiRulesScreen(
+                            padding = padding,
+                            onBack = ::onBack,
+                        )
+
+                        AppScreen.Update -> UpdateScreen(
+                            padding = padding,
+                            state = updateState,
+                            currentVersionName = AppUpdateManager.currentVersionName(context),
+                            currentVersionCode = AppUpdateManager.currentVersionCode(context),
+                            onBack = ::onBack,
+                            onCheck = { checkForUpdates(promptIfLatest = true) },
+                            onDownload = ::downloadUpdateApk,
+                            onInstall = ::installDownloadedUpdate,
+                        )
+
+                        AppScreen.LogViewer -> LogViewerScreen(
+                            padding = padding,
+                            logs = logViewerText,
+                            onBack = ::onBack,
+                            onRefresh = ::openLogViewer,
+                        )
+
+                        AppScreen.LocalNodeBuilder -> LocalNodeBuilderScreen(
+                            padding = padding,
+                            draft = localNodeDraft,
+                            compatibilityWarning = localNodeCompatibilityWarning,
+                            message = localNodeBuilderMessage,
+                            editing = editingLocalNodeId != null,
+                            onBack = ::onBack,
+                            onDraftChange = {
+                                localNodeDraft = it
+                                localNodeBuilderMessage = null
+                            },
+                            onSave = ::saveLocalNodeDraft,
+                        )
+
+                        AppScreen.QrScanner -> QrScannerScreen(
+                            padding = padding,
+                            onBack = ::onBack,
+                            onDetected = { rawValue ->
+                                importScannedCode(rawValue)
+                            },
+                            onScanError = { message ->
+                                runtimeMessage = message
+                            },
+                        )
+
+                        AppScreen.Me -> MeScreen(
+                            padding = padding,
+                            connectionStatus = connectionStatus,
+                            proxyMode = proxyMode,
+                            server = selectedServer,
+                            lightThemeEnabled = lightTheme,
+                            onToggleTheme = ::toggleThemeMode,
+                            onOpenSubscriptions = { navigateSecondary(AppScreen.Subscriptions) },
+                            onOpenDiagnostics = { navigateSecondary(AppScreen.Diagnostics) },
+                            onOpenSettings = { navigateSecondary(AppScreen.Settings) },
+                            onOpenTailscale = { navigateSecondary(AppScreen.Tailscale) },
+                            onOpenStats = { navigateSecondary(AppScreen.Stats) },
+                            onOpenPermission = { navigateSecondary(AppScreen.Permission) },
+                            tailscaleEnabled = appSettings.tailscaleEnabled,
+                            vpnPermissionGranted = vpnPermissionGranted,
+                            updateBadge = updateBadge,
+                        )
+
+                        AppScreen.MediaRouting -> MediaRoutingScreen(
+                            padding = padding,
+                            enabled = appSettings.streamingRoutingEnabled,
+                            connectionStatus = connectionStatus,
+                            hasPendingChanges = pendingStreamingRoutingApply,
+                            services = StreamingMediaManager.services,
+                            selections = appSettings.streamingSelections,
+                            currentServer = mediaRoutingDefaultServer,
+                            servers = servers.toList(),
+                            onBack = ::onBack,
+                            onEnabledChange = ::updateStreamingRoutingEnabled,
+                            onApplyChanges = ::applyStreamingRoutingChanges,
+                            onOpenService = { serviceId ->
+                                selectedStreamingServiceId = serviceId
+                                navigateSecondary(AppScreen.MediaRoutingNodePicker)
+                            },
+                            unappliedServiceIds = unappliedStreamingServices,
+                        )
+
+                        AppScreen.MediaRoutingNodePicker -> MediaRoutingNodePickerScreen(
+                            padding = padding,
+                            service = selectedStreamingService,
+                            currentServer = mediaRoutingDefaultServer,
+                            groups = serverGroups.filter { it.type == ServerGroupType.Local || it.type == ServerGroupType.Subscription },
+                            servers = servers.toList(),
+                            selectedServerId = appSettings.streamingSelections
+                                .firstOrNull { it.serviceId == selectedStreamingService?.id }
+                                ?.serverId
+                                ?.takeIf { serverId -> serverId == StreamingMediaManager.DIRECT || servers.any { it.id == serverId } }
+                                .orEmpty(),
+                            onBack = ::onBack,
+                            onSelect = { serverId ->
+                                selectedStreamingService?.id?.let { serviceId ->
+                                    updateStreamingServiceSelection(serviceId, serverId)
+                                }
+                                onBack()
+                            },
+                        )
+
+                        AppScreen.PreProxyNodePicker -> PreProxyNodePickerScreen(
+                            padding = padding,
+                            mode = nodeLinkPickerMode,
+                            server = servers.firstOrNull { it.id == preProxyPickerOwnerNodeId }
+                                ?: selectedServer,
+                            group = selectedServerGroup,
+                            candidates = servers.filter { candidate ->
+                                val ownerNodeId = preProxyPickerOwnerNodeId ?: selectedServerId
+                                val ownerNode = servers.firstOrNull { it.id == ownerNodeId } ?: selectedServer
+                                val ownerSupportsCurrentMode = when (nodeLinkPickerMode) {
+                                    NodeLinkPickerMode.PreProxy -> ownerNode?.let(ManualNodeFactory::supportsPreProxy) == true
+                                    NodeLinkPickerMode.Fallback -> ownerNode?.let { owner ->
+                                        ManualNodeFactory.isRunnable(owner) &&
+                                            NodeLatencyTester.supportsHeartbeatFallback(owner)
+                                    } == true
+                                }
+                                // Any runnable node can be a hop or a fallback, compatibility-core ones included.
+                                candidate.id != ownerNodeId &&
+                                    ownerSupportsCurrentMode &&
+                                    ManualNodeFactory.isRunnable(candidate)
+                            },
+                            selectedServerId = (
+                                servers.firstOrNull { it.id == preProxyPickerOwnerNodeId }
+                                    ?: selectedServer
+                                )?.let { owner ->
+                                    when (nodeLinkPickerMode) {
+                                        NodeLinkPickerMode.PreProxy -> owner.preProxyNodeId
+                                        NodeLinkPickerMode.Fallback -> owner.fallbackNodeId
                                     }
-                                    .onFailure { error ->
-                                        AppController.edit { StateOps.setTailscaleExitNode(it, previousNodeId) }
-                                        val failureMessage = error.message ?: "无法切换 Tailscale 出口节点。"
-                                        runtimeMessage = failureMessage
-                                        Toast.makeText(context, failureMessage, Toast.LENGTH_SHORT).show()
-                                    }
-                            }
-                        },
-                        onLogout = {
-                            scope.launch {
-                                TailscaleRuntimeManager.logout(context)
-                                    .onSuccess {
-                                        appSettings = appSettings.copy(
-                                            tailscaleEnabled = false,
-                                            tailscaleExitNodeId = "",
-                                        )
-                                        runtimeMessage = "已从 Tailscale 退出并移除此设备。"
-                                        reconnectForTailscaleChange("Tailscale 已退出，正在重新加载分流…")
-                                    }
-                                    .onFailure { error -> runtimeMessage = error.message ?: "退出 Tailscale 失败。" }
-                            }
-                        },
-                    )
-
-                    AppScreen.OpenSourceLicenses -> OpenSourceLicensesScreen(
-                        padding = padding,
-                        onBack = ::onBack,
-                    )
-
-                    AppScreen.Mcp -> McpScreen(
-                        padding = padding,
-                        onBack = ::onBack,
-                    )
-
-                    AppScreen.Stats -> StatsScreen(
-                        padding = padding,
-                        onBack = ::onBack,
-                    )
-
-                    AppScreen.WifiRules -> WifiRulesScreen(
-                        padding = padding,
-                        onBack = ::onBack,
-                    )
-
-                    AppScreen.Update -> UpdateScreen(
-                        padding = padding,
-                        state = updateState,
-                        currentVersionName = AppUpdateManager.currentVersionName(context),
-                        currentVersionCode = AppUpdateManager.currentVersionCode(context),
-                        onBack = ::onBack,
-                        onCheck = { checkForUpdates(promptIfLatest = true) },
-                        onDownload = ::downloadUpdateApk,
-                        onInstall = ::installDownloadedUpdate,
-                    )
-
-                    AppScreen.LogViewer -> LogViewerScreen(
-                        padding = padding,
-                        logs = logViewerText,
-                        onBack = ::onBack,
-                        onRefresh = ::openLogViewer,
-                    )
-
-                    AppScreen.LocalNodeBuilder -> LocalNodeBuilderScreen(
-                        padding = padding,
-                        draft = localNodeDraft,
-                        compatibilityWarning = localNodeCompatibilityWarning,
-                        message = localNodeBuilderMessage,
-                        editing = editingLocalNodeId != null,
-                        onBack = ::onBack,
-                        onDraftChange = {
-                            localNodeDraft = it
-                            localNodeBuilderMessage = null
-                        },
-                        onSave = ::saveLocalNodeDraft,
-                    )
-
-                    AppScreen.QrScanner -> QrScannerScreen(
-                        padding = padding,
-                        onBack = ::onBack,
-                        onDetected = { rawValue ->
-                            importScannedCode(rawValue)
-                        },
-                        onScanError = { message ->
-                            runtimeMessage = message
-                        },
-                    )
-
-                    AppScreen.Me -> MeScreen(
-                        padding = padding,
-                        connectionStatus = connectionStatus,
-                        proxyMode = proxyMode,
-                        server = selectedServer,
-                        lightThemeEnabled = lightTheme,
-                        onToggleTheme = ::toggleThemeMode,
-                        onOpenSubscriptions = { navigateSecondary(AppScreen.Subscriptions) },
-                        onOpenDiagnostics = { navigateSecondary(AppScreen.Diagnostics) },
-                        onOpenSettings = { navigateSecondary(AppScreen.Settings) },
-                        onOpenTailscale = { navigateSecondary(AppScreen.Tailscale) },
-                        onOpenStats = { navigateSecondary(AppScreen.Stats) },
-                        onOpenPermission = { navigateSecondary(AppScreen.Permission) },
-                        tailscaleEnabled = appSettings.tailscaleEnabled,
-                        vpnPermissionGranted = vpnPermissionGranted,
-                        updateBadge = updateBadge,
-                    )
-
-                    AppScreen.MediaRouting -> MediaRoutingScreen(
-                        padding = padding,
-                        enabled = appSettings.streamingRoutingEnabled,
-                        connectionStatus = connectionStatus,
-                        hasPendingChanges = pendingStreamingRoutingApply,
-                        services = StreamingMediaManager.services,
-                        selections = appSettings.streamingSelections,
-                        currentServer = mediaRoutingDefaultServer,
-                        servers = servers.toList(),
-                        onBack = ::onBack,
-                        onEnabledChange = ::updateStreamingRoutingEnabled,
-                        onApplyChanges = ::applyStreamingRoutingChanges,
-                        onOpenService = { serviceId ->
-                            selectedStreamingServiceId = serviceId
-                            navigateSecondary(AppScreen.MediaRoutingNodePicker)
-                        },
-                        unappliedServiceIds = unappliedStreamingServices,
-                    )
-
-                    AppScreen.MediaRoutingNodePicker -> MediaRoutingNodePickerScreen(
-                        padding = padding,
-                        service = selectedStreamingService,
-                        currentServer = mediaRoutingDefaultServer,
-                        groups = serverGroups.filter { it.type == ServerGroupType.Local || it.type == ServerGroupType.Subscription },
-                        servers = servers.toList(),
-                        selectedServerId = appSettings.streamingSelections
-                            .firstOrNull { it.serviceId == selectedStreamingService?.id }
-                            ?.serverId
-                            ?.takeIf { serverId -> serverId == StreamingMediaManager.DIRECT || servers.any { it.id == serverId } }
-                            .orEmpty(),
-                        onBack = ::onBack,
-                        onSelect = { serverId ->
-                            selectedStreamingService?.id?.let { serviceId ->
-                                updateStreamingServiceSelection(serviceId, serverId)
-                            }
-                            onBack()
-                        },
-                    )
-
-                    AppScreen.PreProxyNodePicker -> PreProxyNodePickerScreen(
-                        padding = padding,
-                        mode = nodeLinkPickerMode,
-                        server = servers.firstOrNull { it.id == preProxyPickerOwnerNodeId }
-                            ?: selectedServer,
-                        group = selectedServerGroup,
-                        candidates = servers.filter { candidate ->
-                            val ownerNodeId = preProxyPickerOwnerNodeId ?: selectedServerId
-                            val ownerNode = servers.firstOrNull { it.id == ownerNodeId } ?: selectedServer
-                            val ownerSupportsCurrentMode = when (nodeLinkPickerMode) {
-                                NodeLinkPickerMode.PreProxy -> ownerNode?.let(ManualNodeFactory::supportsPreProxy) == true
-                                NodeLinkPickerMode.Fallback -> ownerNode?.let { owner ->
-                                    ManualNodeFactory.isRunnable(owner) &&
-                                        NodeLatencyTester.supportsHeartbeatFallback(owner)
-                                } == true
-                            }
-                            // Any runnable node can be a hop or a fallback, compatibility-core ones included.
-                            candidate.id != ownerNodeId &&
-                                ownerSupportsCurrentMode &&
-                                ManualNodeFactory.isRunnable(candidate)
-                        },
-                        selectedServerId = (
-                            servers.firstOrNull { it.id == preProxyPickerOwnerNodeId }
-                                ?: selectedServer
-                            )?.let { owner ->
+                                }.orEmpty(),
+                            onBack = ::onBack,
+                            onSelect = { targetNodeId ->
                                 when (nodeLinkPickerMode) {
-                                    NodeLinkPickerMode.PreProxy -> owner.preProxyNodeId
-                                    NodeLinkPickerMode.Fallback -> owner.fallbackNodeId
+                                    NodeLinkPickerMode.PreProxy -> updateNodePreProxy(preProxyPickerOwnerNodeId ?: selectedServerId, targetNodeId)
+                                    NodeLinkPickerMode.Fallback -> updateNodeFallback(preProxyPickerOwnerNodeId ?: selectedServerId, targetNodeId)
                                 }
-                            }.orEmpty(),
-                        onBack = ::onBack,
-                        onSelect = { targetNodeId ->
-                            when (nodeLinkPickerMode) {
-                                NodeLinkPickerMode.PreProxy -> updateNodePreProxy(preProxyPickerOwnerNodeId ?: selectedServerId, targetNodeId)
-                                NodeLinkPickerMode.Fallback -> updateNodeFallback(preProxyPickerOwnerNodeId ?: selectedServerId, targetNodeId)
-                            }
-                            onBack()
-                        },
-                    )
+                                onBack()
+                            },
+                        )
 
-                    AppScreen.CustomRules -> CustomRulesScreen(
-                        padding = padding,
-                        sources = ruleSources.filterNot { it.systemDefault || RuleSourceManager.isTopRule(it) },
-                        selectedRuleSourceId = selectedRuleSourceId,
-                        updatingIds = ruleUpdateInFlight.keys,
-                        globalProxyEnabled = appSettings.globalProxyEnabled,
-                        onBack = ::onBack,
-                        onSelectSource = { sourceId ->
-                            selectedRuleSourceId = sourceId
-                            navigateSecondary(AppScreen.RuleSourceDetail)
-                        },
-                        onToggleEnabled = ::toggleRuleSourceEnabled,
-                        onRefreshSource = ::refreshRuleSource,
-                        onAddTextSource = {
-                            ruleEditorSourceId = null
-                            ruleEditorKind = RuleSourceKind.LocalText
-                            navigateSecondary(AppScreen.AddRuleSource)
-                        },
-                        onAddSource = {
-                            ruleEditorSourceId = null
-                            ruleEditorKind = RuleSourceKind.RemoteUrl
-                            navigateSecondary(AppScreen.AddRuleSource)
-                        },
-                    )
+                        AppScreen.CustomRules -> CustomRulesScreen(
+                            padding = padding,
+                            sources = ruleSources.filterNot { it.systemDefault || RuleSourceManager.isTopRule(it) },
+                            selectedRuleSourceId = selectedRuleSourceId,
+                            updatingIds = ruleUpdateInFlight.keys,
+                            globalProxyEnabled = appSettings.globalProxyEnabled,
+                            onBack = ::onBack,
+                            onSelectSource = { sourceId ->
+                                selectedRuleSourceId = sourceId
+                                navigateSecondary(AppScreen.RuleSourceDetail)
+                            },
+                            onToggleEnabled = ::toggleRuleSourceEnabled,
+                            onRefreshSource = ::refreshRuleSource,
+                            onAddTextSource = {
+                                ruleEditorSourceId = null
+                                ruleEditorKind = RuleSourceKind.LocalText
+                                navigateSecondary(AppScreen.AddRuleSource)
+                            },
+                            onAddSource = {
+                                ruleEditorSourceId = null
+                                ruleEditorKind = RuleSourceKind.RemoteUrl
+                                navigateSecondary(AppScreen.AddRuleSource)
+                            },
+                        )
 
-                    AppScreen.DefaultRules -> DefaultRulesScreen(
-                        padding = padding,
-                        sources = ruleSources.filter { it.systemDefault },
-                        selectedRuleSourceId = selectedRuleSourceId,
-                        updatingIds = ruleUpdateInFlight.keys,
-                        region = appSettings.geoRoutingRegion,
-                        globalProxyEnabled = appSettings.globalProxyEnabled,
-                        onBack = ::onBack,
-                        onSelectSource = { sourceId ->
-                            selectedRuleSourceId = sourceId
-                            navigateSecondary(AppScreen.RuleSourceDetail)
-                        },
-                        onToggleEnabled = ::toggleRuleSourceEnabled,
-                        onRefreshSource = ::refreshRuleSource,
-                    )
+                        AppScreen.DefaultRules -> DefaultRulesScreen(
+                            padding = padding,
+                            sources = ruleSources.filter { it.systemDefault },
+                            selectedRuleSourceId = selectedRuleSourceId,
+                            updatingIds = ruleUpdateInFlight.keys,
+                            region = appSettings.geoRoutingRegion,
+                            globalProxyEnabled = appSettings.globalProxyEnabled,
+                            onBack = ::onBack,
+                            onSelectSource = { sourceId ->
+                                selectedRuleSourceId = sourceId
+                                navigateSecondary(AppScreen.RuleSourceDetail)
+                            },
+                            onToggleEnabled = ::toggleRuleSourceEnabled,
+                            onRefreshSource = ::refreshRuleSource,
+                        )
 
-                    AppScreen.RuleSourceDetail -> RuleSourceDetailScreen(
-                        padding = padding,
-                        summary = ruleDetailSummary,
-                        updating = selectedRuleSource?.id?.let { ruleUpdateInFlight[it] == true } == true,
-                        message = ruleMessage,
-                        onBack = ::onBack,
-                        onRefresh = { selectedRuleSource?.id?.let(::refreshRuleSource) },
-                        onEdit = {
-                            ruleEditorSourceId = selectedRuleSource?.id
-                            ruleEditorKind = selectedRuleSource?.sourceKind ?: RuleSourceKind.RemoteUrl
-                            navigateSecondary(AppScreen.AddRuleSource)
-                        },
-                        onDelete = { selectedRuleSource?.id?.let(::deleteRuleSource) },
-                    )
+                        AppScreen.RuleSourceDetail -> RuleSourceDetailScreen(
+                            padding = padding,
+                            summary = ruleDetailSummary,
+                            updating = selectedRuleSource?.id?.let { ruleUpdateInFlight[it] == true } == true,
+                            message = ruleMessage,
+                            onBack = ::onBack,
+                            onRefresh = { selectedRuleSource?.id?.let(::refreshRuleSource) },
+                            onEdit = {
+                                ruleEditorSourceId = selectedRuleSource?.id
+                                ruleEditorKind = selectedRuleSource?.sourceKind ?: RuleSourceKind.RemoteUrl
+                                navigateSecondary(AppScreen.AddRuleSource)
+                            },
+                            onDelete = { selectedRuleSource?.id?.let(::deleteRuleSource) },
+                        )
 
-                    AppScreen.AddRuleSource -> AddRuleSourceScreen(
-                        padding = padding,
-                        editingSource = ruleSources.firstOrNull { it.id == ruleEditorSourceId },
-                        sourceKind = ruleEditorKind,
-                        servers = servers,
-                        onBack = ::onBack,
-                        onSubmit = { name, content, type, sourceKind, policy ->
-                            saveRuleSourceEdits(ruleEditorSourceId, name, content, type, sourceKind, policy)
-                        },
-                        topPriority = ruleEditorSourceId == RuleSourceManager.TOP_RULE_ID,
-                    )
+                        AppScreen.AddRuleSource -> AddRuleSourceScreen(
+                            padding = padding,
+                            editingSource = ruleSources.firstOrNull { it.id == ruleEditorSourceId },
+                            sourceKind = ruleEditorKind,
+                            servers = servers,
+                            onBack = ::onBack,
+                            onSubmit = { name, content, type, sourceKind, policy ->
+                                saveRuleSourceEdits(ruleEditorSourceId, name, content, type, sourceKind, policy)
+                            },
+                            topPriority = ruleEditorSourceId == RuleSourceManager.TOP_RULE_ID,
+                        )
 
-                    else -> Unit
+                        else -> Unit
+                    }
                     }
                 }
                 }
             }
+
+                // Root snackbar (M4): sits above the glass tab bar, so it
+                // never covers it; messages are queued through
+                // showAppSnackbar, which replaced the 13 Toast sites.
+                SnackbarHost(
+                    hostState = appSnackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(
+                            start = Spacing.PageMargin,
+                            end = Spacing.PageMargin,
+                            bottom = GlassTabBarHeight + Spacing.XXXLarge,
+                        ),
+                )
 
                 ruleAnalysisReport?.takeIf { screen == AppScreen.Rules }?.let { report ->
                     RuleAnalysisReportOverlay(report = report, onDismiss = { ruleAnalysisReport = null })
@@ -3504,13 +3527,13 @@ LaunchedEffect(Unit) {
                     contentAlignment = Alignment.Center,
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(28.dp),
+                        shape = Radius.XXLargeShape,
                         color = ModalSurfaceColor,
                         tonalElevation = 0.dp,
                     ) {
                         Column(
                             modifier = Modifier
-                                .padding(horizontal = 28.dp, vertical = 24.dp)
+                                .padding(horizontal = 28.dp, vertical = Spacing.XXXLarge)
                                 .widthIn(min = 220.dp, max = 280.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -3547,7 +3570,7 @@ LaunchedEffect(Unit) {
                     serverName = promptServer.name,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(horizontal = 20.dp, vertical = 96.dp),
+                        .padding(horizontal = Spacing.XXLarge, vertical = 96.dp),
                     onClick = {
                         // The banner says "Switch": switch right away instead of
                         // sending the user to Home to tap a second Switch.

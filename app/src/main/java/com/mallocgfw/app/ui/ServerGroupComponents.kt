@@ -3,8 +3,6 @@ package com.mallocgfw.app.ui
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.draw.rotate
-import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.VisibilityThreshold
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -16,12 +14,10 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +26,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -63,6 +60,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.mallocgfw.app.model.ServerGroup
 import com.mallocgfw.app.model.ServerNode
@@ -112,7 +112,7 @@ internal fun GroupSectionCard(
     val headerPressed by headerInteraction.collectIsPressedAsState()
     val cardColor by animateColorAsState(
         targetValue = if (headerPressed) GroupCardPressedColor else GroupCardColor,
-        animationSpec = tween(durationMillis = if (headerPressed) 90 else 260),
+        animationSpec = motionSpec(if (headerPressed) MotionDuration.Press else MotionDuration.Card),
         label = "group-card-press",
     )
     Column(
@@ -126,27 +126,36 @@ internal fun GroupSectionCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(interactionSource = headerInteraction, indication = null, onClick = onToggleGroup)
-                .padding(start = 14.dp, end = 4.dp, top = 14.dp, bottom = 14.dp),
+                // Expanded state is announced, not just shown by the chevron (2.21).
+                .semantics {
+                    role = Role.Button
+                    stateDescription = uiText(if (expanded) "已展开" else "已收起", if (expanded) "Expanded" else "Collapsed")
+                }
+                .heightIn(min = TouchTarget.Min)
+                // Default ripple restored (2.18): the pressed tint below still
+                // colours the whole card; the ripple adds the touch feedback.
+                .clickable(interactionSource = headerInteraction, onClick = onToggleGroup)
+                .padding(start = Spacing.ContentPadding, end = Spacing.TightGap, top = Spacing.ContentPadding, bottom = Spacing.ContentPadding),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
         ) {
             Box(
                 modifier = Modifier
                     .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(Radius.MediumShape)
                     .background(Primary),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     imageVector = if (isLocal) Icons.Rounded.PhoneAndroid else Icons.Rounded.Cloud,
+                    // Decorative: the group name next to it carries the meaning.
                     contentDescription = null,
                     tint = AccentContentColor,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(IconSize.Standard),
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.ItemGap)) {
                     Text(
                         text = uiText(section.group.name),
                         color = TextPrimary,
@@ -166,9 +175,9 @@ internal fun GroupSectionCard(
                             fontWeight = FontWeight.SemiBold,
                             maxLines = 1,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(Radius.SmallShape)
                                 .background(Primary)
-                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                                .padding(horizontal = Spacing.Small, vertical = Spacing.TightGap),
                         )
                     }
                 }
@@ -198,7 +207,6 @@ internal fun GroupSectionCard(
                     lineHeight = TypeScale.TinyLine,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
                 )
             }
             if (section.servers.isNotEmpty()) {
@@ -213,7 +221,10 @@ internal fun GroupSectionCard(
                 )
             }
             // Group actions live in a menu, so "delete group" is never a stray
-            // tap away from the expand arrow.
+            // tap away from the expand arrow. The menu icons are decorative:
+            // each item's text carries its meaning (2.20), and the Delete
+            // item's text is Error-coloured as well as its icon, so the
+            // danger cue is not colour-on-icon-only.
             Box {
                 CompactIconAction(icon = Icons.Rounded.MoreHoriz, tint = TextSecondary, onClick = { menuOpen = true })
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
@@ -270,15 +281,16 @@ internal fun GroupSectionCard(
             // The chevron turns over with the panel instead of swapping icons.
             val chevronTurn by animateFloatAsState(
                 targetValue = if (expanded) 180f else 0f,
-                animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
+                animationSpec = motionSpring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
                 label = "group-chevron",
             )
             Icon(
                 imageVector = Icons.Rounded.ExpandMore,
+                // Decorative: the header semantics carry the expanded state.
                 contentDescription = null,
                 tint = TextSecondary,
                 modifier = Modifier
-                    .padding(end = 6.dp)
+                    .padding(end = Spacing.Small)
                     .size(24.dp)
                     .rotate(chevronTurn),
             )
@@ -286,7 +298,10 @@ internal fun GroupSectionCard(
 
         // The node panel unfolds with a soft spring (a little settle at the end)
         // while fading and growing in from the top; folding away is quicker and
-        // without the bounce.
+        // without the bounce. Enter fade is MotionDuration.Card (275ms), exit
+        // is 60% of that (165ms) (2.16); the IntSize expand/shrink springs
+        // keep spring() because motionSpring() has no visibilityThreshold
+        // variant for IntSize specs.
         AnimatedVisibility(
             visible = expanded,
             enter = expandVertically(
@@ -296,7 +311,7 @@ internal fun GroupSectionCard(
                     visibilityThreshold = IntSize.VisibilityThreshold,
                 ),
                 expandFrom = Alignment.Top,
-            ) + fadeIn(tween(durationMillis = 320, delayMillis = 40, easing = LinearOutSlowInEasing)) +
+            ) + fadeIn(animationSpec = motionSpec(MotionDuration.Card)) +
                 scaleIn(
                     animationSpec = spring(dampingRatio = 0.8f, stiffness = 280f),
                     initialScale = 0.96f,
@@ -309,14 +324,19 @@ internal fun GroupSectionCard(
                     visibilityThreshold = IntSize.VisibilityThreshold,
                 ),
                 shrinkTowards = Alignment.Top,
-            ) + fadeOut(tween(durationMillis = 160, easing = FastOutLinearInEasing)),
+            ) + fadeOut(
+                animationSpec = motionSpec(
+                    MotionDuration.Card * MotionDuration.ExitRatioNumerator / MotionDuration.ExitRatioDenominator,
+                    MotionEasing.Exit,
+                ),
+            ),
         ) {
             // The nodes sit in an inset panel inside the group card.
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
-                    .clip(RoundedCornerShape(18.dp))
+                    .padding(start = Spacing.Medium, end = Spacing.Medium, bottom = Spacing.Medium)
+                    .clip(Radius.LargeShape)
                     .background(GroupPanelColor),
             ) {
                 if (section.servers.isEmpty()) {
@@ -327,7 +347,7 @@ internal fun GroupSectionCard(
                         color = TextSecondary,
                         fontSize = TypeScale.Meta,
                         lineHeight = TypeScale.MetaLine,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        modifier = Modifier.padding(horizontal = Spacing.Medium, vertical = Spacing.ContentPadding),
                     )
                 } else {
                     section.servers.forEachIndexed { index, server ->

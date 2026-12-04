@@ -20,17 +20,16 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -43,12 +42,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -206,14 +209,23 @@ internal fun QrScannerScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
-        item {
-            AppTopBar(
-                title = "扫码导入",
-                subtitle = "相机扫码",
-                onBack = onBack,
-            )
+        // Pinned (2.27): the top bar must not scroll away with the camera
+        // preview. AppTopBar itself is transparent, so the sticky header
+        // carries the fixed top-bar surface behind it.
+        stickyHeader {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(FixedTopBarSurfaceColor),
+            ) {
+                AppTopBar(
+                    title = "扫码导入",
+                    subtitle = "相机扫码",
+                    onBack = onBack,
+                )
+            }
         }
         item {
             ScreenHeader(
@@ -231,100 +243,98 @@ internal fun QrScannerScreen(
         }
         item {
             SurfaceCard {
-                if (currentGallerySelection == null) {
-                    AndroidView(
-                        factory = { previewView },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(420.dp)
-                            .clip(RoundedCornerShape(24.dp)),
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    OutlinedActionButton(
-                        text = if (galleryScanInFlight) "正在识别图片…" else "打开相册",
-                        enabled = !galleryScanInFlight,
-                        onClick = {
-                            galleryScanInFlight = true
-                            scanStatusMessage = "请选择一张包含二维码的图片。"
-                            scanStatusIsError = false
-                            albumPickerLauncher.launch("image/*")
-                        },
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = uiText("从本地图片识别二维码。"),
-                        color = TextSecondary,
-                    )
-                } else {
-                    GalleryQrSelectionPreview(
-                        imageBitmap = currentGallerySelection.imageBitmap,
-                        detections = currentGallerySelection.detections,
-                        selectedIndex = selectedGalleryIndex,
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = uiText(
-                            "已识别 ${currentGallerySelection.detections.size} 个二维码，请选择一个导入。",
-                            "Found ${currentGallerySelection.detections.size} QR codes. Choose one to import.", "Найдено QR-кодов: ${currentGallerySelection.detections.size}. Выберите один для импорта.",
-                        ),
-                        color = TextPrimary,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = uiText(
-                            "图片上的编号与下方选项一一对应。",
-                            "The numbers on the image match the options below.",
-                        ),
-                        color = TextSecondary,
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        currentGallerySelection.detections.forEachIndexed { index, _ ->
-                            ModeChip(
-                                text = uiText("二维码 ${index + 1}", "QR code ${index + 1}", "QR-код ${index + 1}"),
-                                selected = selectedGalleryIndex == index,
-                                onClick = {
-                                    selectedGalleryIndex = index
-                                },
-                            )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
+                ) {
+                    if (currentGallerySelection == null) {
+                        AndroidView(
+                            factory = { previewView },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(3f / 4f)
+                                .heightIn(min = 280.dp, max = 420.dp)
+                                .clip(Radius.XXLargeShape),
+                        )
+                        OutlinedActionButton(
+                            text = if (galleryScanInFlight) "正在识别图片…" else "打开相册",
+                            enabled = !galleryScanInFlight,
+                            onClick = {
+                                galleryScanInFlight = true
+                                scanStatusMessage = "请选择一张包含二维码的图片。"
+                                scanStatusIsError = false
+                                albumPickerLauncher.launch("image/*")
+                            },
+                        )
+                        Text(
+                            text = uiText("从本地图片识别二维码。"),
+                            color = TextSecondary,
+                        )
+                    } else {
+                        GalleryQrSelectionPreview(
+                            imageBitmap = currentGallerySelection.imageBitmap,
+                            detections = currentGallerySelection.detections,
+                            selectedIndex = selectedGalleryIndex,
+                        )
+                        Text(
+                            text = uiText(
+                                "已识别 ${currentGallerySelection.detections.size} 个二维码，请选择一个导入。",
+                                "Found ${currentGallerySelection.detections.size} QR codes. Choose one to import.", "Найдено QR-кодов: ${currentGallerySelection.detections.size}. Выберите один для импорта.",
+                            ),
+                            color = TextPrimary,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = uiText(
+                                "图片上的编号与下方选项一一对应。",
+                                "The numbers on the image match the options below.",
+                            ),
+                            color = TextSecondary,
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
+                        ) {
+                            currentGallerySelection.detections.forEachIndexed { index, _ ->
+                                ModeChip(
+                                    text = uiText("二维码 ${index + 1}", "QR code ${index + 1}", "QR-код ${index + 1}"),
+                                    selected = selectedGalleryIndex == index,
+                                    onClick = {
+                                        selectedGalleryIndex = index
+                                    },
+                                )
+                            }
                         }
+                        Text(
+                            text = currentGallerySelection.detections[selectedGalleryIndex].rawValue,
+                            color = TextSecondary,
+                            maxLines = 2,
+                        )
+                        PrimaryActionButton(
+                            text = "识别所选二维码",
+                            onClick = {
+                                scanStatusMessage = "已选择二维码，正在生成导入预览。"
+                                scanStatusIsError = false
+                                onDetected(currentGallerySelection.detections[selectedGalleryIndex].rawValue)
+                            },
+                        )
+                        ButtonRow(
+                            primaryText = "重新选择图片",
+                            onPrimary = {
+                                galleryScanInFlight = true
+                                scanStatusMessage = "请选择另一张图片。"
+                                scanStatusIsError = false
+                                albumPickerLauncher.launch("image/*")
+                            },
+                            secondaryText = "返回相机扫码",
+                            onSecondary = {
+                                gallerySelection = null
+                                selectedGalleryIndex = 0
+                                scanStatusMessage = "已返回相机扫码。"
+                                scanStatusIsError = false
+                            },
+                        )
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = currentGallerySelection.detections[selectedGalleryIndex].rawValue,
-                        color = TextSecondary,
-                        maxLines = 2,
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-                    PrimaryActionButton(
-                        text = "识别所选二维码",
-                        onClick = {
-                            scanStatusMessage = "已选择二维码，正在生成导入预览。"
-                            scanStatusIsError = false
-                            onDetected(currentGallerySelection.detections[selectedGalleryIndex].rawValue)
-                        },
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    ButtonRow(
-                        primaryText = "重新选择图片",
-                        onPrimary = {
-                            galleryScanInFlight = true
-                            scanStatusMessage = "请选择另一张图片。"
-                            scanStatusIsError = false
-                            albumPickerLauncher.launch("image/*")
-                        },
-                        secondaryText = "返回相机扫码",
-                        onSecondary = {
-                            gallerySelection = null
-                            selectedGalleryIndex = 0
-                            scanStatusMessage = "已返回相机扫码。"
-                            scanStatusIsError = false
-                        },
-                    )
                 }
             }
         }
@@ -344,18 +354,21 @@ private fun ScanStatusCard(
     val accent = if (isError) Error else Primary
     SurfaceCard(
         border = BorderStroke(1.dp, accent.copy(alpha = 0.24f)),
+        // Status updates are announced to TalkBack (2.25).
+        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
     ) {
-        Text(
-            text = uiText(if (isError) "识别结果" else "当前状态"),
-            color = accent,
-            fontWeight = FontWeight.ExtraBold,
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = uiText(message),
-            color = TextPrimary,
-            fontWeight = FontWeight.Bold,
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
+            Text(
+                text = uiText(if (isError) "识别结果" else "当前状态"),
+                color = accent,
+                fontWeight = FontWeight.ExtraBold,
+            )
+            Text(
+                text = uiText(message),
+                color = TextPrimary,
+                fontWeight = FontWeight.Bold,
+            )
+        }
     }
 }
 
@@ -368,8 +381,9 @@ private fun GalleryQrSelectionPreview(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxWidth()
-            .height(420.dp)
-            .clip(RoundedCornerShape(24.dp))
+            .aspectRatio(3f / 4f)
+            .heightIn(min = 280.dp, max = 420.dp)
+            .clip(Radius.XXLargeShape)
             .background(SurfaceLow),
     ) {
         val density = LocalDensity.current
@@ -415,24 +429,38 @@ private fun QrBoundingBoxOverlay(
 ) {
     val density = LocalDensity.current
     val overlayColor = if (selected) Secondary else Primary
-    val left = with(density) { (horizontalInsetPx + bounds.left * scale).toDp() }
-    val top = with(density) { (verticalInsetPx + bounds.top * scale).toDp() }
-    val width = with(density) { (bounds.width().coerceAtLeast(1) * scale).toDp() }
-    val height = with(density) { (bounds.height().coerceAtLeast(1) * scale).toDp() }
+    // Layout reads run once per detection change, not on every frame (2.29):
+    // the px->dp conversion is remembered on its inputs.
+    val overlayOffset = remember(bounds, scale, horizontalInsetPx, verticalInsetPx, density) {
+        with(density) {
+            DpOffset(
+                (horizontalInsetPx + bounds.left * scale).toDp(),
+                (verticalInsetPx + bounds.top * scale).toDp(),
+            )
+        }
+    }
+    val overlaySize = remember(bounds, scale, density) {
+        with(density) {
+            DpSize(
+                (bounds.width().coerceAtLeast(1) * scale).toDp(),
+                (bounds.height().coerceAtLeast(1) * scale).toDp(),
+            )
+        }
+    }
 
     Box(
         modifier = Modifier
-            .offset(x = left, y = top)
-            .size(width = width, height = height)
+            .offset(x = overlayOffset.x, y = overlayOffset.y)
+            .size(overlaySize)
             .border(
                 width = if (selected) 3.dp else 2.dp,
                 color = overlayColor,
-                shape = RoundedCornerShape(16.dp),
+                shape = Radius.LargeShape,
             ),
     ) {
         Box(
             modifier = Modifier
-                .padding(8.dp)
+                .padding(Spacing.Medium)
                 .clip(CircleShape)
                 .background(overlayColor)
                 .align(Alignment.TopStart)
@@ -441,7 +469,10 @@ private fun QrBoundingBoxOverlay(
         ) {
             Text(
                 text = "${index + 1}",
-                color = Color.White,
+                // On-accent content colour (2.26): white on light Secondary
+                // is only 2.56:1, so this still needs a darker on-Secondary
+                // token for light theme — see the batch log.
+                color = AccentContentColor,
                 fontWeight = FontWeight.ExtraBold,
             )
         }

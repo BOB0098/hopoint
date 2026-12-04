@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
@@ -49,7 +50,7 @@ internal fun AboutScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
         item {
             AppTopBar(title = uiText("关于", "About", "О приложении"), onBack = onBack)
@@ -58,9 +59,9 @@ internal fun AboutScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 12.dp, bottom = 8.dp),
+                    .padding(vertical = Spacing.Large),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(Spacing.Small),
             ) {
                 BrandLogo(size = 84.dp)
                 Text(
@@ -69,13 +70,15 @@ internal fun AboutScreen(
                     fontSize = TypeScale.SectionTitle,
                     lineHeight = TypeScale.SectionTitleLine,
                     fontWeight = FontWeight.Bold,
-                    modifier = Modifier.padding(top = 10.dp),
+                    modifier = Modifier.padding(top = Spacing.Large),
                 )
                 Text(
                     text = uiText("版本 $appVersion", "Version $appVersion", "Версия $appVersion"),
                     color = TextSecondary,
                     fontSize = TypeScale.Meta,
                     lineHeight = TypeScale.MetaLine,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
                 Text(
                     text = uiText(
@@ -87,6 +90,8 @@ internal fun AboutScreen(
                     fontSize = TypeScale.Meta,
                     lineHeight = TypeScale.MetaLine,
                     textAlign = TextAlign.Center,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
@@ -136,7 +141,7 @@ internal fun AboutScreen(
                 textAlign = TextAlign.Center,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp),
+                    .padding(top = Spacing.Medium),
             )
         }
     }

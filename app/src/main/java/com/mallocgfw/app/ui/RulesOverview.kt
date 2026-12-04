@@ -10,12 +10,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
 import androidx.compose.material.icons.rounded.Apps
@@ -36,7 +37,7 @@ import androidx.compose.material.icons.rounded.Link
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -105,7 +106,7 @@ internal fun RulesScreen(
             .padding(padding),
         state = listState,
         contentPadding = mainScreenPadding(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
         item(key = "rule-analysis") {
             RuleAnalysisSlider(
@@ -137,7 +138,7 @@ internal fun RulesScreen(
                 fontSize = TypeScale.Meta,
                 lineHeight = TypeScale.MetaLine,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 6.dp, top = 4.dp),
+                modifier = Modifier.padding(start = Spacing.Small, top = Spacing.XSmall),
             )
         }
         item(key = "chain") {
@@ -254,16 +255,17 @@ private fun ChainRow(
         modifier = Modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .heightIn(min = TouchTarget.Min)
+            .padding(horizontal = Spacing.PageMargin, vertical = Spacing.Large),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
         Row(
             modifier = Modifier
                 .weight(1f)
                 .alpha(if (skipped) 0.4f else 1f),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
         ) {
             RowIcon(icon = icon, tint = iconTint)
             Text(
@@ -282,6 +284,7 @@ private fun ChainRow(
                 fontSize = TypeScale.Body,
                 lineHeight = TypeScale.BodyLine,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (trailing != null) {
@@ -290,11 +293,11 @@ private fun ChainRow(
             Icon(
                 Icons.AutoMirrored.Rounded.ArrowForwardIos,
                 contentDescription = null,
-                tint = TextSecondary.copy(alpha = 0.6f),
-                modifier = Modifier.size(13.dp),
+                tint = TextSecondary.copy(alpha = 0.8f),
+                modifier = Modifier.size(IconSize.Small),
             )
         } else {
-            Spacer(Modifier.width(13.dp))
+            Spacer(Modifier.width(IconSize.Small))
         }
     }
 }
@@ -313,7 +316,7 @@ private fun RegionChainRow(
     geoDataJustUpdated: Boolean,
     onRefreshGeoData: () -> Unit,
 ) {
-    var sheet by remember { mutableStateOf(false) }
+    var sheet by rememberSaveable { mutableStateOf(false) }
     ChainRow(
         icon = Icons.Rounded.Place,
         iconTint = Success,
@@ -376,7 +379,7 @@ private fun FallbackChainRow(
     globalProxyEnabled: Boolean,
     onChange: (Boolean) -> Unit,
 ) {
-    var sheet by remember { mutableStateOf(false) }
+    var sheet by rememberSaveable { mutableStateOf(false) }
     val proxyText = uiText("走代理", "Proxy", "Прокси")
     val directText = uiText("直连", "Direct", "Напрямую")
     val showDirect = direct && !globalProxyEnabled
@@ -425,15 +428,15 @@ private fun GeoDataCard(snapshot: GeoDataSnapshot, updating: Boolean, justUpdate
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 8.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .padding(top = Spacing.Medium)
+            .clip(Radius.LargeShape)
             .background(ControlSurfaceColor.copy(alpha = 0.55f))
-            .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp),
+            .padding(horizontal = Spacing.PageMargin, vertical = Spacing.Large),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
         RowIcon(icon = Icons.Rounded.Storage, tint = TextSecondary)
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.XSmall)) {
             Text(
                 text = uiText("Geo 数据", "Geo data", "Geo-данные"),
                 color = TextPrimary,
@@ -468,12 +471,13 @@ private fun GeoDataCard(snapshot: GeoDataSnapshot, updating: Boolean, justUpdate
                 .clip(CircleShape)
                 .background(Primary.copy(alpha = if (updating) 0.08f else 0.16f))
                 .clickable(enabled = !updating, onClick = onRefresh)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
+                .heightIn(min = TouchTarget.Min)
+                .padding(horizontal = Spacing.Large, vertical = Spacing.Medium),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
         ) {
             if (updating) {
-                CircularProgressIndicator(color = Primary, strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                CircularProgressIndicator(color = Primary, strokeWidth = 2.dp, modifier = Modifier.size(IconSize.Small))
             }
             Text(
                 text = if (updating) uiText("更新中…") else uiText("更新"),
@@ -505,18 +509,14 @@ internal fun CustomRulesScreen(
     onAddTextSource: () -> Unit,
     onAddSource: () -> Unit,
 ) {
-    var addMenu by remember { mutableStateOf(false) }
+    var addMenu by rememberSaveable { mutableStateOf(false) }
     Box(modifier = Modifier.fillMaxSize().padding(padding)) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            state = rememberRetainedLazyListState(),
-            contentPadding = screenPadding(),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+        RuleListScaffold(
+            title = "自定义规则",
+            subtitle = uiText("按列表顺序匹配", "Matched in list order", "Проверяются по порядку"),
+            globalProxyEnabled = globalProxyEnabled,
+            onBack = onBack,
         ) {
-            item { AppTopBar(title = "自定义规则", subtitle = uiText("按列表顺序匹配", "Matched in list order", "Проверяются по порядку"), onBack = onBack) }
-            if (globalProxyEnabled) {
-                item { SkippedInGlobalNote() }
-            }
             item {
                 if (sources.isEmpty()) {
                     EmptyRulesCard()
@@ -540,7 +540,7 @@ internal fun CustomRulesScreen(
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 20.dp, bottom = 12.dp + LocalBottomBarInset.current),
+                .padding(end = Spacing.XXLarge, bottom = mainScreenPadding().calculateBottomPadding()),
         ) {
             AddRuleFab(onClick = { addMenu = true })
         }
@@ -582,16 +582,13 @@ internal fun DefaultRulesScreen(
     onToggleEnabled: (String) -> Unit,
     onRefreshSource: (String) -> Unit,
 ) {
-    LazyColumn(
+    RuleListScaffold(
         modifier = Modifier.fillMaxSize().padding(padding),
-        state = rememberRetainedLazyListState(),
-        contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        title = "默认规则",
+        subtitle = uiText("内置规则列表", "Built-in rule lists", "Встроенные списки"),
+        globalProxyEnabled = globalProxyEnabled,
+        onBack = onBack,
     ) {
-        item { AppTopBar(title = "默认规则", subtitle = uiText("内置规则列表", "Built-in rule lists", "Встроенные списки"), onBack = onBack) }
-        if (globalProxyEnabled) {
-            item { SkippedInGlobalNote() }
-        }
         item {
             GroupedCard {
                 sources.forEachIndexed { index, source ->
@@ -608,6 +605,30 @@ internal fun DefaultRulesScreen(
                 }
             }
         }
+    }
+}
+
+/** Shared list scaffold for the custom/default rule list pages (scan 3.17). */
+@Composable
+private fun RuleListScaffold(
+    modifier: Modifier = Modifier,
+    title: String,
+    subtitle: String,
+    globalProxyEnabled: Boolean,
+    onBack: () -> Unit,
+    content: LazyListScope.() -> Unit,
+) {
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        state = rememberRetainedLazyListState(),
+        contentPadding = screenPadding(),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
+    ) {
+        item { AppTopBar(title = title, subtitle = subtitle, onBack = onBack) }
+        if (globalProxyEnabled) {
+            item { SkippedInGlobalNote() }
+        }
+        content()
     }
 }
 

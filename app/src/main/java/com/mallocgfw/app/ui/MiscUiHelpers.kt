@@ -28,16 +28,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -45,7 +45,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.google.mlkit.vision.common.InputImage
 import com.mallocgfw.app.model.AppDnsMode
+import com.mallocgfw.app.model.AppScreen
 import com.mallocgfw.app.model.AppSettings
+import com.mallocgfw.app.model.MainTab
 import com.mallocgfw.app.model.ProxyMode
 import com.mallocgfw.app.model.ServerGroup
 import com.mallocgfw.app.model.ServerNode
@@ -53,9 +55,7 @@ import com.mallocgfw.app.model.StreamingMediaManager
 import com.mallocgfw.app.model.StreamingRouteSelection
 import com.mallocgfw.app.model.normalizedAppVpnMtu
 import com.mallocgfw.app.ui.theme.Primary
-import com.mallocgfw.app.ui.theme.SurfaceLow
 import com.mallocgfw.app.ui.theme.TextPrimary
-import com.mallocgfw.app.ui.theme.TextSecondary
 import com.mallocgfw.app.xray.XrayCoreStatus
 import java.util.Locale
 import com.mallocgfw.app.model.tr
@@ -70,11 +70,12 @@ internal fun ActionListRow(
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Large), verticalAlignment = Alignment.CenterVertically) {
             GlassBadge(icon = icon, modifier = Modifier.size(40.dp), innerPadding = 10.dp)
             Text(text, color = TextPrimary)
         }
-        Icon(Icons.Rounded.MoreHoriz, contentDescription = null, tint = TextSecondary)
+        // No trailing icon: the row has no action, and an icon that looks
+        // tappable but does nothing is a dead affordance (4.65).
     }
 }
 
@@ -85,7 +86,7 @@ internal fun DotIndicator(active: Boolean) {
             .width(if (active) 28.dp else 10.dp)
             .height(10.dp)
             .clip(CircleShape)
-            .background(if (active) Primary else Color.White.copy(alpha = 0.14f)),
+            .background(if (active) Primary else ControlSurfaceTrackColor),
     )
 }
 
@@ -98,12 +99,16 @@ internal fun ModeChip(
     ChoiceChip(text = uiText(text), selected = selected, onClick = onClick)
 }
 
+/** Height of the fixed main top bar (AppScaffold's MainTopBar). The content
+ * offset in [mainScreenPadding] is derived from it, so the two cannot drift. */
+internal val TopBarHeight = 56.dp
+
 /** Content padding for tab screens: clears the status bar + 56dp title bar. */
 @Composable
 internal fun mainScreenPadding(bottom: Dp = 24.dp): PaddingValues = screenPadding(
     top = androidx.compose.foundation.layout.WindowInsets.statusBars
         .asPaddingValues()
-        .calculateTopPadding() + 64.dp,
+        .calculateTopPadding() + TopBarHeight + 8.dp,
     bottom = bottom,
 )
 
@@ -111,7 +116,9 @@ internal fun mainScreenPadding(bottom: Dp = 24.dp): PaddingValues = screenPaddin
  * Height of the floating glass tab bar plus system navigation. Content scrolls
  * underneath the bar, so scrollable screens add this to their bottom padding.
  */
-internal val LocalBottomBarInset = staticCompositionLocalOf { 0.dp }
+// compositionLocalOf (not static): the inset changes at runtime when the
+// navigation bar appears or hides, and only its readers should recompose.
+internal val LocalBottomBarInset = compositionLocalOf { 0.dp }
 
 @Composable
 internal fun screenPadding(
@@ -119,9 +126,9 @@ internal fun screenPadding(
     bottom: Dp = 24.dp,
 ): PaddingValues {
     return PaddingValues(
-        start = 16.dp,
+        start = Spacing.XLarge,
         top = top,
-        end = 16.dp,
+        end = Spacing.XLarge,
         bottom = bottom + LocalBottomBarInset.current,
     )
 }
@@ -129,6 +136,44 @@ internal fun screenPadding(
 @Composable
 internal fun rememberRetainedLazyListState(): LazyListState {
     return rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
+}
+
+/**
+ * Fades a horizontally scrolling row out at its trailing edge, so the user
+ * can tell more content exists off-screen (better-layout: hint at hidden
+ * content). The fade is drawn over the row's own bounds, so it stays fixed
+ * at the edge while the content scrolls underneath it.
+ */
+internal fun Modifier.endFade(width: Dp = 32.dp): Modifier = drawWithCache {
+    val fadeWidth = width.toPx()
+    val gradient = Brush.horizontalGradient(
+        colors = listOf(Color.Black, Color.Transparent),
+        startX = size.width - fadeWidth,
+        endX = size.width,
+    )
+    onDrawWithContent {
+        drawContent()
+        drawRect(brush = gradient, blendMode = BlendMode.DstIn)
+    }
+}
+
+/**
+ * Which main tab a screen belongs to; [fallback] is kept when the screen has
+ * no tab of its own. Single source for the two mappings that used to be
+ * written out twice in MallocGfwApp (tab sync vs. back navigation), so they
+ * cannot drift apart (4.59).
+ */
+internal fun AppScreen.toMainTab(fallback: MainTab): MainTab = when (this) {
+    AppScreen.Home, AppScreen.QrScanner -> MainTab.Home
+    AppScreen.Servers, AppScreen.NodeDetail, AppScreen.LocalNodeBuilder, AppScreen.PreProxyNodePicker, AppScreen.AutoSelect -> MainTab.Servers
+    AppScreen.Rules, AppScreen.RuleSourceDetail, AppScreen.AddRuleSource,
+    AppScreen.CustomRules, AppScreen.DefaultRules,
+    AppScreen.PerApp, AppScreen.PerAppNodePicker, AppScreen.MediaRouting, AppScreen.MediaRoutingNodePicker -> MainTab.Rules
+    AppScreen.Import, AppScreen.ConfirmImport, AppScreen.Subscriptions -> MainTab.Import
+    AppScreen.Me, AppScreen.Diagnostics, AppScreen.Settings, AppScreen.Permission,
+    AppScreen.OpenSourceLicenses, AppScreen.About, AppScreen.Mcp, AppScreen.LogViewer,
+    AppScreen.Tailscale, AppScreen.Stats, AppScreen.WifiRules -> MainTab.Me
+    else -> fallback
 }
 
 internal fun proxyModeText(mode: ProxyMode): String {

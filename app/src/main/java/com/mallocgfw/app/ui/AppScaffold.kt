@@ -15,13 +15,14 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
@@ -61,7 +62,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -72,7 +72,6 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.mallocgfw.app.R
 import com.mallocgfw.app.model.AppScreen
 import com.mallocgfw.app.model.ConnectionStatus
@@ -95,6 +94,13 @@ import com.mallocgfw.app.ui.theme.Warning
 import com.mallocgfw.app.xray.NodeLatencyTester
 import java.util.Locale
 
+/**
+ * Root scaffold for the main tabs. Contract (scan 1.21): content is
+ * called with zero padding — every screen applies mainScreenPadding()
+ * itself, so a screen that forgets renders under the fixed top bar.
+ * The tab bar floats above content; its height is published through
+ * LocalBottomBarInset for screens to reserve space.
+ */
 @Composable
 internal fun AppScaffold(
     screen: AppScreen,
@@ -113,7 +119,7 @@ internal fun AppScaffold(
     // Everything under the tab bar is recorded so the glass can refract it.
     val backdrop = rememberLayerBackdrop()
     val navigationBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val bottomInset = navigationBottom + GlassTabBarHeight + TabBarBottomMargin + 8.dp
+    val bottomInset = navigationBottom + GlassTabBarHeight + TabBarBottomMargin + Spacing.Medium
     CompositionLocalProvider(LocalBottomBarInset provides bottomInset) {
         Box(modifier = Modifier.fillMaxSize()) {
             Box(
@@ -146,7 +152,17 @@ internal fun AppScaffold(
     }
 }
 
-private val TabBarBottomMargin = 8.dp
+private val TabBarBottomMargin = Spacing.Medium
+
+/**
+ * The selected-row highlight (P0 L3). One computation for the concept;
+ * the LiquidGlassTabBar lens keeps its own stronger fill because it
+ * sits over a live glass backdrop, not a flat row — see the note there.
+ * TODO(P1): promote to UiTokens.SelectedRowBackgroundColor (UiTokens.kt
+ * is P1-owned; this batch cannot add the token).
+ */
+internal val SelectedRowBackgroundColor: Color
+    get() = Primary.copy(alpha = if (IsLightTheme) 0.06f else 0.12f)
 
 /** Import lives behind the "+" on the Nodes tab, so it highlights Nodes. */
 private val VisibleTabs = listOf(
@@ -181,41 +197,8 @@ private fun FloatingTabBar(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(start = 20.dp, end = 20.dp, bottom = TabBarBottomMargin),
+            .padding(start = Spacing.XXLarge, end = Spacing.XXLarge, bottom = TabBarBottomMargin),
     )
-}
-
-@Composable
-internal fun BottomNavItem(
-    modifier: Modifier = Modifier,
-    selected: Boolean,
-    label: String,
-    icon: ImageVector,
-    onClick: () -> Unit,
-) {
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(24.dp))
-            .background(if (selected) SelectedTabBackgroundColor else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(vertical = 7.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(1.dp),
-    ) {
-        Icon(
-            icon,
-            contentDescription = uiText(label),
-            tint = if (selected) SelectedTabForegroundColor else TextSecondary,
-            modifier = Modifier.size(23.dp),
-        )
-        Text(
-            text = uiText(label),
-            color = if (selected) SelectedTabForegroundColor else TextSecondary,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-            fontSize = 11.sp,
-            lineHeight = 14.sp,
-        )
-    }
 }
 
 internal fun screenMatchesTab(screen: AppScreen, tab: MainTab): Boolean {
@@ -286,34 +269,33 @@ internal fun MainTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .height(56.dp)
-            .padding(start = 20.dp, end = 16.dp),
+            .height(ButtonHeight.Large)
+            .padding(horizontal = Spacing.XLarge),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // "Add nodes" used to be a tab; it is now opened from the Nodes page's
         // "+", so it needs a way back like any other sub-page.
         if (screen == AppScreen.Import) {
             IconButtonCard(icon = Icons.AutoMirrored.Rounded.ArrowBack, onClick = onBack)
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(Spacing.ContentPadding))
         }
         if (screen == AppScreen.Home) {
             Image(
                 painter = painterResource(R.drawable.ic_launcher_foreground),
+                // Decorative: the brand title beside it carries the meaning.
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
-                // The vector keeps the adaptive-icon safe margin; zoom past it so
-                // the mark fills the 30dp slot.
-                modifier = Modifier
-                    .size(30.dp)
-                    .scale(1.4f),
+                // No scale(): the mark renders at its asset size inside
+                // the slot, so it cannot paint over the title.
+                modifier = Modifier.size(IconSize.Large),
             )
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(Spacing.Small))
         }
         Text(
             title,
             color = TextPrimary,
             fontWeight = FontWeight.Bold,
-            fontSize = if (screen == AppScreen.Home) 22.sp else TypeScale.PageTitle,
+            fontSize = TypeScale.PageTitle,
             lineHeight = TypeScale.PageTitleLine,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -346,18 +328,31 @@ internal fun AppTopBar(
     onAction: (() -> Unit)? = null,
     actionIcon: ImageVector = Icons.Rounded.Settings,
 ) {
-    // The subtitle is intentionally not shown: one short title reads cleaner.
+    // The subtitle is rendered as a second line under the title (scan
+    // 1.22): it used to be accepted and silently dropped.
     CenterAlignedTopAppBar(
         title = {
-            Text(
-                text = uiText(title),
-                color = TextPrimary,
-                fontSize = TypeScale.CardTitle,
-                lineHeight = TypeScale.CardTitleLine,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                    text = uiText(title),
+                    color = TextPrimary,
+                    fontSize = TypeScale.CardTitle,
+                    lineHeight = TypeScale.CardTitleLine,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (subtitle != null) {
+                    Text(
+                        text = uiText(subtitle),
+                        color = TextSecondary,
+                        fontSize = TypeScale.Meta,
+                        lineHeight = TypeScale.MetaLine,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         },
         navigationIcon = {
             if (onBack != null) {
@@ -407,11 +402,11 @@ internal fun ServerCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .background(if (selected) Primary.copy(alpha = if (IsLightTheme) 0.06f else 0.12f) else Color.Transparent)
+            .background(if (selected) SelectedRowBackgroundColor else Color.Transparent)
             .clickable(onClick = onClick)
-            .padding(start = 18.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
+            .padding(start = Spacing.XLarge, end = Spacing.ContentPadding, top = Spacing.ContentPadding, bottom = Spacing.ContentPadding),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
     ) {
         if (selected) {
             Box(
@@ -421,7 +416,14 @@ internal fun ServerCard(
                     .background(Primary),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Check, contentDescription = null, tint = AccentContentColor, modifier = Modifier.size(18.dp))
+                Icon(
+                    Icons.Rounded.Check,
+                    // Decorative: the selected background and primary name
+                    // already mark the row as selected.
+                    contentDescription = null,
+                    tint = AccentContentColor,
+                    modifier = Modifier.size(IconSize.Standard),
+                )
             }
         } else {
             NodeAvatar(server = server, size = 32.dp)
@@ -450,9 +452,12 @@ internal fun ServerCard(
         }
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(8.dp))
+                .clip(Radius.SmallShape)
                 .clickable(onClick = onTestLatency)
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .heightIn(min = TouchTarget.Min)
+                .widthIn(min = TouchTarget.Min)
+                .padding(horizontal = Spacing.Small, vertical = Spacing.Small),
+            contentAlignment = Alignment.Center,
         ) {
             Column(horizontalAlignment = Alignment.End) {
                 LatencyText(latencyMs = server.latencyMs, testing = latencyTesting)

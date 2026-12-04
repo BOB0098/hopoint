@@ -2,7 +2,6 @@ package com.mallocgfw.app.ui
 
 import android.graphics.drawable.Icon
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -18,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -39,6 +39,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -50,13 +51,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.mallocgfw.app.model.DiagnosticStatus
 import com.mallocgfw.app.model.DiagnosticStep
 import com.mallocgfw.app.model.ServerNode
@@ -71,8 +74,27 @@ import com.mallocgfw.app.ui.theme.SurfaceBright
 import com.mallocgfw.app.ui.theme.SurfaceLow
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
+
+/**
+ * The app's single snackbar queue (P0 M4, X1). The host lives at the root in
+ * [MallocGfwApp]; this state is shared so any screen or plain callback can
+ * post a message without threading a host state through every call site.
+ * Messages queue in order; posting never blocks the caller.
+ */
+internal val appSnackbarHostState = SnackbarHostState()
+private val appSnackbarScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+/** Posts [message] to the root snackbar. No-op for blank text. */
+internal fun showAppSnackbar(message: String) {
+    if (message.isBlank()) return
+    appSnackbarScope.launch { appSnackbarHostState.showSnackbar(message) }
+}
 
 @Composable
 internal fun DiagnosticsScreenPadding(content: @Composable () -> Unit) {
@@ -90,7 +112,7 @@ internal fun DiagnosticCard(step: DiagnosticStep) {
     SurfaceCard {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
             verticalAlignment = Alignment.Top,
         ) {
             Column(modifier = Modifier.weight(1f)) {
@@ -105,7 +127,7 @@ internal fun DiagnosticCard(step: DiagnosticStep) {
                     color = TextSecondary,
                     fontSize = TypeScale.Meta,
                     lineHeight = TypeScale.MetaLine,
-                    modifier = Modifier.padding(top = 4.dp),
+                    modifier = Modifier.padding(top = Spacing.XSmall),
                 )
             }
             StatusPill(
@@ -178,7 +200,7 @@ internal fun SectionLabel(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = 6.dp, end = 4.dp, top = 6.dp),
+            .padding(start = Spacing.Small, end = Spacing.XSmall, top = Spacing.Small),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -202,7 +224,7 @@ internal fun RowIcon(
     Box(
         modifier = Modifier
             .size(30.dp)
-            .clip(RoundedCornerShape(9.dp))
+            .clip(Radius.SmallShape)
             .background(tint.copy(alpha = if (IsLightTheme) 0.12f else 0.20f)),
         contentAlignment = Alignment.Center,
     ) {
@@ -230,10 +252,11 @@ internal fun ListRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = TouchTarget.Min)
             .then(if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick) else Modifier)
-            .padding(horizontal = 16.dp, vertical = if (subtitle != null) 11.dp else 14.dp),
+            .padding(horizontal = Spacing.XLarge, vertical = if (subtitle != null) 11.dp else 14.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
         if (icon != null) RowIcon(icon = icon, tint = iconTint)
         Column(modifier = Modifier.weight(1f)) {
@@ -278,8 +301,8 @@ internal fun ListRow(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
                 contentDescription = null,
-                tint = TextSecondary.copy(alpha = 0.6f),
-                modifier = Modifier.size(13.dp),
+                tint = TextSecondary,
+                modifier = Modifier.size(16.dp),
             )
         }
     }
@@ -288,11 +311,12 @@ internal fun ListRow(
 @Composable
 internal fun SettingsGroup(
     title: String,
+    contentArrangement: Arrangement.Vertical = Arrangement.Top,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
         SectionLabel(title)
-        SurfaceCard(content = content)
+        SurfaceCard(contentArrangement = contentArrangement, content = content)
     }
 }
 
@@ -303,11 +327,11 @@ internal fun SettingRow(
     checked: Boolean,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().heightIn(min = TouchTarget.Min),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(end = Spacing.Large)) {
             SettingTitle(title)
             SettingSubtitle(subtitle)
         }
@@ -323,11 +347,11 @@ internal fun SettingToggleRow(
     onToggle: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().heightIn(min = TouchTarget.Min),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(end = Spacing.Large)) {
             SettingTitle(title)
             SettingSubtitle(subtitle)
         }
@@ -345,11 +369,11 @@ internal fun SettingActionRow(
     badge: Boolean = false,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().heightIn(min = TouchTarget.Min),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(end = Spacing.Large)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SettingTitle(title)
                 if (badge) {
@@ -373,15 +397,15 @@ internal fun SettingDualActionRow(
     onSecondaryAction: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().heightIn(min = TouchTarget.Min),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+        Column(modifier = Modifier.weight(1f).padding(end = Spacing.Large)) {
             SettingTitle(title)
             SettingSubtitle(subtitle)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Small)) {
             TextAction(text = primaryActionText, onClick = onPrimaryAction)
             TextAction(text = secondaryActionText, onClick = onSecondaryAction)
         }
@@ -393,7 +417,7 @@ internal fun SettingInfoRow(
     title: String,
     subtitle: String,
     ) {
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = Spacing.XSmall)) {
         SettingTitle(title)
         SettingSubtitle(subtitle)
     }
@@ -429,19 +453,24 @@ internal fun TextAction(
     enabled: Boolean = true,
     onClick: () -> Unit,
 ) {
-    Text(
-        text = uiText(text),
-        color = if (enabled) Primary else TextSecondary,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = TypeScale.Meta,
-        lineHeight = TypeScale.MetaLine,
-        maxLines = 1,
+    Box(
         modifier = Modifier
             .clip(CircleShape)
             .background(if (enabled) Primary.copy(alpha = if (IsLightTheme) 0.10f else 0.18f) else ControlSurfaceColor)
+            .heightIn(min = TouchTarget.Min)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-    )
+            .padding(horizontal = Spacing.Large, vertical = Spacing.Small),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = uiText(text),
+            color = if (enabled) Primary else TextSecondary,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = TypeScale.Meta,
+            lineHeight = TypeScale.MetaLine,
+            maxLines = 1,
+        )
+    }
 }
 
 @Composable
@@ -455,12 +484,13 @@ internal fun MediaRoutingServiceRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .heightIn(min = TouchTarget.Min)
+            .clip(Radius.MediumShape)
             .background(ControlSurfaceColor)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = Spacing.Large),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
         MiniIcon(Icons.Rounded.LiveTv)
         Column(modifier = Modifier.weight(1f)) {
@@ -503,12 +533,13 @@ internal fun MediaRoutingNodeRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .heightIn(min = TouchTarget.Min)
+            .clip(Radius.MediumShape)
             .background(if (enabled) ControlSurfaceColor else ControlSurfaceColor.copy(alpha = 0.5f))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .padding(horizontal = 14.dp, vertical = Spacing.Large),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -547,7 +578,7 @@ internal fun SearchField(
     placeholder: String = "搜索服务器、地区或协议…",
     onValueChange: (String) -> Unit,
 ) {
-    val shape = RoundedCornerShape(12.dp)
+    val shape = Radius.MediumShape
     BasicTextField(
         value = search,
         onValueChange = onValueChange,
@@ -560,14 +591,14 @@ internal fun SearchField(
         cursorBrush = SolidColor(Primary),
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(ButtonHeight.Medium)
             .clip(shape)
             .background(SurfaceTone),
         decorationBox = { innerTextField ->
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 12.dp),
+                    .padding(horizontal = Spacing.Large),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(
@@ -605,7 +636,7 @@ internal fun FilterRow(
 ) {
     Row(
         modifier = Modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
     ) {
         listOf(
             "all" to uiText("全部", "All", "Все"),
@@ -626,19 +657,24 @@ internal fun ChoiceChip(
     selected: Boolean,
     onClick: () -> Unit,
 ) {
-    Text(
-        text = text,
-        color = if (selected) AccentContentColor else TextPrimary,
-        fontSize = TypeScale.Meta,
-        lineHeight = TypeScale.MetaLine,
-        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-        maxLines = 1,
+    Box(
         modifier = Modifier
             .clip(CircleShape)
             .background(if (selected) Primary else SurfaceTone)
+            .heightIn(min = TouchTarget.Min)
             .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-    )
+            .padding(horizontal = 14.dp, vertical = Spacing.Medium),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = text,
+            color = if (selected) AccentContentColor else TextPrimary,
+            fontSize = TypeScale.Meta,
+            lineHeight = TypeScale.MetaLine,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+        )
+    }
 }
 
 /**
@@ -657,28 +693,33 @@ internal fun <T> SegmentedControl(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(Radius.MediumShape)
             .background(trackColor)
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(3.dp),
     ) {
         options.forEach { (value, label) ->
             val active = value == selected
-            Text(
-                text = label,
-                color = if (active) AccentContentColor else TextSecondary,
-                fontSize = TypeScale.Body,
-                lineHeight = TypeScale.BodyLine,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                textAlign = TextAlign.Center,
-                maxLines = 1,
+            Box(
                 modifier = Modifier
                     .weight(1f)
-                    .clip(RoundedCornerShape(10.dp))
+                    .heightIn(min = TouchTarget.Min)
+                    .clip(Radius.MediumShape)
                     .background(if (active) Primary else Color.Transparent)
                     .clickable { if (!active) onSelect(value) }
                     .padding(vertical = 9.dp),
-            )
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = label,
+                    color = if (active) AccentContentColor else TextSecondary,
+                    fontSize = TypeScale.Body,
+                    lineHeight = TypeScale.BodyLine,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                )
+            }
         }
     }
 }
@@ -696,6 +737,8 @@ internal fun SurfaceCard(
     border: BorderStroke? = null,
     compact: Boolean = false,
     shape: RoundedCornerShape = RoundedCornerShape(CardRadius),
+    /** Gap between direct children; [Arrangement.Top] (no gap) by default. */
+    contentArrangement: Arrangement.Vertical = Arrangement.Top,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Surface(
@@ -709,7 +752,8 @@ internal fun SurfaceCard(
         Column(
             modifier = Modifier
                 .background(background ?: SolidColor(SurfaceTone), shape)
-                .padding(if (compact) 12.dp else 16.dp),
+                .padding(if (compact) Spacing.Large else Spacing.XLarge),
+            verticalArrangement = contentArrangement,
             content = content,
         )
     }
@@ -782,8 +826,9 @@ internal fun DetailMenuRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = TouchTarget.Min)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(start = 8.dp, top = 12.dp, end = 4.dp, bottom = 10.dp),
+            .padding(start = Spacing.Medium, top = Spacing.Large, end = Spacing.XSmall, bottom = 10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -805,7 +850,7 @@ internal fun DetailMenuRow(
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
         ) {
             Text(
                 text = when (selection) {
@@ -833,7 +878,7 @@ internal fun ParameterReadRow(
     label: String,
     value: String,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
         Eyebrow(label)
         SelectionContainer {
             Text(
@@ -916,9 +961,9 @@ internal fun NoteBox(text: String) {
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 10.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .clip(Radius.MediumShape)
             .background(ControlSurfaceColor)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = Spacing.Large, vertical = 10.dp),
     )
 }
 
@@ -931,10 +976,10 @@ internal fun PendingSwitchBanner(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(Radius.LargeShape)
             .background(PendingBannerColor)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = Spacing.XLarge, vertical = Spacing.Large),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1027,19 +1072,21 @@ internal fun CompactPrimaryActionButton(
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    /** [Error] for destructive confirms; [PrimaryStrong] otherwise. */
+    containerColor: Color = PrimaryStrong,
 ) {
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.height(46.dp),
+        modifier = modifier.height(ButtonHeight.Medium),
         shape = RoundedCornerShape(14.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = Primary,
+            containerColor = containerColor,
             contentColor = AccentContentColor,
             disabledContainerColor = ControlSurfaceStrongColor,
             disabledContentColor = TextSecondary,
         ),
-        contentPadding = PaddingValues(horizontal = 12.dp),
+        contentPadding = PaddingValues(horizontal = Spacing.Large),
     ) {
         Text(
             text = uiText(text),
@@ -1060,13 +1107,13 @@ internal fun CompactOutlinedActionButton(
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier.height(46.dp),
+        modifier = modifier.height(ButtonHeight.Medium),
         shape = RoundedCornerShape(14.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = ControlSurfaceStrongColor,
             contentColor = TextPrimary,
         ),
-        contentPadding = PaddingValues(horizontal = 12.dp),
+        contentPadding = PaddingValues(horizontal = Spacing.Large),
     ) {
         Text(
             text = uiText(text),
@@ -1089,10 +1136,13 @@ internal fun PrimaryActionButton(
         onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
-            .height(50.dp),
+            .height(ButtonHeight.Medium),
         shape = RoundedCornerShape(14.dp),
         colors = ButtonDefaults.buttonColors(
-            containerColor = Primary,
+            // P1 open finding: white on Primary (0xFF0F9D6E) is only 3.46:1.
+            // PrimaryStrong (0xFF0B7F59) is 5.01:1; dark 0xFF2CC488 vs the
+            // dark on-primary ink is 7.59:1.
+            containerColor = PrimaryStrong,
             contentColor = AccentContentColor,
         ),
     ) {
@@ -1111,7 +1161,7 @@ internal fun OutlinedActionButton(
         enabled = enabled,
         modifier = Modifier
             .fillMaxWidth()
-            .height(50.dp),
+            .height(ButtonHeight.Medium),
         shape = RoundedCornerShape(14.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = ControlSurfaceStrongColor,
@@ -1142,7 +1192,7 @@ internal fun StatusPill(
         modifier = Modifier
             .clip(CircleShape)
             .background(background)
-            .padding(horizontal = if (compact) 8.dp else 10.dp, vertical = if (compact) 3.dp else 5.dp),
+            .padding(horizontal = if (compact) Spacing.Medium else 10.dp, vertical = if (compact) 3.dp else 5.dp),
     )
 }
 
@@ -1162,7 +1212,7 @@ internal fun OutlinedActionChip(
         modifier = Modifier
             .clip(CircleShape)
             .background(ControlSurfaceColor)
-            .padding(horizontal = if (compact) 8.dp else 12.dp, vertical = if (compact) 3.dp else 6.dp),
+            .padding(horizontal = if (compact) Spacing.Medium else Spacing.Large, vertical = if (compact) 3.dp else Spacing.Small),
     )
 }
 
@@ -1176,8 +1226,10 @@ internal fun DetectActionChip(
         modifier = Modifier
             .clip(CircleShape)
             .background(accent.copy(alpha = 0.16f))
+            .heightIn(min = TouchTarget.Min)
             .clickable(onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 9.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
             text = uiText(text),
@@ -1196,25 +1248,43 @@ internal fun TogglePill(
 ) {
     val thumbOffset by animateDpAsState(
         targetValue = if (checked) 20.dp else 0.dp,
-        animationSpec = tween(durationMillis = 180),
+        animationSpec = motionSpec(MotionDuration.Icon),
         label = "toggle-thumb-offset",
     )
+    // The 51x31dp visual is kept; the 48dp hit area is the outer Box, so the
+    // pill stays the same size while the touch target meets the minimum.
+    // (The label is computed here: semantics {} is not a @Composable scope,
+    // so it cannot call uiText itself.)
+    val stateLabel = uiText(if (checked) "开" else "关", if (checked) "On" else "Off", if (checked) "Вкл." else "Выкл.")
     Box(
         modifier = Modifier
-            .width(51.dp)
-            .height(31.dp)
-            .clip(CircleShape)
-            .background(if (checked) Primary else ControlSurfaceTrackColor)
-            .clickable(enabled = onClick != null, onClick = { onClick?.invoke() })
-            .padding(2.dp),
+            .size(TouchTarget.Min)
+            .then(
+                if (onClick != null) {
+                    Modifier.semantics { stateDescription = stateLabel }
+                } else {
+                    Modifier
+                },
+            ),
+        contentAlignment = Alignment.Center,
     ) {
         Box(
             modifier = Modifier
-                .padding(start = thumbOffset)
-                .size(27.dp)
+                .width(51.dp)
+                .height(31.dp)
                 .clip(CircleShape)
-                .background(Color.White),
-        )
+                .background(if (checked) Primary else ControlSurfaceTrackColor)
+                .clickable(enabled = onClick != null, role = Role.Switch, onClick = { onClick?.invoke() })
+                .padding(2.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .padding(start = thumbOffset)
+                    .size(27.dp)
+                    .clip(CircleShape)
+                    .background(Color.White),
+            )
+        }
     }
 }
 
@@ -1227,9 +1297,9 @@ internal fun GlassBadge(
 ) {
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(20.dp))
+            .clip(Radius.SmallShape)
             .background(gradient)
-            .border(1.dp, ControlSurfaceColor, RoundedCornerShape(20.dp)),
+            .border(1.dp, ControlSurfaceColor, Radius.SmallShape),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -1253,7 +1323,7 @@ internal fun RedDot(modifier: Modifier = Modifier) {
         modifier = modifier
             .size(9.dp)
             .clip(CircleShape)
-            .background(Color(0xFFFF3B30)),
+            .background(Error),
     )
 }
 
@@ -1264,17 +1334,28 @@ internal fun IconButtonCard(
     tint: Color = TextPrimary,
     background: Color = SurfaceTone,
     borderColor: Color = Color.Transparent,
+    /** TalkBack name; null only when adjacent text already names the action. */
+    contentDescription: String? = null,
 ) {
+    // 48dp hit area around the 38dp visual circle; background and border
+    // stay on the 38dp circle so the visual is unchanged.
     Box(
         modifier = Modifier
-            .size(38.dp)
+            .size(TouchTarget.Min)
             .clip(CircleShape)
-            .background(background)
-            .border(1.dp, borderColor, CircleShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(21.dp))
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(background)
+                .border(1.dp, borderColor, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(21.dp))
+        }
     }
 }
 
@@ -1284,17 +1365,20 @@ internal fun CompactIconAction(
     tint: Color,
     onClick: () -> Unit,
     enabled: Boolean = true,
+    /** TalkBack name; null only when adjacent text already names the action. */
+    contentDescription: String? = null,
 ) {
+    // 48dp hit area around the 34dp visual.
     Box(
         modifier = Modifier
-            .size(34.dp)
+            .size(TouchTarget.Min)
             .clip(CircleShape)
             .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
             icon,
-            contentDescription = null,
+            contentDescription = contentDescription,
             tint = if (enabled) tint else tint.copy(alpha = tint.alpha * 0.35f),
             modifier = Modifier.size(19.dp),
         )
@@ -1309,11 +1393,11 @@ internal fun FloatingTag(
 ) {
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(Radius.LargeShape)
             .background(SurfaceBright.copy(alpha = 0.92f))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = Spacing.Large, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
     ) {
         Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(18.dp))
         Text(text, color = TextPrimary, fontWeight = FontWeight.Bold)
@@ -1332,7 +1416,7 @@ internal fun SmallPill(
             .background(ControlSurfaceColor)
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
     ) {
         Icon(icon, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
         Text(
@@ -1351,7 +1435,7 @@ internal fun ScreenHeader(
     subtitle: String,
     align: TextAlign = TextAlign.Start,
 ) {
-    Column(modifier = Modifier.padding(horizontal = 4.dp)) {
+    Column(modifier = Modifier.padding(horizontal = Spacing.XSmall)) {
         Text(
             text = uiText(title),
             fontSize = TypeScale.SectionTitle,
@@ -1370,7 +1454,7 @@ internal fun ScreenHeader(
                 textAlign = align,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp),
+                    .padding(top = Spacing.XSmall),
             )
         }
     }
@@ -1384,7 +1468,6 @@ internal fun Eyebrow(text: String) {
         fontSize = TypeScale.Tiny,
         lineHeight = TypeScale.TinyLine,
         fontWeight = FontWeight.Medium,
-        letterSpacing = 0.sp,
     )
 }
 
@@ -1414,9 +1497,9 @@ internal fun TwoColumnInfoGrid(
     items: List<Pair<String, String>>,
     compact: Boolean = false,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
         items.chunked(2).forEach { rowItems ->
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                 rowItems.forEach { (label, value) ->
                     InfoMini(label = label, value = value, modifier = Modifier.weight(1f))
                 }

@@ -13,12 +13,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Inventory2
@@ -28,7 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,7 +67,7 @@ internal fun ImportScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = mainScreenPadding(),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item {
             SurfaceCard {
@@ -79,7 +79,7 @@ internal fun ImportScreen(
                     minLines = 4,
                     maxLines = 8,
                     placeholder = { CompactInputPlaceholder("粘贴订阅链接或节点链接（vless:// ss:// …）") },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = Radius.MediumShape,
                     colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = SurfaceLow,
                         unfocusedContainerColor = SurfaceLow,
@@ -96,10 +96,10 @@ internal fun ImportScreen(
                         color = Error,
                         fontSize = TypeScale.Meta,
                         lineHeight = TypeScale.MetaLine,
-                        modifier = Modifier.padding(top = 10.dp),
+                        modifier = Modifier.padding(top = Spacing.Medium),
                     )
                 }
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(Spacing.ContentPadding))
                 CompactButtonRow(
                     primaryText = if (importInFlight) "正在解析…" else "解析",
                     onPrimary = onOpenConfirm,
@@ -152,7 +152,7 @@ internal fun ConfirmImportScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item {
             AppTopBar(title = "导入确认", subtitle = "配置导入", onBack = onImportOnly)
@@ -167,9 +167,9 @@ internal fun ConfirmImportScreen(
             SurfaceCard {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
                         Eyebrow(if (isLocalImport) "当前导入节点" else "订阅名称")
                         Text(
                             text = if (isBatchLocalImport) {
@@ -192,7 +192,7 @@ internal fun ConfirmImportScreen(
                         background = Primary.copy(alpha = 0.14f),
                     )
                 }
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(Spacing.XLarge))
                 TwoColumnInfoGrid(
                     items = buildList {
                         if (isBatchLocalImport) {
@@ -226,7 +226,7 @@ internal fun ConfirmImportScreen(
             item {
                 SurfaceCard {
                     SettingRow(title = "覆盖同来源节点", subtitle = "替换同 group 旧节点。", checked = true)
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(Spacing.ContentPadding))
                     SettingRow(title = "启用自动更新", subtitle = "订阅链接可用。", checked = preview?.subscription != null)
                 }
             }
@@ -274,25 +274,25 @@ private fun SubscriptionUsageBlock(usage: SubscriptionUsage, nowMs: Long) {
     val line = listOfNotNull(traffic, expiry).joinToString(" · ")
     if (line.isEmpty()) return
     val warn = expired || usedUp
-    Column(modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(top = Spacing.Medium)) {
         if (used != null && limit != null) {
             val fraction = (used.toDouble() / limit.toDouble()).coerceIn(0.0, 1.0).toFloat()
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(4.dp)
-                    .clip(RoundedCornerShape(50))
+                    .clip(CircleShape)
                     .background(TextSecondary.copy(alpha = 0.18f)),
             ) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth(fraction)
                         .height(4.dp)
-                        .clip(RoundedCornerShape(50))
+                        .clip(CircleShape)
                         .background(if (fraction >= 0.9f) Error else Primary),
                 )
             }
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(Spacing.Small))
         }
         Text(
             text = line,
@@ -322,13 +322,16 @@ internal fun SubscriptionsScreen(
             delay(1_000)
         }
     }
-    var linkShown by remember { mutableStateOf<SubscriptionItem?>(null) }
+    // Rotation-safe (2.3): only the subscription id is saved; the item is
+    // resolved from the current list on recomposition.
+    var linkShownId by rememberSaveable { mutableStateOf<String?>(null) }
+    val linkShown = subscriptions.firstOrNull { it.id == linkShownId }
     linkShown?.let { shown ->
         val url = shown.sourceUrl
         if (url.isNullOrBlank()) {
-            linkShown = null
+            linkShownId = null
         } else {
-            SubscriptionLinkDialog(name = shown.name, url = url, onDismiss = { linkShown = null })
+            SubscriptionLinkDialog(name = shown.name, url = url, onDismiss = { linkShownId = null })
         }
     }
     LazyColumn(
@@ -337,7 +340,7 @@ internal fun SubscriptionsScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item {
             AppTopBar(title = "订阅管理", subtitle = "资源中心", onBack = onBack)
@@ -352,7 +355,7 @@ internal fun SubscriptionsScreen(
             SurfaceCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     RowIcon(icon = Icons.Rounded.Inventory2, tint = if (failed) Error else Primary)
@@ -383,7 +386,6 @@ internal fun SubscriptionsScreen(
                             lineHeight = TypeScale.TinyLine,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 1.dp),
                         )
                     }
                     if (refreshing || failed) {
@@ -396,18 +398,18 @@ internal fun SubscriptionsScreen(
                     }
                 }
                 subscription.usage?.let { usage -> SubscriptionUsageBlock(usage, nowMs) }
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(Spacing.ContentPadding))
                 // Wraps: four actions don't fit one line in every language.
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.ItemGap, Alignment.Start),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.ItemGap),
                 ) {
                     subscription.webPageUrl?.let { site ->
                         TextAction(text = "官网", onClick = { onOpenWebPage(site) })
                     }
                     if (!subscription.sourceUrl.isNullOrBlank()) {
-                        TextAction(text = "订阅链接", onClick = { linkShown = subscription })
+                        TextAction(text = "订阅链接", onClick = { linkShownId = subscription.id })
                     }
                     // Links that work only once: stop fetching them, keep the nodes.
                     if (!subscription.sourceUrl.isNullOrBlank()) {
@@ -424,18 +426,24 @@ internal fun SubscriptionsScreen(
                             onClick = { onRefresh(subscription.id) },
                         )
                     }
-                    Text(
-                        text = uiText("删除"),
-                        color = Error,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = TypeScale.Meta,
-                        lineHeight = TypeScale.MetaLine,
+                    // 48dp hit area (2.5): the old 12x6dp padding was ~29dp tall.
+                    Box(
                         modifier = Modifier
+                            .heightIn(min = TouchTarget.Min)
                             .clip(CircleShape)
                             .background(Error.copy(alpha = 0.10f))
                             .clickable { onDelete(subscription.id) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                    )
+                            .padding(horizontal = Spacing.ContentPadding),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = uiText("删除"),
+                            color = Error,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = TypeScale.Meta,
+                            lineHeight = TypeScale.MetaLine,
+                        )
+                    }
                 }
             }
         }

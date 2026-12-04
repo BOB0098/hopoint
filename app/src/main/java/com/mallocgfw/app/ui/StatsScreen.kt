@@ -57,10 +57,12 @@ import com.mallocgfw.app.stats.TrafficStatsStore
 import com.mallocgfw.app.stats.TrafficSummary
 import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.Primary
+import com.mallocgfw.app.ui.theme.Secondary
 import com.mallocgfw.app.ui.theme.Success
 import com.mallocgfw.app.ui.theme.SurfaceHigh
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
+import com.mallocgfw.app.ui.theme.Warning
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -86,7 +88,7 @@ internal fun StatsScreen(
     var showClosed by rememberSaveable { mutableStateOf(false) }
     var rangeDays by rememberSaveable { mutableStateOf(1) }
     var group by rememberSaveable { mutableStateOf(TrafficGroup.Apps) }
-    var confirmClear by remember { mutableStateOf(false) }
+    var confirmClear by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val view by ConnectionMonitor.view.collectAsState()
     val version by TrafficStatsStore.version.collectAsState()
@@ -110,11 +112,11 @@ internal fun StatsScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
         item { AppTopBar(title = uiText("统计看板", "Statistics", "Статистика"), onBack = onBack) }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
                 ModeChip(text = uiText("连接", "Connections", "Соединения"), selected = tab == StatsTab.Connections) { tab = StatsTab.Connections }
                 ModeChip(text = uiText("流量", "Traffic", "Трафик"), selected = tab == StatsTab.Traffic) { tab = StatsTab.Traffic }
             }
@@ -148,6 +150,7 @@ internal fun StatsScreen(
             onDismissRequest = { confirmClear = false },
             title = { Text(uiText("清空流量统计？", "Clear traffic statistics?", "Очистить статистику трафика?")) },
             text = { Text(uiText("所有日期的应用和节点流量记录都会删除，无法恢复。", "Every day's per-app and per-node records are deleted. This can't be undone.", "Записи по приложениям и узлам за все дни будут удалены без возможности восстановления.")) },
+            shape = Radius.XXLargeShape,
             confirmButton = {
                 TextButton(onClick = {
                     TrafficStatsStore.clear(context)
@@ -202,7 +205,7 @@ private fun LazyListScope.connectionItems(
         )
     }
     item {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
             ModeChip(text = uiText("活动中 ${active.size}", "Active ${active.size}", "Активные ${active.size}"), selected = !showClosed) { onShowClosed(false) }
             ModeChip(text = uiText("已关闭 ${closed.size}", "Closed ${closed.size}", "Закрытые ${closed.size}"), selected = showClosed) { onShowClosed(true) }
         }
@@ -222,7 +225,7 @@ private fun LazyListScope.connectionItems(
                 },
                 color = TextSecondary,
                 fontSize = TypeScale.Body,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
+                modifier = Modifier.padding(horizontal = Spacing.XSmall, vertical = Spacing.Medium),
             )
         }
     }
@@ -241,7 +244,7 @@ private fun Metric(label: String, value: String) {
 private fun ConnectionCard(item: LabeledConnection, nowMs: Long) {
     val c = item.connection
     SurfaceCard(compact = true) {
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Large), verticalAlignment = Alignment.Top) {
             PackageIcon(item.appKey.takeIf(TrafficLabels::isPackage), size = 36.dp)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -300,7 +303,7 @@ private fun LazyListScope.trafficItems(
     onClear: () -> Unit,
 ) {
     item {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium), verticalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
             ModeChip(text = uiText("今天", "Today", "Сегодня"), selected = rangeDays == 1) { onRange(1) }
             ModeChip(text = uiText("近 7 天", "7 days", "7 дней"), selected = rangeDays == 7) { onRange(7) }
             ModeChip(text = uiText("近 30 天", "30 days", "30 дней"), selected = rangeDays == 30) { onRange(30) }
@@ -326,21 +329,21 @@ private fun LazyListScope.trafficItems(
             // Proxied vs direct: what the bars below are colored by.
             val routes = routeSplit(summary.nodes)
             if (routes.isNotEmpty()) {
-                Spacer(Modifier.height(10.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Spacer(Modifier.height(Spacing.Large))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.Large), verticalArrangement = Arrangement.spacedBy(Spacing.XSmall)) {
                     RouteOrder.filter { (routes[it] ?: 0) > 0 }.forEach { route ->
                         RouteLegendItem(route, formatDataSize(routes.getValue(route)))
                     }
                 }
             }
             if (summary.daily.size > 1) {
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 DailyBars(summary.daily)
             }
         }
     }
     item {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
             ModeChip(text = uiText("按应用", "By app", "По приложениям"), selected = group == TrafficGroup.Apps) { onGroup(TrafficGroup.Apps) }
             ModeChip(text = uiText("按节点", "By node", "По узлам"), selected = group == TrafficGroup.Nodes) { onGroup(TrafficGroup.Nodes) }
         }
@@ -352,7 +355,7 @@ private fun LazyListScope.trafficItems(
         val max = rows.maxOf { it.second.total }.coerceAtLeast(1)
         item {
             SurfaceCard {
-                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                     rows.take(50).forEach { (key, count) ->
                         val parts = if (group == TrafficGroup.Apps) {
                             val split = routeSplit(summary.appNodes[key].orEmpty())
@@ -378,7 +381,7 @@ private fun LazyListScope.trafficItems(
             color = TextSecondary,
             fontSize = TypeScale.Meta,
             lineHeight = TypeScale.MetaLine,
-            modifier = Modifier.padding(horizontal = 4.dp),
+            modifier = Modifier.padding(horizontal = Spacing.XSmall),
         )
     }
     item {
@@ -392,9 +395,9 @@ private fun TrafficRow(key: String, count: TrafficCount, max: Long, group: Traff
     val label = remember(key, group) {
         if (group == TrafficGroup.Apps) TrafficLabels.appLabel(context, key) else TrafficLabels.nodeLabel(key)
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Large), verticalAlignment = Alignment.CenterVertically) {
         if (group == TrafficGroup.Apps) PackageIcon(key.takeIf(TrafficLabels::isPackage), size = 32.dp)
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     label,
@@ -424,8 +427,8 @@ private fun TrafficRow(key: String, count: TrafficCount, max: Long, group: Traff
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(RoundedCornerShape(3.dp))
+                    .height(Spacing.Small)
+                    .clip(Radius.ExtraSmallShape)
                     .background(ControlSurfaceColor),
             ) {
                 // One colored piece per route: proxied, direct, blocked ….
@@ -433,7 +436,7 @@ private fun TrafficRow(key: String, count: TrafficCount, max: Long, group: Traff
                     modifier = Modifier
                         .fillMaxWidth((count.total.toFloat() / max).coerceIn(0.01f, 1f))
                         .fillMaxHeight()
-                        .clip(RoundedCornerShape(3.dp)),
+                        .clip(Radius.ExtraSmallShape),
                     horizontalArrangement = Arrangement.spacedBy(1.dp),
                 ) {
                     (RouteOrder + NOT_SPLIT).forEach { route ->
@@ -463,9 +466,10 @@ private fun routeColor(route: String): Color = when (route) {
     "proxy" -> Primary
     "direct" -> Success
     "block" -> Error
-    "quic" -> Color(0xFFF59E0B)
+    "quic" -> Warning
+    // P2 wish: RouteDnsColor — no blue token exists in P1.
     "dns" -> Color(0xFF60A5FA)
-    "tailscale" -> Color(0xFF2DD4BF)
+    "tailscale" -> Secondary
     else -> TextSecondary.copy(alpha = 0.35f)
 }
 
@@ -482,8 +486,8 @@ private fun routeName(route: String): String = when (route) {
 
 @Composable
 private fun RouteLegendItem(route: String, value: String) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.size(8.dp).clip(RoundedCornerShape(2.dp)).background(routeColor(route)))
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.Small)) {
+        Box(Modifier.size(8.dp).clip(Radius.ExtraSmallShape).background(routeColor(route)))
         Text("${routeName(route)} $value", color = TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine)
     }
 }
@@ -495,7 +499,7 @@ private fun DailyBars(daily: List<Pair<String, TrafficCount>>) {
         modifier = Modifier
             .fillMaxWidth()
             .height(96.dp),
-        horizontalArrangement = Arrangement.spacedBy(if (daily.size > 10) 2.dp else 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.XSmall),
         verticalAlignment = Alignment.Bottom,
     ) {
         daily.forEach { (_, count) ->
@@ -503,12 +507,12 @@ private fun DailyBars(daily: List<Pair<String, TrafficCount>>) {
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight((count.total.toFloat() / max).coerceIn(0.02f, 1f))
-                    .clip(RoundedCornerShape(topStart = 3.dp, topEnd = 3.dp))
+                    .clip(RoundedCornerShape(topStart = Radius.ExtraSmall, topEnd = Radius.ExtraSmall))
                     .background(if (count.total > 0) Primary else ControlSurfaceColor),
             )
         }
     }
-    Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp)) {
+    Row(modifier = Modifier.fillMaxWidth().padding(top = Spacing.XSmall)) {
         Text(daily.first().first.drop(5), color = TextSecondary, fontSize = TypeScale.Tiny, modifier = Modifier.weight(1f))
         Text(daily.last().first.drop(5), color = TextSecondary, fontSize = TypeScale.Tiny)
     }

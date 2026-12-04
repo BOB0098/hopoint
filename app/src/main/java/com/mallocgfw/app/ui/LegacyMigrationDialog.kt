@@ -49,7 +49,7 @@ internal fun LegacyMigrationDialog(
         saveText = uiText("打开旧版导出", "Open old app", "Открыть старое"),
         dismissText = uiText("稍后", "Later", "Позже"),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
             LegacyMigration.steps().forEachIndexed { index, step ->
                 Text(
                     text = "${index + 1}. $step",
@@ -58,7 +58,7 @@ internal fun LegacyMigrationDialog(
                     lineHeight = TypeScale.BodyLine,
                 )
             }
-            Box(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), contentAlignment = Alignment.CenterStart) {
+            Box(modifier = Modifier.fillMaxWidth().padding(top = Spacing.XSmall), contentAlignment = Alignment.CenterStart) {
                 TextAction(
                     text = uiText("我已经有备份文件，直接导入", "I already have a backup file", "У меня уже есть файл копии"),
                     onClick = onImportBackup,

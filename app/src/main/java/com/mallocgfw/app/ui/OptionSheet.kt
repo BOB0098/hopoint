@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -82,27 +83,21 @@ internal fun <T> OptionSheet(
         sheetState = sheetState,
         containerColor = ModalSurfaceColor,
         scrimColor = ModalScrimColor,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            Box(
-                modifier = Modifier
-                    .padding(top = 10.dp, bottom = 6.dp)
-                    .size(width = 36.dp, height = 4.dp)
-                    .clip(CircleShape)
-                    .background(TextSecondary.copy(alpha = 0.35f)),
-            )
-        },
+        shape = RoundedCornerShape(topStart = Radius.XXLarge, topEnd = Radius.XXLarge),
+        // No custom dragHandle: the M3 sheet draws its own. (A hand-drawn
+        // handle used to duplicate it here.)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 20.dp),
+                .imePadding()
+                .padding(start = Spacing.XXLarge, end = Spacing.XXLarge, top = Spacing.Medium, bottom = Spacing.XXLarge),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Column(
-                modifier = Modifier.padding(start = 4.dp, bottom = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(start = Spacing.XSmall, bottom = Spacing.Small),
+                verticalArrangement = Arrangement.spacedBy(Spacing.XSmall),
             ) {
                 Text(
                     text = title,
@@ -142,7 +137,7 @@ private fun <T> OptionCard(
     actionStyle: Boolean,
     onClick: () -> Unit,
 ) {
-    val shape = RoundedCornerShape(18.dp)
+    val shape = Radius.LargeShape
     val background by animateColorAsState(
         if (selected) Primary.copy(alpha = 0.12f) else ControlSurfaceColor,
         label = "option-background",
@@ -158,7 +153,7 @@ private fun <T> OptionCard(
             .background(background)
             .border(1.5.dp, borderColor, shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 14.dp),
+            .padding(horizontal = Spacing.XLarge, vertical = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -166,7 +161,7 @@ private fun <T> OptionCard(
             option.emoji != null -> Box(
                 modifier = Modifier
                     .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(Radius.MediumShape)
                     .background(TextSecondary.copy(alpha = 0.12f)),
                 contentAlignment = Alignment.Center,
             ) {
@@ -175,7 +170,7 @@ private fun <T> OptionCard(
             option.icon != null -> Box(
                 modifier = Modifier
                     .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(Radius.MediumShape)
                     .background(option.iconTint.copy(alpha = if (IsLightTheme) 0.12f else 0.20f)),
                 contentAlignment = Alignment.Center,
             ) {
@@ -203,8 +198,8 @@ private fun <T> OptionCard(
             Icon(
                 Icons.AutoMirrored.Rounded.ArrowForwardIos,
                 contentDescription = null,
-                tint = TextSecondary.copy(alpha = 0.6f),
-                modifier = Modifier.size(13.dp),
+                tint = TextSecondary,
+                modifier = Modifier.size(16.dp),
             )
         } else {
             RadioMark(selected)
@@ -216,15 +211,15 @@ private fun <T> OptionCard(
 private fun RadioMark(selected: Boolean) {
     if (selected) {
         Box(
-            modifier = Modifier.size(22.dp).clip(CircleShape).background(Primary),
+            modifier = Modifier.size(24.dp).clip(CircleShape).background(Primary),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.Check, contentDescription = null, tint = ModalSurfaceColor, modifier = Modifier.size(15.dp))
+            Icon(Icons.Rounded.Check, contentDescription = null, tint = ModalSurfaceColor, modifier = Modifier.size(16.dp))
         }
     } else {
         Box(
             modifier = Modifier
-                .size(22.dp)
+                .size(24.dp)
                 .border(1.5.dp, TextSecondary.copy(alpha = 0.45f), CircleShape),
         )
     }

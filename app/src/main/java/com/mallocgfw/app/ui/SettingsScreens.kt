@@ -121,7 +121,10 @@ internal fun PerAppScreen(
     val language = LocalAppLanguage.current
     val context = LocalContext.current
     // Which presets are on this phone (visible through <queries> in the manifest).
-    var installedIds by remember { mutableStateOf(installedPackageIds(context, apps)) }
+    // Keyed on the app list (scan 3.34): a fresh list recomputes the set
+    // instead of serving the once-computed cache. The resume effect
+    // below still refreshes it for installs while backgrounded.
+    var installedIds by remember(apps) { mutableStateOf(installedPackageIds(context, apps)) }
     LifecycleResumeEffect(apps.size) {
         installedIds = installedPackageIds(context, apps)
         onPauseOrDispose { }
@@ -166,13 +169,13 @@ internal fun PerAppScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
-        item {
+        item(key = "perapp-topbar") {
             AppTopBar(title = "分应用代理", subtitle = "应用选择", onBack = onBack)
         }
         if (lockdownActive && (proxyMode == ProxyMode.PerApp || bypassMode)) {
-            item {
+            item(key = "perapp-lockdown") {
                 SurfaceCard {
                     Text(
                         text = uiText(
@@ -188,7 +191,7 @@ internal fun PerAppScreen(
             }
         }
         if (globalProxyEnabled && proxyMode == ProxyMode.PerApp) {
-            item {
+            item(key = "perapp-global-note") {
                 NoteBox(
                     text = uiText(
                         "全局代理模式下，所有应用都经过 VPN，下方的应用选择暂不生效；给应用单独指定的节点仍然有效。",
@@ -198,7 +201,7 @@ internal fun PerAppScreen(
                 )
             }
         }
-        item {
+        item(key = "perapp-mode") {
             // Two ways, at most one on: only the picked apps use the VPN, or all but the picked ones.
             SettingsGroup(title = "模式") {
                 SettingToggleRow(
@@ -209,7 +212,7 @@ internal fun PerAppScreen(
                         onModeChange(if (proxyMode == ProxyMode.PerApp) ProxyMode.Smart else ProxyMode.PerApp)
                     },
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 SettingToggleRow(
                     title = "选中的应用不走 VPN",
                     subtitle = "适合银行、支付和游戏等应用：选中的应用直接联网，其余应用照常代理。全局代理下也生效。",
@@ -221,10 +224,10 @@ internal fun PerAppScreen(
         // Only while connected with changes not yet applied: otherwise the next
         // connection picks them up and there is nothing to press.
         if (applyEnabled) {
-            item { PendingApplyCard(onApply = onApplyChanges) }
+            item(key = "perapp-apply") { PendingApplyCard(onApply = onApplyChanges) }
         }
         if (bypassMode) {
-            item {
+            item(key = "perapp-search-bypass") {
                 SearchField(
                     search = search,
                     placeholder = "搜索应用名称或分类…",
@@ -233,7 +236,7 @@ internal fun PerAppScreen(
             }
             bypassAppItems(launchableApps, bypassApps, search, onToggleBypassApp)
         } else {
-        item {
+        item(key = "perapp-search") {
             Box(modifier = listModifier) {
                 SearchField(
                     search = search,
@@ -242,12 +245,12 @@ internal fun PerAppScreen(
                 )
             }
         }
-        item {
+        item(key = "perapp-tabs") {
             Row(
                 modifier = listModifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
             ) {
                 val tabs = buildList {
                     if (installedIds.isNotEmpty()) add(PER_APP_TAB_INSTALLED to installedIds.size)
@@ -265,19 +268,21 @@ internal fun PerAppScreen(
                     }
                     ChoiceChip(text = "$label $count", selected = tab == id && normalizedSearch.isBlank(), onClick = { tab = id })
                 }
+                // Trailing peek (scan 3.41): the last tab can run past the edge.
+                Spacer(Modifier.width(Spacing.XLarge))
             }
         }
-        item {
+        item(key = "perapp-hint") {
             Row(
                 modifier = listModifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(Radius.MediumShape)
                     .background(Primary.copy(alpha = 0.10f))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = Spacing.Large, vertical = Spacing.Large),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
             ) {
-                Icon(Icons.Rounded.TouchApp, contentDescription = null, tint = Primary, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.TouchApp, contentDescription = null, tint = Primary, modifier = Modifier.size(IconSize.Standard))
                 Text(
                     text = uiText(
                         "点应用可单独选择节点；右侧开关决定是否代理。",
@@ -299,7 +304,7 @@ internal fun PerAppScreen(
             item(key = "header_$category") {
                 val allOn = sectionApps.all { it.enabled }
                 Row(
-                    modifier = listModifier.fillMaxWidth().padding(top = 4.dp),
+                    modifier = listModifier.fillMaxWidth().padding(top = Spacing.XSmall),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -331,14 +336,14 @@ internal fun PerAppScreen(
                         Row(
                             modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
                         ) {
                             GlassBadge(
                                 icon = Icons.Rounded.Apps,
                                 modifier = Modifier.size(44.dp),
-                                innerPadding = 10.dp,
+                                innerPadding = Spacing.Large,
                             )
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(Spacing.XSmall)) {
                                 Text(
                                     text = app.name,
                                     fontSize = TypeScale.ListTitle,
@@ -348,7 +353,7 @@ internal fun PerAppScreen(
                                 )
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
                                 ) {
                                     Text(
                                         text = if (installed) uiText("已安装") else uiText("未安装"),
@@ -363,7 +368,7 @@ internal fun PerAppScreen(
                                             .weight(1f, fill = false)
                                             .clip(CircleShape)
                                             .background(if (app.enabled) Primary.copy(alpha = 0.14f) else ControlSurfaceStrongColor)
-                                            .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                                            .padding(start = Spacing.Large, end = Spacing.XSmall, top = Spacing.XSmall, bottom = Spacing.XSmall),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
@@ -378,9 +383,9 @@ internal fun PerAppScreen(
                                         )
                                         Icon(
                                             Icons.Rounded.ChevronRight,
-                                            contentDescription = null,
+                                            contentDescription = uiText("选择节点", "Choose a node", "Выбрать узел"),
                                             tint = if (app.enabled) Primary else TextSecondary,
-                                            modifier = Modifier.size(16.dp),
+                                            modifier = Modifier.size(IconSize.Small),
                                         )
                                     }
                                 }
@@ -392,7 +397,7 @@ internal fun PerAppScreen(
             }
         }
         if (filteredApps.isEmpty()) {
-            item {
+            item(key = "perapp-empty") {
                 NoteBox(text = "没有匹配到应用。")
             }
         }
@@ -416,15 +421,15 @@ internal fun DiagnosticsScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
-        item {
+        item(key = "diag-topbar") {
             AppTopBar(title = "系统诊断", subtitle = "故障分析", onBack = onBack)
         }
         items(steps, key = { it.key }) { step ->
             DiagnosticCard(step = step)
         }
-        item {
+        item(key = "diag-actions") {
             ButtonRow(
                 primaryText = "重新测试",
                 onPrimary = onRerun,
@@ -434,7 +439,7 @@ internal fun DiagnosticsScreen(
                 onTertiary = onCopySummary,
             )
         }
-        item {
+        item(key = "diag-note") {
             NoteBox(
                 text = connectionStatus.diagnosticsSummary(),
             )
@@ -480,15 +485,15 @@ internal fun SettingsScreen(
     legacyVersion: String? = null,
     onOpenLegacyMigration: () -> Unit = {},
 ) {
-    var showAlwaysOnDialog by remember { mutableStateOf(false) }
-    var showSpeedTestDialog by remember { mutableStateOf(false) }
-    var showExportDialog by remember { mutableStateOf(false) }
-    var showDnsDialog by remember { mutableStateOf(false) }
-    var showLogLevelDialog by remember { mutableStateOf(false) }
-    var showLanguageDialog by remember { mutableStateOf(false) }
-    var showHeartbeatDialog by remember { mutableStateOf(false) }
-    var showMtuDialog by remember { mutableStateOf(false) }
-    var showQuickTileDialog by remember { mutableStateOf(false) }
+    var showAlwaysOnDialog by rememberSaveable { mutableStateOf(false) }
+    var showSpeedTestDialog by rememberSaveable { mutableStateOf(false) }
+    var showExportDialog by rememberSaveable { mutableStateOf(false) }
+    var showDnsDialog by rememberSaveable { mutableStateOf(false) }
+    var showLogLevelDialog by rememberSaveable { mutableStateOf(false) }
+    var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
+    var showHeartbeatDialog by rememberSaveable { mutableStateOf(false) }
+    var showMtuDialog by rememberSaveable { mutableStateOf(false) }
+    var showQuickTileDialog by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -496,17 +501,17 @@ internal fun SettingsScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
-        item {
+        item(key = "settings-topbar") {
             AppTopBar(title = uiText("设置"), subtitle = uiText("偏好与高级"), onBack = onBack)
         }
         if (!message.isNullOrBlank()) {
-            item {
+            item(key = "settings-message") {
                 NoteBox(text = message)
             }
         }
-        item {
+        item(key = "settings-language") {
             SettingsGroup(title = uiText("语言")) {
                 SettingActionRow(
                     title = uiText("界面语言"),
@@ -520,7 +525,7 @@ internal fun SettingsScreen(
                 )
             }
         }
-        item {
+        item(key = "settings-connection") {
             SettingsGroup(title = "连接设置") {
                 SettingToggleRow(
                     title = "启动后自动连接",
@@ -528,14 +533,14 @@ internal fun SettingsScreen(
                     checked = settings.autoConnectOnLaunch,
                     onToggle = { onAutoConnectChange(!settings.autoConnectOnLaunch) },
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 SettingToggleRow(
                     title = "断线自动重连",
                     subtitle = "断开后重连上次节点。",
                     checked = settings.autoReconnect,
                     onToggle = { onAutoReconnectChange(!settings.autoReconnect) },
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 SettingActionRow(
                     title = uiText("开机自动连接", "Connect on boot", "Подключение при загрузке"),
                     subtitle = uiText(
@@ -546,21 +551,21 @@ internal fun SettingsScreen(
                     actionText = uiText("设置", "Set up", "Настроить"),
                     onAction = { showAlwaysOnDialog = true },
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 SettingActionRow(
                     title = uiText("按 Wi-Fi 自动连接或断开", "Auto by Wi-Fi", "Авто по Wi-Fi"),
                     subtitle = wifiRulesSummary(),
                     actionText = uiText("设置", "Set up", "Настроить"),
                     onAction = onOpenWifiRules,
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 SettingActionRow(
                     title = "备用节点心跳",
                     subtitle = settings.heartbeatSummary(),
                     actionText = "设置",
                     onAction = { showHeartbeatDialog = true },
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 SettingActionRow(
                     title = uiText("下载测速", "Download test", "Проверка загрузки"),
                     subtitle = uiText(
@@ -571,21 +576,21 @@ internal fun SettingsScreen(
                     actionText = uiText("设置", "Set up", "Настроить"),
                     onAction = { showSpeedTestDialog = true },
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 SettingActionRow(
                     title = "VPN MTU",
                     subtitle = settings.vpnMtuSummary(),
                     actionText = "设置",
                     onAction = { showMtuDialog = true },
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 SettingToggleRow(
                     title = "允许 QUIC 走代理",
                     subtitle = "适合 Hysteria2、TUIC 节点。关闭时国外 QUIC 改用 TCP，更稳定。",
                     checked = settings.proxyQuicEnabled,
                     onToggle = { onProxyQuicChange(!settings.proxyQuicEnabled) },
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 SettingActionRow(
                     title = "快捷开关",
                     subtitle = "添加到系统下拉菜单。",
@@ -594,7 +599,7 @@ internal fun SettingsScreen(
                 )
             }
         }
-        item {
+        item(key = "settings-subscription") {
             SettingsGroup(title = "订阅与更新") {
                 SettingToggleRow(
                     title = "每日自动更新",
@@ -602,7 +607,7 @@ internal fun SettingsScreen(
                     checked = settings.dailyAutoUpdate,
                     onToggle = { onDailyAutoUpdateChange(!settings.dailyAutoUpdate) },
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 SettingActionRow(
                     title = "规则资源同步",
                     subtitle = if (syncInFlight) {
@@ -614,14 +619,14 @@ internal fun SettingsScreen(
                     onAction = onSyncNow,
                     actionEnabled = !syncInFlight,
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 SettingToggleRow(
                     title = "同步完成通知",
                     subtitle = "订阅和规则同步完成后，在通知栏提示结果。",
                     checked = settings.showUpdateNotifications,
                     onToggle = { onUpdateNotificationsChange(!settings.showUpdateNotifications) },
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 SettingToggleRow(
                     title = "订阅到期提醒",
                     subtitle = "订阅 3 天内到期或流量用了 90% 时，在通知栏提醒。",
@@ -630,7 +635,7 @@ internal fun SettingsScreen(
                 )
             }
         }
-        item {
+        item(key = "settings-backup") {
             SettingsGroup(title = uiText("备份与恢复", "Backup and restore", "Резервная копия")) {
                 SettingDualActionRow(
                     title = uiText("配置备份", "Settings backup", "Копия настроек"),
@@ -645,7 +650,7 @@ internal fun SettingsScreen(
                     onSecondaryAction = onImportBackup,
                 )
                 if (legacyVersion != null) {
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(Modifier.height(Spacing.Large))
                     SettingActionRow(
                         title = uiText("从旧版迁移", "Migrate from the old app", "Перенос из старого приложения"),
                         subtitle = uiText(
@@ -659,7 +664,7 @@ internal fun SettingsScreen(
                 }
             }
         }
-        item {
+        item(key = "settings-mcp") {
             SettingsGroup(title = uiText("AI 远程控制", "AI remote control", "Удалённое управление ИИ")) {
                 SettingActionRow(
                     title = uiText("AI 远程控制（MCP）", "AI remote control (MCP)", "Удалённое управление ИИ (MCP)"),
@@ -669,7 +674,7 @@ internal fun SettingsScreen(
                 )
             }
         }
-        item {
+        item(key = "settings-advanced") {
             SettingsGroup(title = "高级设置") {
                 SettingActionRow(
                     title = "自定义 DNS",
@@ -677,7 +682,7 @@ internal fun SettingsScreen(
                     actionText = "编辑",
                     onAction = { showDnsDialog = true },
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 SettingDualActionRow(
                     title = "日志级别",
                     subtitle = uiText("当前 ${settings.logLevel.displayName}。", "Current ${settings.logLevel.displayName}.", "Сейчас ${settings.logLevel.displayName}."),
@@ -686,7 +691,7 @@ internal fun SettingsScreen(
                     secondaryActionText = "查看",
                     onSecondaryAction = onViewLogs,
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 SettingInfoRow(
                     title = "核心资产",
                     subtitle = buildString {
@@ -706,7 +711,7 @@ internal fun SettingsScreen(
                 )
             }
         }
-        item {
+        item(key = "settings-about") {
             SettingsGroup(title = uiText("关于", "About", "О приложении")) {
                 SettingActionRow(
                     title = uiText("关于 $APP_BRAND_NAME", "About $APP_BRAND_NAME", "О $APP_BRAND_NAME"),
@@ -836,7 +841,7 @@ internal fun OpenSourceLicensesScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
         item {
             AppTopBar(title = "开源许可", subtitle = "Third-party notices", onBack = onBack)
@@ -922,13 +927,13 @@ internal fun UpdateScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
         item {
             AppTopBar(title = "检查更新", subtitle = "GitHub Release", onBack = onBack)
         }
         state.message?.takeIf { it.isNotBlank() }?.let { message ->
-            item {
+            item(key = "update-message") {
                 NoteBox(text = message)
             }
         }
@@ -990,7 +995,7 @@ private fun UpdateStatusContent(
         },
     )
     if (state.status == AppUpdateStatus.Downloading) {
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(Modifier.height(Spacing.Large))
         val total = state.totalBytes.takeIf { it > 0L } ?: state.info?.apkSizeBytes ?: 0L
         LinearProgressIndicator(
             progress = {
@@ -1003,7 +1008,7 @@ private fun UpdateStatusContent(
             modifier = Modifier.fillMaxWidth(),
             color = Primary,
         )
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(Modifier.height(Spacing.Medium))
         Text(
             text = "${formatByteCount(state.downloadedBytes)} / ${formatByteCount(total)}",
             color = TextSecondary,
@@ -1034,7 +1039,7 @@ private fun ReleaseNotes(
                 }
             },
         )
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(Modifier.height(Spacing.Large))
         SelectionContainer {
             Text(
                 text = info.body.ifBlank { emptyReleaseNotes },
@@ -1098,8 +1103,8 @@ private fun PendingApplyCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(CardRadius))
             .background(PendingBannerColor)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(Spacing.PageMargin),
+        verticalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
         Text(
             text = title,
@@ -1134,7 +1139,7 @@ internal fun MediaRoutingScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
         item {
             AppTopBar(title = "流媒体分流", subtitle = "按服务指定出口", onBack = onBack)
@@ -1170,7 +1175,7 @@ internal fun MediaRoutingScreen(
         val connected = connectionStatus == ConnectionStatus.Connected
         val retryable = enabled && unappliedServiceIds.isNotEmpty()
         if (connected && hasPendingChanges) {
-            item { PendingApplyCard(onApply = onApplyChanges) }
+            item(key = "media-apply") { PendingApplyCard(onApply = onApplyChanges) }
         } else if (connected && retryable) {
             item {
                 PendingApplyCard(
@@ -1194,7 +1199,7 @@ internal fun MediaRoutingScreen(
                     modifier = listModifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
                 ) {
                     ChoiceChip(
                         text = "${uiText("全部", "All", "Все")} ${services.size}",
@@ -1211,8 +1216,10 @@ internal fun MediaRoutingScreen(
                             )
                         }
                     }
+                    // Trailing peek (scan 3.41): the last region can run past the edge.
+                    Spacer(Modifier.width(Spacing.XLarge))
                 }
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 shown.forEachIndexed { index, service ->
                     MediaRoutingServiceRow(
                         modifier = listModifier,
@@ -1227,7 +1234,7 @@ internal fun MediaRoutingScreen(
                         onClick = { onOpenService(service.id) },
                     )
                     if (index != shown.lastIndex) {
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(Modifier.height(Spacing.Large))
                     }
                 }
             }
@@ -1272,7 +1279,7 @@ internal fun MediaRoutingNodePickerScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
         item {
             AppTopBar(
@@ -1298,7 +1305,7 @@ internal fun MediaRoutingNodePickerScreen(
         }
         item {
             SettingsGroup(title = uiText("基本", "Basics", "Основное")) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                     MediaRoutingNodeRow(
                         title = uiText("默认节点", "Default node", "Узел по умолчанию"),
                         subtitle = currentServer?.name?.let { uiText("当前：$it", "Now: $it", "Сейчас: $it") } ?: uiText("当前还没有选中线路"),
@@ -1323,7 +1330,7 @@ internal fun MediaRoutingNodePickerScreen(
                 if (sections.isEmpty()) {
                     Text(uiText("当前还没有 Local 或订阅节点可选。"), color = TextSecondary)
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                         sections.forEach { section ->
                             MediaRoutingGroupCard(
                                 section = section,
@@ -1377,7 +1384,7 @@ internal fun PerAppNodePickerScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
         item {
             AppTopBar(title = app?.name ?: uiText("选择节点"), subtitle = uiText("分应用代理", "Per-app proxy", "Прокси по приложениям"), onBack = onBack)
@@ -1394,7 +1401,7 @@ internal fun PerAppNodePickerScreen(
         }
         item {
             SettingsGroup(title = uiText("基本", "Basics", "Основное")) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                     MediaRoutingNodeRow(
                         title = uiText("默认节点", "Default node", "Узел по умолчанию"),
                         subtitle = currentServer?.name?.let { uiText("当前：$it", "Now: $it", "Сейчас: $it") } ?: uiText("当前还没有选中线路"),
@@ -1415,7 +1422,7 @@ internal fun PerAppNodePickerScreen(
                 if (sections.isEmpty()) {
                     Text(uiText("当前还没有 Local 或订阅节点可选。"), color = TextSecondary)
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                         sections.forEach { section ->
                             MediaRoutingGroupCard(
                                 section = section,
@@ -1451,7 +1458,7 @@ internal fun MediaRoutingGroupCard(
     onToggleGroup: () -> Unit,
     onSelectServer: (String) -> Unit,
 ) {
-    val headerShape = RoundedCornerShape(24.dp)
+    val headerShape = Radius.XXLargeShape
     val interactionSource = remember { MutableInteractionSource() }
     SurfaceCard {
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -1478,7 +1485,7 @@ internal fun MediaRoutingGroupCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
                     ) {
                         StatusPill(
                             text = if (section.group.type == ServerGroupType.Subscription) "订阅" else "Local",
@@ -1499,7 +1506,7 @@ internal fun MediaRoutingGroupCard(
                     Text(
                         text = uiText("${section.servers.size} 个节点"),
                         color = TextSecondary,
-                        modifier = Modifier.padding(top = 8.dp),
+                        modifier = Modifier.padding(top = Spacing.Medium),
                     )
                 }
                 Icon(
@@ -1511,8 +1518,8 @@ internal fun MediaRoutingGroupCard(
         }
 
         if (expanded) {
-            Spacer(modifier = Modifier.height(14.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Spacer(Modifier.height(Spacing.Large))
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                 section.servers.forEach { node ->
                     MediaRoutingNodeRow(
                         title = node.name,
@@ -1539,7 +1546,7 @@ internal fun LogViewerScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
         item {
             AppTopBar(

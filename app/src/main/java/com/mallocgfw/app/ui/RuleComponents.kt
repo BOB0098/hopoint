@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -64,7 +65,7 @@ internal fun RuleSourceSectionHeader(
     title: String,
     subtitle: String,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
         Text(
             text = uiText(title),
             fontSize = TypeScale.CardTitle,
@@ -101,9 +102,10 @@ internal fun RuleSourceCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
+            .heightIn(min = TouchTarget.Min)
+            .padding(start = Spacing.PageMargin, end = Spacing.Large, top = Spacing.Large, bottom = Spacing.Large),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -124,7 +126,6 @@ internal fun RuleSourceCard(
                         lineHeight = TypeScale.TinyLine,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 1.dp),
                     )
                 }
             }
@@ -162,7 +163,6 @@ internal fun RuleSourceCard(
                 lineHeight = TypeScale.TinyLine,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 1.dp),
             )
         }
         if ((updating || problem) && !geoData) {
@@ -202,6 +202,8 @@ internal fun EmptyRulesCard() {
             color = TextSecondary,
             fontSize = TypeScale.Meta,
             lineHeight = TypeScale.MetaLine,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -214,9 +216,9 @@ internal fun AddRuleFab(
     androidx.compose.material3.Surface(
         shape = CircleShape,
         color = Primary,
-        shadowElevation = 6.dp,
+        shadowElevation = Elevation.Raised,
         modifier = modifier
-            .size(56.dp)
+            .size(ButtonHeight.Large)
             .clip(CircleShape)
             .clickable(onClick = onClick),
     ) {

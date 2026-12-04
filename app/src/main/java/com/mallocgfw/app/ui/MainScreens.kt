@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -12,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -74,6 +76,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -116,29 +119,6 @@ internal fun HomeScreen(
     onOpenImport: () -> Unit,
 ) {
     val currentRouteHint = currentServer?.ssrCompatibilityLabel()
-    val liveDurationMs by produceState(
-        initialValue = 0L,
-        key1 = connectionStatus,
-        key2 = vpnSnapshot.connectedAtMs,
-    ) {
-        val connectedAt = vpnSnapshot.connectedAtMs
-        if (connectedAt == null || (connectionStatus != ConnectionStatus.Connected &&
-                connectionStatus != ConnectionStatus.Disconnecting)
-        ) {
-            value = 0L
-            return@produceState
-        }
-        while (true) {
-            value = (System.currentTimeMillis() - connectedAt).coerceAtLeast(0L)
-            delay(1000)
-        }
-    }
-    val durationValue = when (connectionStatus) {
-        ConnectionStatus.Connected,
-        ConnectionStatus.Disconnecting -> formatDuration(liveDurationMs)
-        ConnectionStatus.Connecting -> "00:00:00"
-        ConnectionStatus.Disconnected -> "--:--:--"
-    }
     val speedTestTimeoutSubtitle = if (currentRouteHint != null) {
         uiText("连接可用可忽略", "Usable connection", "Соединение работает")
     } else {
@@ -207,13 +187,13 @@ internal fun HomeScreen(
             .padding(padding),
         state = listState,
         contentPadding = mainScreenPadding(),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
     ) {
         item(key = "home-connect") {
             ConnectHero(
                 connectionStatus = connectionStatus,
                 proxyMode = proxyMode,
-                durationValue = durationValue,
+                connectedAtMs = vpnSnapshot.connectedAtMs,
                 onToggleConnection = onToggleConnection,
             )
         }
@@ -222,18 +202,19 @@ internal fun HomeScreen(
                 // Eases in on connect: fades in while settling down from just
                 // above and growing to full size; the node card below slides
                 // down to make room (animateItem), and it fades out on disconnect.
+                // Runs once per entering composition (i.e. per connect) —
+                // keyed on the connection state, with no start delay.
                 val appear = remember { Animatable(0f) }
-                LaunchedEffect(Unit) {
-                    // Let the node card start moving first, so the two never overlap.
-                    delay(100)
-                    appear.animateTo(1f, spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessLow))
+                val appearSpec = motionSpring<Float>(dampingRatio = 0.82f, stiffness = Spring.StiffnessLow)
+                LaunchedEffect(connectionStatus) {
+                    appear.animateTo(1f, appearSpec)
                 }
                 Box(
                     modifier = Modifier
                         .animateItem(
                             fadeInSpec = null,
                             placementSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                            fadeOutSpec = tween(durationMillis = 220),
+                            fadeOutSpec = motionSpec(220, MotionEasing.Exit),
                         )
                         .graphicsLayer {
                             val p = appear.value
@@ -259,7 +240,7 @@ internal fun HomeScreen(
         item(key = "home-current-node-card") {
             Column(
                 modifier = Modifier.animateItem(placementSpec = spring(stiffness = Spring.StiffnessMediumLow)),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(Spacing.Medium),
             ) {
                 SectionLabel("当前节点")
                 pendingServer?.let { server ->
@@ -283,7 +264,7 @@ internal fun HomeScreen(
 private fun ConnectHero(
     connectionStatus: ConnectionStatus,
     proxyMode: ProxyMode,
-    durationValue: String,
+    connectedAtMs: Long?,
     onToggleConnection: () -> Unit,
 ) {
     val busy = connectionStatus == ConnectionStatus.Connecting ||
@@ -291,20 +272,22 @@ private fun ConnectHero(
     val connected = connectionStatus == ConnectionStatus.Connected
     val haloScale by animateFloatAsState(
         targetValue = if (connected) 1f else 0.82f,
-        animationSpec = tween(durationMillis = 420),
+        animationSpec = motionSpec(MotionDuration.Page),
         label = "connect-halo",
     )
     // Backdrop: a faint glow and two hairline rings, a touch stronger when
     // connected, plus one slow ripple then. Kept quiet so the button leads.
+    // Under reduced motion the ripple does not run; the static halo and
+    // glow still show the connected state.
     val glowAlpha by animateFloatAsState(
         targetValue = when {
             connected -> if (IsLightTheme) 0.16f else 0.20f
             else -> if (IsLightTheme) 0.09f else 0.10f
         },
-        animationSpec = tween(durationMillis = 420),
+        animationSpec = motionSpec(MotionDuration.Page),
         label = "connect-glow",
     )
-    val ripple = if (connected) {
+    val ripple = if (connected && infiniteAnimationsEnabled()) {
         rememberInfiniteTransition(label = "connect-ripple").animateFloat(
             initialValue = 0f,
             targetValue = 1f,
@@ -318,78 +301,88 @@ private fun ConnectHero(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 30.dp, bottom = 6.dp),
+            .padding(top = Spacing.XXXLarge, bottom = Spacing.Small),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box(
-            modifier = Modifier
-                .size(212.dp)
-                .drawBehind {
-                    val glowRadius = 150.dp.toPx()
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(accent.copy(alpha = glowAlpha), Color.Transparent),
-                            center = center,
-                            radius = glowRadius,
-                        ),
-                        radius = glowRadius,
-                    )
-                    val hairline = 1.dp.toPx()
-                    drawCircle(accent.copy(alpha = glowAlpha * 0.9f), radius = 116.dp.toPx(), style = Stroke(hairline))
-                    drawCircle(accent.copy(alpha = glowAlpha * 0.5f), radius = 130.dp.toPx(), style = Stroke(hairline))
-                    if (ripple != null) {
-                        val radius = 84.dp.toPx() + (130.dp.toPx() - 84.dp.toPx()) * ripple
-                        drawCircle(
-                            accent.copy(alpha = 0.35f * (1f - ripple)),
-                            radius = radius,
-                            style = Stroke(1.5.dp.toPx()),
-                        )
-                    }
-                },
+        // The hero scales with the available width (adaptive §1): full
+        // size on phones, shrunk on a 320.dp-wide screen instead of
+        // crowding the first viewport. 160/212 is kept as a fraction.
+        BoxWithConstraints(
+            modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
+            val heroSize = minOf(maxWidth * 0.62f, 212.dp)
+            val heroScale = heroSize / 212.dp
             Box(
                 modifier = Modifier
-                    .size(212.dp)
-                    .scale(haloScale)
-                    .clip(CircleShape)
-                    .background(Primary.copy(alpha = if (connected) 0.12f else 0.06f)),
-            )
-            if (busy) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(176.dp),
-                    color = Primary,
-                    trackColor = Primary.copy(alpha = 0.12f),
-                    strokeWidth = 3.dp,
-                )
-            }
-            // A soft top-to-bottom gradient instead of a flat face.
-            val face = when {
-                connected -> Brush.linearGradient(listOf(Secondary, PrimaryStrong))
-                IsLightTheme -> Brush.verticalGradient(listOf(Color.White, Color(0xFFEFEBFF)))
-                else -> Brush.verticalGradient(listOf(SurfaceHigh, SurfaceTone))
-            }
-            Surface(
-                shape = CircleShape,
-                color = Color.Transparent,
-                shadowElevation = if (connected || !IsLightTheme) 0.dp else 8.dp,
-                border = if (connected) null else BorderStroke(1.dp, Primary.copy(alpha = if (IsLightTheme) 0.14f else 0.22f)),
-                modifier = Modifier
-                    .size(160.dp)
-                    .clip(CircleShape)
-                    .clickable(enabled = !busy, onClick = onToggleConnection),
+                    .size(heroSize)
+                    .drawBehind {
+                        val glowRadius = 150.dp.toPx() * heroScale
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(accent.copy(alpha = glowAlpha), Color.Transparent),
+                                center = center,
+                                radius = glowRadius,
+                            ),
+                            radius = glowRadius,
+                        )
+                        val hairline = 1.dp.toPx()
+                        drawCircle(accent.copy(alpha = glowAlpha * 0.9f), radius = 116.dp.toPx() * heroScale, style = Stroke(hairline))
+                        drawCircle(accent.copy(alpha = glowAlpha * 0.5f), radius = 130.dp.toPx() * heroScale, style = Stroke(hairline))
+                        if (ripple != null) {
+                            val radius = (84.dp.toPx() + (130.dp.toPx() - 84.dp.toPx()) * ripple) * heroScale
+                            drawCircle(
+                                accent.copy(alpha = 0.35f * (1f - ripple)),
+                                radius = radius,
+                                style = Stroke(1.5.dp.toPx()),
+                            )
+                        }
+                    },
+                contentAlignment = Alignment.Center,
             ) {
-                Box(modifier = Modifier.fillMaxSize().background(face), contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.PowerSettingsNew,
-                        contentDescription = uiText(if (connected) "断开连接" else "连接"),
-                        tint = if (connected) AccentContentColor else Primary,
-                        modifier = Modifier.size(64.dp),
+                Box(
+                    modifier = Modifier
+                        .size(heroSize)
+                        .scale(haloScale)
+                        .clip(CircleShape)
+                        .background(Primary.copy(alpha = if (connected) 0.12f else 0.06f)),
+                )
+                if (busy) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(heroSize * 0.83f),
+                        color = Primary,
+                        trackColor = Primary.copy(alpha = 0.12f),
+                        strokeWidth = 3.dp,
                     )
+                }
+                // A soft top-to-bottom gradient instead of a flat face.
+                // Disconnected uses the same neutral surface gradient in
+                // both themes (was a leftover lavender gradient in light).
+                val face = when {
+                    connected -> Brush.linearGradient(listOf(Secondary, PrimaryStrong))
+                    else -> Brush.verticalGradient(listOf(SurfaceHigh, SurfaceTone))
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = Color.Transparent,
+                    shadowElevation = if (connected || !IsLightTheme) 0.dp else 8.dp,
+                    border = if (connected) null else BorderStroke(1.dp, Primary.copy(alpha = if (IsLightTheme) 0.14f else 0.22f)),
+                    modifier = Modifier
+                        .size(heroSize * 0.75f)
+                        .clip(CircleShape)
+                        .clickable(enabled = !busy, onClick = onToggleConnection),
+                ) {
+                    Box(modifier = Modifier.fillMaxSize().background(face), contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.PowerSettingsNew,
+                            contentDescription = uiText(if (connected) "断开连接" else "连接"),
+                            tint = if (connected) AccentContentColor else Primary,
+                            modifier = Modifier.size(heroSize * 0.30f),
+                        )
+                    }
                 }
             }
         }
-        Spacer(modifier = Modifier.height(26.dp))
         Text(
             text = uiText(
                 when (connectionStatus) {
@@ -403,19 +396,53 @@ private fun ConnectHero(
             fontSize = TypeScale.Hero,
             lineHeight = TypeScale.HeroLine,
             fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(top = Spacing.XLarge),
         )
-        Spacer(modifier = Modifier.height(4.dp))
-        Text(
-            text = if (connected) {
-                "$durationValue · ${uiText(proxyModeText(proxyMode))}"
-            } else {
-                uiText("轻触按钮开始连接", "Tap to connect")
-            },
-            color = TextSecondary,
-            fontSize = TypeScale.Body,
-            lineHeight = TypeScale.BodyLine,
+        ConnectionSubtitle(
+            connectionStatus = connectionStatus,
+            proxyMode = proxyMode,
+            connectedAtMs = connectedAtMs,
         )
     }
+}
+
+/** The hero subtitle. Owns the connected-duration ticker so the 1s tick
+ * recomposes only this Text, not the whole HomeScreen (scan 1.1). */
+@Composable
+private fun ConnectionSubtitle(
+    connectionStatus: ConnectionStatus,
+    proxyMode: ProxyMode,
+    connectedAtMs: Long?,
+) {
+    val liveDurationMs by produceState(
+        initialValue = 0L,
+        key1 = connectionStatus,
+        key2 = connectedAtMs,
+    ) {
+        val connectedAt = connectedAtMs
+        if (connectedAt == null || (connectionStatus != ConnectionStatus.Connected &&
+                connectionStatus != ConnectionStatus.Disconnecting)
+        ) {
+            value = 0L
+            return@produceState
+        }
+        while (true) {
+            value = (System.currentTimeMillis() - connectedAt).coerceAtLeast(0L)
+            delay(1000)
+        }
+    }
+    val connected = connectionStatus == ConnectionStatus.Connected
+    Text(
+        text = if (connected) {
+            "${formatDuration(liveDurationMs)} · ${uiText(proxyModeText(proxyMode))}"
+        } else {
+            uiText("轻触按钮开始连接", "Tap to connect")
+        },
+        color = TextSecondary,
+        fontSize = TypeScale.Body,
+        lineHeight = TypeScale.BodyLine,
+        modifier = Modifier.padding(top = Spacing.XSmall),
+    )
 }
 
 @Composable
@@ -437,12 +464,14 @@ private fun HomeStatsCard(
                 label = "下载",
                 value = uiText(downloadRate),
                 subtitle = downloadSubtitle,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = Spacing.XLarge),
             )
             Box(
                 modifier = Modifier
                     .height(40.dp)
-                    .width(0.6.dp)
+                    .width(1.dp)
                     .background(DividerColor),
             )
             StatCell(
@@ -452,7 +481,7 @@ private fun HomeStatsCard(
                 subtitle = uploadSubtitle,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = 16.dp),
+                    .padding(start = Spacing.XLarge),
             )
             CompactIconAction(
                 icon = Icons.Rounded.Sync,
@@ -473,7 +502,8 @@ private fun StatCell(
 ) {
     Column(modifier = modifier) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(14.dp))
+            // Decorative: the label text beside it carries the meaning.
+            Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(IconSize.Small))
             Eyebrow(label)
         }
         Text(
@@ -521,9 +551,9 @@ private fun CurrentNodeCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onOpenServers)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = Spacing.XLarge, vertical = Spacing.ContentPadding),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
         ) {
             NodeAvatar(server = server)
             Column(modifier = Modifier.weight(1f)) {
@@ -555,12 +585,14 @@ private fun CurrentNodeCard(
             LatencyText(latencyMs = server.latencyMs, testing = latencyTesting)
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+                // Decorative: the row itself is the action; the chevron only
+                // shows that it opens the node list.
                 contentDescription = null,
-                tint = TextSecondary.copy(alpha = 0.6f),
-                modifier = Modifier.size(13.dp),
+                tint = TextSecondary,
+                modifier = Modifier.size(IconSize.Small),
             )
         }
-        GroupDivider(startIndent = 16.dp)
+        GroupDivider(startIndent = Spacing.XLarge)
         Row(modifier = Modifier.fillMaxWidth()) {
             NodeQuickAction(
                 text = if (latencyTesting) "测速中…" else "测速",
@@ -594,12 +626,14 @@ private fun NodeQuickAction(
     Row(
         modifier = modifier
             .clickable(onClick = onClick)
-            .padding(vertical = 12.dp),
+            .heightIn(min = TouchTarget.Min)
+            .padding(vertical = Spacing.ContentPadding),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(17.dp))
-        Spacer(modifier = Modifier.width(6.dp))
+        // Decorative: the action text beside it is the accessible name.
+        Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(IconSize.Small))
+        Spacer(modifier = Modifier.width(Spacing.Small))
         Text(
             text = uiText(text),
             color = TextPrimary,
@@ -702,9 +736,14 @@ internal fun ServersScreen(
     /** Nodes hidden because the bundled core can't run them (saved by an older build). */
     unsupportedCount: Int = 0,
 ) {
-    var pendingDeleteServer by remember { mutableStateOf<ServerNode?>(null) }
-    var pendingDeleteGroup by remember { mutableStateOf<ServerGroup?>(null) }
-    var pendingDownloadSection by remember { mutableStateOf<ServerSection?>(null) }
+    // Dialog targets survive rotation: only the ids are saved, the
+    // objects are resolved back from the current sections (scan 1.13).
+    var pendingDeleteServerId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDeleteGroupId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDownloadGroupId by rememberSaveable { mutableStateOf<String?>(null) }
+    val pendingDeleteServer = sections.flatMap { it.servers }.firstOrNull { it.id == pendingDeleteServerId }
+    val pendingDeleteGroup = sections.map { it.group }.firstOrNull { it.id == pendingDeleteGroupId }
+    val pendingDownloadSection = sections.firstOrNull { it.group.id == pendingDownloadGroupId }
 
     LazyColumn(
         modifier = Modifier
@@ -712,22 +751,47 @@ internal fun ServersScreen(
             .padding(padding),
         state = listState,
         contentPadding = mainScreenPadding(),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
     ) {
-        item {
+        item(key = "servers-auto-select") {
             AutoSelectCard(settings = autoSelect, onOpen = onOpenAutoSelect)
         }
-        item {
+        item(key = "servers-search") {
             SearchField(search = search, placeholder = "搜索节点", onValueChange = onSearchChange)
         }
-        item {
+        item(key = "servers-filter") {
             FilterRow(
                 filter = filter,
                 onFilterChange = onFilterChange,
             )
         }
+        if (sections.isEmpty() && search.isBlank() && filter == "all") {
+            item(key = "servers-empty") {
+                SurfaceCard {
+                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.TightGap)) {
+                        Text(
+                            text = uiText("暂无节点", "No nodes yet", "Пока нет узлов"),
+                            color = TextPrimary,
+                            fontSize = TypeScale.CardTitle,
+                            lineHeight = TypeScale.CardTitleLine,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        Text(
+                            text = uiText(
+                                "导入订阅或手动添加节点后，这里会列出全部线路。",
+                                "Import a subscription or add a node manually and it will show up here.",
+                                "Импортируйте подписку или добавьте узел вручную — он появится здесь.",
+                            ),
+                            color = TextSecondary,
+                            fontSize = TypeScale.Meta,
+                            lineHeight = TypeScale.MetaLine,
+                        )
+                    }
+                }
+            }
+        }
         if (unsupportedCount > 0) {
-            item {
+            item(key = "servers-unsupported") {
                 // Said out loud: these nodes exist, are kept, and can't run here.
                 SurfaceCard {
                     Text(
@@ -755,14 +819,14 @@ internal fun ServersScreen(
                 latencyTestingIds = latencyTestingIds,
                 onTestLatency = onTestLatency,
                 onTestGroupLatency = onTestGroupLatency,
-                onDeleteServer = { pendingDeleteServer = it },
-                onDeleteGroup = { pendingDeleteGroup = it },
+                onDeleteServer = { pendingDeleteServerId = it.id },
+                onDeleteGroup = { pendingDeleteGroupId = it.id },
                 refreshing = refreshingGroupIds.contains(section.group.id),
                 onRefreshGroup = { onRefreshSubscriptionGroup(section.group.id) },
                 onCreateLocalNode = onCreateLocalNode,
                 downloadTestingIds = downloadTestingIds,
                 downloadProgress = downloadProgress.takeIf { downloadGroupId == section.group.id },
-                onTestGroupDownload = { pendingDownloadSection = section },
+                onTestGroupDownload = { pendingDownloadGroupId = section.group.id },
                 onStopGroupDownload = onStopGroupDownload,
             )
         }
@@ -778,9 +842,9 @@ internal fun ServersScreen(
             confirmText = "删除",
             onConfirm = {
                 onDeleteServer(server.id)
-                pendingDeleteServer = null
+                pendingDeleteServerId = null
             },
-            onDismiss = { pendingDeleteServer = null },
+            onDismiss = { pendingDeleteServerId = null },
         )
     }
 
@@ -788,9 +852,9 @@ internal fun ServersScreen(
         GroupDownloadDialog(
             section = section,
             sizeMb = speedTestSizeMb,
-            onDismiss = { pendingDownloadSection = null },
+            onDismiss = { pendingDownloadGroupId = null },
             onStart = { ids ->
-                pendingDownloadSection = null
+                pendingDownloadGroupId = null
                 onTestGroupDownload(section.group.id, ids)
             },
         )
@@ -806,9 +870,9 @@ internal fun ServersScreen(
             confirmText = "删除",
             onConfirm = {
                 onDeleteSubscriptionGroup(group.id)
-                pendingDeleteGroup = null
+                pendingDeleteGroupId = null
             },
-            onDismiss = { pendingDeleteGroup = null },
+            onDismiss = { pendingDeleteGroupId = null },
         )
     }
 }
@@ -838,10 +902,11 @@ internal fun NodeDetailScreen(
     onTestDownload: () -> Unit = {},
     downloadTesting: Boolean = false,
 ) {
-    var showDeleteNodeDialog by remember { mutableStateOf(false) }
-    var showDeleteGroupDialog by remember { mutableStateOf(false) }
-    var showAllParameters by remember { mutableStateOf(false) }
-    var showShareDialog by remember { mutableStateOf(false) }
+    // Dialog/expand state survives rotation (scan 1.13).
+    var showDeleteNodeDialog by rememberSaveable { mutableStateOf(false) }
+    var showDeleteGroupDialog by rememberSaveable { mutableStateOf(false) }
+    var showAllParameters by rememberSaveable { mutableStateOf(false) }
+    var showShareDialog by rememberSaveable { mutableStateOf(false) }
     val isActiveServer = server?.id != null && server.id == activeServerId
     val parameterRows = remember(server?.id, server?.outboundJson, server?.rawUri) {
         server?.let(::buildNodeParameterRows).orEmpty()
@@ -859,18 +924,21 @@ internal fun NodeDetailScreen(
         }
     val fallbackSelectionEnabled = canSelectFallback && fallbackUnsupportedMessage == null
 
+    // Sections are labelled (SectionLabel) with 24.dp between sections
+    // and 12.dp within: the 12.dp spacedBy plus the 12.dp top padding on
+    // each label adds up to the 24.dp section gap (scan 1.12).
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
     ) {
-        item {
+        item(key = "detail-top-bar") {
             AppTopBar(title = "节点详情", subtitle = "线路信息", onBack = onBack)
         }
-        item {
+        item(key = "detail-header") {
             ScreenHeader(
                 title = server?.name ?: "暂无节点",
                 subtitle = server?.description ?: "当前没有可查看的节点信息。",
@@ -878,7 +946,10 @@ internal fun NodeDetailScreen(
         }
         val showPreProxyRow = canSelectPreProxy || preProxyUnsupported
         if (server != null && (showPreProxyRow || canSelectFallback)) {
-            item {
+            item(key = "detail-routing-label") {
+                SectionLabel("连接设置", modifier = Modifier.padding(top = Spacing.ContentPadding))
+            }
+            item(key = "detail-routing") {
                 GroupedCard {
                     if (canSelectPreProxy) {
                         ListRow(
@@ -914,7 +985,10 @@ internal fun NodeDetailScreen(
                 }
             }
         }
-        item {
+        item(key = "detail-status-label") {
+            SectionLabel("连接状态", modifier = Modifier.padding(top = Spacing.ContentPadding))
+        }
+        item(key = "detail-status") {
             SurfaceCard {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -956,7 +1030,7 @@ internal fun NodeDetailScreen(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(Spacing.XLarge))
                 TwoColumnInfoGrid(
                     items = listOf(
                         "协议" to (server?.protocol ?: "--"),
@@ -968,14 +1042,17 @@ internal fun NodeDetailScreen(
                 )
             }
         }
-        item {
+        item(key = "detail-info-label") {
+            SectionLabel("节点信息", modifier = Modifier.padding(top = Spacing.ContentPadding))
+        }
+        item(key = "detail-info") {
             SurfaceCard {
                 DetailRow(
                     label = "接入地址",
                     value = server?.address ?: "暂无",
                     trailing = uiText("端口 ${server?.port ?: "--"}", "Port ${server?.port ?: "--"}", "Порт ${server?.port ?: "--"}"),
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(Spacing.ContentPadding))
                 DetailRow(
                     label = "订阅来源",
                     value = server?.subscription?.let { uiText(it) } ?: uiText("未导入"),
@@ -984,7 +1061,7 @@ internal fun NodeDetailScreen(
             }
         }
         if (parameterRows.isNotEmpty()) {
-            item {
+            item(key = "detail-params") {
                 // Raw parameters are long; keep them folded until asked for.
                 GroupedCard {
                     ListRow(
@@ -995,6 +1072,8 @@ internal fun NodeDetailScreen(
                         trailing = {
                             Icon(
                                 imageVector = if (showAllParameters) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                // Decorative: the row itself toggles, and the
+                                // title carries the action.
                                 contentDescription = null,
                                 tint = TextSecondary,
                             )
@@ -1003,8 +1082,8 @@ internal fun NodeDetailScreen(
                     if (showAllParameters) {
                         GroupDivider()
                         Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                            modifier = Modifier.padding(Spacing.XLarge),
+                            verticalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
                         ) {
                             parameterRows.forEach { entry ->
                                 // Values are raw config data; only the security label is a display word.
@@ -1018,7 +1097,10 @@ internal fun NodeDetailScreen(
                 }
             }
         }
-        item {
+        item(key = "detail-actions-label") {
+            SectionLabel("操作", modifier = Modifier.padding(top = Spacing.ContentPadding))
+        }
+        item(key = "detail-actions") {
             ButtonRow(
                 primaryText = when {
                     server == null -> "返回线路页"
@@ -1044,14 +1126,14 @@ internal fun NodeDetailScreen(
             )
         }
         if (server != null) {
-            item {
+            item(key = "detail-download") {
                 CompactOutlinedActionButton(
                     text = if (downloadTesting) uiText("下载测速中…", "Testing download…", "Проверка загрузки…") else uiText("测下载速度", "Test download speed", "Проверить загрузку"),
                     onClick = { if (!downloadTesting) onTestDownload() },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
-            item {
+            item(key = "detail-share") {
                 CompactOutlinedActionButton(
                     text = uiText("分享节点", "Share node", "Поделиться узлом"),
                     onClick = { showShareDialog = true },
@@ -1060,7 +1142,7 @@ internal fun NodeDetailScreen(
             }
         }
         if (server != null && group?.type == ServerGroupType.Local) {
-            item {
+            item(key = "detail-delete") {
                 CompactOutlinedActionButton(
                     text = "删除节点",
                     onClick = { showDeleteNodeDialog = true },
@@ -1069,7 +1151,7 @@ internal fun NodeDetailScreen(
             }
         }
         if (!runtimeMessage.isNullOrBlank() && runtimeMessage != "官方 Xray 内核已就绪") {
-            item {
+            item(key = "detail-note") {
                 NoteBox(text = runtimeMessage)
             }
         }
@@ -1171,7 +1253,7 @@ internal fun PreProxyNodePickerScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
         item {
             AppTopBar(
@@ -1202,7 +1284,7 @@ internal fun PreProxyNodePickerScreen(
                 if (candidates.isEmpty()) {
                     Text(uiText(emptyListText), color = TextSecondary)
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.ContentPadding)) {
                         candidates.forEach { node ->
                             MediaRoutingNodeRow(
                                 title = node.name,
@@ -1230,7 +1312,8 @@ private fun GroupDownloadDialog(
     val all = section.servers
     val byLatency = all.filter { it.latencyMs > 0 && it.stable }.sortedBy { it.latencyMs }.take(10)
     val favorites = all.filter { it.favorite }
-    var choice by remember { mutableStateOf(if (all.size > 10 && byLatency.isNotEmpty()) "top" else "all") }
+    // Dialog choice survives rotation (scan 1.13).
+    var choice by rememberSaveable { mutableStateOf(if (all.size > 10 && byLatency.isNotEmpty()) "top" else "all") }
     val chosen = when (choice) {
         "top" -> byLatency
         "favorites" -> favorites

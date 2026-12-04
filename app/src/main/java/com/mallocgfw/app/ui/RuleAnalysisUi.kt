@@ -10,6 +10,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -79,14 +81,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusable
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -103,6 +114,7 @@ import com.mallocgfw.app.model.RuleLayer
 import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.IsLightTheme
 import com.mallocgfw.app.ui.theme.Primary
+import com.mallocgfw.app.ui.theme.Secondary
 import com.mallocgfw.app.ui.theme.Success
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
@@ -132,16 +144,17 @@ internal fun RuleAnalysisSlider(
 ) {
     val density = LocalDensity.current
     val haptics = LocalHapticFeedback.current
+    val reducedMotion = isReducedMotion()
     val trackHeight = 58.dp
     val knobSize = 50.dp
-    val inset = 4.dp
+    val inset = Spacing.XSmall
     var dragX by remember { mutableFloatStateOf(0f) }
     // Unlocked: the knob waits at the end until the analysis and its report are done.
     var unlocked by remember { mutableStateOf(false) }
     LaunchedEffect(unlocked, engaged) {
         if (unlocked && !engaged) {
             delay(SLIDER_RETURN_DELAY_MS)
-            animate(dragX, 0f, animationSpec = tween(SLIDER_RETURN_MS, easing = FastOutSlowInEasing)) { value, _ -> dragX = value }
+            animate(dragX, 0f, animationSpec = if (reducedMotion) snap() else tween(SLIDER_RETURN_MS, easing = FastOutSlowInEasing)) { value, _ -> dragX = value }
             unlocked = false
         }
     }
@@ -150,7 +163,7 @@ internal fun RuleAnalysisSlider(
         modifier = modifier
             .fillMaxWidth()
             .height(trackHeight)
-            .clip(RoundedCornerShape(trackHeight / 2))
+            .clip(CircleShape)
             .background(
                 Brush.horizontalGradient(
                     listOf(Primary.copy(alpha = if (IsLightTheme) 0.10f else 0.16f), Primary.copy(alpha = if (IsLightTheme) 0.20f else 0.28f)),
@@ -158,26 +171,41 @@ internal fun RuleAnalysisSlider(
             ),
     ) {
         val maxX = with(density) { (maxWidth - knobSize - inset * 2).toPx() }.coerceAtLeast(1f)
-        val progress = (dragX / maxX).coerceIn(0f, 1f)
 
-        // Filled trail behind the knob.
+        // Filled trail behind the knob. Width and fade are applied in the draw
+        // phase (graphicsLayer, scan 3.25) so dragging does not recompose the
+        // slider to recompute a dp width.
         Box(
             modifier = Modifier
                 .padding(inset)
-                .width(with(density) { dragX.toDp() } + knobSize)
+                .fillMaxWidth()
                 .fillMaxHeight()
-                .clip(RoundedCornerShape(knobSize / 2))
-                .background(Primary.copy(alpha = 0.22f + 0.5f * progress)),
+                .graphicsLayer {
+                    val knobPx = with(density) { knobSize.toPx() }
+                    val totalPx = with(density) { maxWidth.toPx() }
+                    val p = (dragX / maxX).coerceIn(0f, 1f)
+                    scaleX = ((dragX + knobPx) / totalPx).coerceIn(0f, 1f)
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                    alpha = 0.22f + 0.5f * p
+                }
+                .clip(CircleShape)
+                .background(Primary),
         )
 
-        // Shimmering hint, like the old iPhone lock screen.
-        val shimmer = rememberInfiniteTransition(label = "slide-shimmer")
-        val sweep by shimmer.animateFloat(
-            initialValue = -0.3f,
-            targetValue = 1.3f,
-            animationSpec = infiniteRepeatable(tween(2200, easing = LinearEasing), RepeatMode.Restart),
-            label = "sweep",
-        )
+        // Shimmering hint, like the old iPhone lock screen. Gated on reduced
+        // motion (P0 H4, scan 3.23): with motion off the highlight parks at
+        // the centre instead of sweeping.
+        val sweep = if (infiniteAnimationsEnabled()) {
+            val shimmer = rememberInfiniteTransition(label = "slide-shimmer")
+            shimmer.animateFloat(
+                initialValue = -0.3f,
+                targetValue = 1.3f,
+                animationSpec = infiniteRepeatable(tween(2200, easing = LinearEasing), RepeatMode.Restart),
+                label = "sweep",
+            ).value
+        } else {
+            0.5f
+        }
         val widthPx = with(density) { maxWidth.toPx() }
         val base = TextSecondary
         val highlight = if (IsLightTheme) Primary else Color.White
@@ -195,11 +223,28 @@ internal fun RuleAnalysisSlider(
             ),
             modifier = Modifier
                 .align(Alignment.Center)
-                .padding(start = knobSize + inset * 2, end = 12.dp)
-                .graphicsLayer { alpha = (1f - progress * 1.6f).coerceIn(0f, 1f) },
+                .padding(start = knobSize + inset * 2, end = Spacing.Large)
+                .graphicsLayer { alpha = (1f - (dragX / maxX).coerceIn(0f, 1f) * 1.6f).coerceIn(0f, 1f) },
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+
+        // Knob face, hoisted out of the knob so its accessible name follows
+        // the state (scan 3.26). A quick analysis would flash a spinner for
+        // a few frames: show it only once the analysis has taken a while.
+        var slow by remember { mutableStateOf(false) }
+        LaunchedEffect(analyzing) {
+            slow = false
+            if (analyzing) {
+                delay(SLIDER_SPINNER_DELAY_MS)
+                slow = true
+            }
+        }
+        val face = when {
+            analyzing && slow -> KnobFace.Busy
+            unlocked && engaged -> KnobFace.Done
+            else -> KnobFace.Idle
+        }
 
         // The knob.
         Box(
@@ -209,13 +254,21 @@ internal fun RuleAnalysisSlider(
                 .size(knobSize)
                 .clip(CircleShape)
                 .background(Primary)
+                .semantics {
+                    liveRegion = LiveRegionMode.Polite
+                    contentDescription = when (face) {
+                        KnobFace.Busy -> uiText("分析中", "Analyzing", "Анализ")
+                        KnobFace.Done -> uiText("分析完成", "Analysis done", "Анализ завершён")
+                        KnobFace.Idle -> uiText("滑动分析当前规则", "Slide to analyze your rules", "Проведите для анализа правил")
+                    }
+                }
                 .draggable(
                     enabled = !analyzing && !unlocked,
                     orientation = Orientation.Horizontal,
                     state = rememberDraggableState { delta -> dragX = (dragX + delta).coerceIn(0f, maxX) },
                     onDragStopped = {
                         if (dragX >= maxX * 0.88f) {
-                            animate(dragX, maxX, animationSpec = tween(160, easing = FastOutSlowInEasing)) { value, _ -> dragX = value }
+                            animate(dragX, maxX, animationSpec = tween(MotionDuration.Tooltip, easing = FastOutSlowInEasing)) { value, _ -> dragX = value }
                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             // Same frame as onComplete's "analyzing" flag, so the
                             // return above doesn't start before the analysis does.
@@ -225,33 +278,18 @@ internal fun RuleAnalysisSlider(
                             animate(
                                 dragX,
                                 0f,
-                                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow),
+                                animationSpec = if (reducedMotion) snap() else spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow),
                             ) { value, _ -> dragX = value }
                         }
                     },
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            // A quick analysis would flash a spinner for a few frames: show it
-            // only once the analysis has taken a while, and crossfade the icons.
-            var slow by remember { mutableStateOf(false) }
-            LaunchedEffect(analyzing) {
-                slow = false
-                if (analyzing) {
-                    delay(SLIDER_SPINNER_DELAY_MS)
-                    slow = true
-                }
-            }
-            val face = when {
-                analyzing && slow -> KnobFace.Busy
-                unlocked && engaged -> KnobFace.Done
-                else -> KnobFace.Idle
-            }
-            Crossfade(targetState = face, animationSpec = tween(260), label = "knob-face") { current ->
+            Crossfade(targetState = face, animationSpec = motionSpec(MotionDuration.Card), label = "knob-face") { current ->
                 when (current) {
-                    KnobFace.Busy -> CircularProgressIndicator(color = AccentContentColor, strokeWidth = 2.5.dp, modifier = Modifier.size(22.dp))
-                    KnobFace.Done -> Icon(Icons.Rounded.Check, contentDescription = null, tint = AccentContentColor, modifier = Modifier.size(24.dp))
-                    KnobFace.Idle -> Icon(Icons.Rounded.Analytics, contentDescription = null, tint = AccentContentColor, modifier = Modifier.size(24.dp))
+                    KnobFace.Busy -> CircularProgressIndicator(color = AccentContentColor, strokeWidth = 2.5.dp, modifier = Modifier.size(IconSize.Standard))
+                    KnobFace.Done -> Icon(Icons.Rounded.Check, contentDescription = null, tint = AccentContentColor, modifier = Modifier.size(IconSize.Standard))
+                    KnobFace.Idle -> Icon(Icons.Rounded.Analytics, contentDescription = null, tint = AccentContentColor, modifier = Modifier.size(IconSize.Standard))
                 }
             }
         }
@@ -268,8 +306,11 @@ private const val SLIDER_RETURN_DELAY_MS = 180L
 private const val SLIDER_RETURN_MS = 750
 private const val SLIDER_SPINNER_DELAY_MS = 400L
 
+// P2 wish: no blue token exists in P1 (the palette has no blue), so the
+// node blue stays a file-private value; the wished token is NodeAccentColor.
+// Tailscale teal routes through the existing Secondary token instead.
 private val NodeColor: Color get() = if (IsLightTheme) Color(0xFF2F6FED) else Color(0xFF6EA2FF)
-private val TailscaleColor: Color get() = if (IsLightTheme) Color(0xFF0F9488) else Color(0xFF3DD6C6)
+private val TailscaleColor: Color get() = Secondary
 
 @Composable
 internal fun RuleAnalysisReportOverlay(
@@ -278,7 +319,14 @@ internal fun RuleAnalysisReportOverlay(
 ) {
     BackHandler(onBack = onDismiss)
     val appear = remember { Animatable(0f) }
-    LaunchedEffect(Unit) { appear.animateTo(1f, spring(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)) }
+    // Reduced-motion aware entrance (scan 3.27): snap() when motion is off.
+    val appearSpec = motionSpring<Float>(dampingRatio = 0.82f, stiffness = Spring.StiffnessMediumLow)
+    LaunchedEffect(Unit) { appear.animateTo(1f, appearSpec) }
+    // Focus moves into the sheet on open (scan 3.27). It is not restored to
+    // the trigger on dismiss: the trigger is the drag knob, which is not a
+    // focusable control.
+    val focusRequester = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focusRequester.requestFocus() }
 
     Box(
         modifier = Modifier
@@ -287,11 +335,11 @@ internal fun RuleAnalysisReportOverlay(
             .background(ModalScrimColor)
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss)
             .systemBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 18.dp),
+            .padding(horizontal = Spacing.Large, vertical = Spacing.XXLarge),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
-            shape = RoundedCornerShape(28.dp),
+            shape = RoundedCornerShape(topStart = Radius.XXLarge, topEnd = Radius.XXLarge),
             color = ModalSurfaceColor,
             modifier = Modifier
                 .widthIn(max = 560.dp)
@@ -303,6 +351,9 @@ internal fun RuleAnalysisReportOverlay(
                     scaleY = scale
                     translationY = (1f - appear.value) * 60f
                 }
+                .focusRequester(focusRequester)
+                .focusable()
+                .semantics { role = Role.Dialog }
                 // Swallow taps so only the scrim closes the card.
                 .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {}),
         ) {
@@ -312,8 +363,9 @@ internal fun RuleAnalysisReportOverlay(
                     modifier = Modifier
                         .fillMaxSize()
                         .verticalScroll(rememberScrollState())
-                        .padding(start = 18.dp, end = 18.dp, bottom = 22.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                        .imePadding()
+                        .padding(start = Spacing.XXLarge, end = Spacing.XXLarge, bottom = Spacing.XXLarge),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.XXLarge),
                 ) {
                     SummarySection(report)
                     HighlightsSection(report)
@@ -331,19 +383,19 @@ private fun ReportHeader(report: RuleAnalysisReport, onDismiss: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 18.dp, end = 8.dp, top = 14.dp, bottom = 10.dp),
+            .padding(start = Spacing.XXLarge, end = Spacing.Medium, top = Spacing.Large, bottom = Spacing.Large),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
             modifier = Modifier
                 .size(40.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .clip(Radius.MediumShape)
                 .background(Primary.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.Analytics, contentDescription = null, tint = Primary, modifier = Modifier.size(22.dp))
+            Icon(Icons.Rounded.Analytics, contentDescription = null, tint = Primary, modifier = Modifier.size(IconSize.Standard))
         }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(Spacing.Large))
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = uiText("规则分析", "Rule analysis", "Анализ правил"),
@@ -361,7 +413,9 @@ private fun ReportHeader(report: RuleAnalysisReport, onDismiss: () -> Unit) {
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        IconButton(onClick = onDismiss) {
+        // M3 IconButton is 48.dp by default; the size is declared here so
+        // the 48.dp target (scan 3.29) does not depend on the default.
+        IconButton(onClick = onDismiss, modifier = Modifier.size(TouchTarget.Min)) {
             Box(
                 modifier = Modifier
                     .size(32.dp)
@@ -369,7 +423,7 @@ private fun ReportHeader(report: RuleAnalysisReport, onDismiss: () -> Unit) {
                     .background(ControlSurfaceColor),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Close, contentDescription = uiText("关闭", "Close", "Закрыть"), tint = TextSecondary, modifier = Modifier.size(18.dp))
+                Icon(Icons.Rounded.Close, contentDescription = uiText("关闭", "Close", "Закрыть"), tint = TextSecondary, modifier = Modifier.size(IconSize.Standard))
             }
         }
     }
@@ -394,8 +448,8 @@ private fun SummarySection(report: RuleAnalysisReport) {
     val effective = active.count { it.status == RuleEntryStatus.Effective || it.status == RuleEntryStatus.Redundant }
     val partly = active.count { it.status == RuleEntryStatus.Partial || it.status == RuleEntryStatus.Overridden }
     val idle = report.inactive.size
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Large)) {
             StatTile(effective.toString(), uiText("生效", "In effect", "Действуют"), Success, Icons.Rounded.CheckCircle, Modifier.weight(1f))
             StatTile(partly.toString(), uiText("被覆盖", "Overridden", "Перекрыты"), Warning, Icons.Rounded.WarningAmber, Modifier.weight(1f))
             StatTile(idle.toString(), uiText("未生效", "Not in effect", "Не действуют"), TextSecondary, Icons.Rounded.Info, Modifier.weight(1f))
@@ -408,12 +462,12 @@ private fun SummarySection(report: RuleAnalysisReport) {
 private fun StatTile(value: String, label: String, color: Color, icon: ImageVector, modifier: Modifier = Modifier) {
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
+            .clip(Radius.LargeShape)
             .background(color.copy(alpha = 0.11f))
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(horizontal = Spacing.Large, vertical = Spacing.Large),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XSmall),
     ) {
-        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
+        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(IconSize.Standard))
         Text(value, color = TextPrimary, fontSize = TypeScale.Metric, lineHeight = TypeScale.MetricLine, fontWeight = FontWeight.Bold)
         Text(label, color = TextSecondary, fontSize = TypeScale.Tiny, lineHeight = TypeScale.TinyLine, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -425,8 +479,8 @@ private fun ProportionBar(parts: List<Pair<Int, Color>>) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(6.dp)
-            .clip(RoundedCornerShape(3.dp))
+            .height(Spacing.Small)
+            .clip(Radius.ExtraSmallShape)
             .background(ControlSurfaceTrackColor),
     ) {
         parts.filter { it.first > 0 }.forEach { (count, color) ->
@@ -475,13 +529,13 @@ private fun VerdictBox(report: RuleAnalysisReport, overriddenEntries: Int) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(Radius.MediumShape)
             .background(color.copy(alpha = 0.10f))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = Spacing.Large, vertical = Spacing.Large),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(10.dp))
+        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(IconSize.Standard))
+        Spacer(Modifier.width(Spacing.Large))
         Text(text, color = TextPrimary, fontSize = TypeScale.Body, lineHeight = TypeScale.BodyLine, fontWeight = FontWeight.SemiBold)
     }
 }
@@ -546,16 +600,16 @@ private fun HighlightRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(Radius.MediumShape)
             .background(color.copy(alpha = 0.08f))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = Spacing.Large, vertical = Spacing.Large),
     ) {
-        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(10.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(IconSize.Standard))
+        Spacer(Modifier.width(Spacing.Large))
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
+                verticalArrangement = Arrangement.spacedBy(Spacing.XSmall),
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(text, color = TextPrimary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine)
@@ -568,7 +622,7 @@ private fun HighlightRow(
 
 @Composable
 private fun ExampleChips(examples: List<String>) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.Small), verticalArrangement = Arrangement.spacedBy(Spacing.XSmall)) {
         examples.take(3).forEach { example ->
             Text(
                 text = example,
@@ -577,9 +631,9 @@ private fun ExampleChips(examples: List<String>) {
                 lineHeight = TypeScale.TinyLine,
                 fontFamily = FontFamily.Monospace,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(Radius.SmallShape)
                     .background(ControlSurfaceColor)
-                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                    .padding(horizontal = Spacing.Small, vertical = 1.dp),
             )
         }
     }
@@ -767,19 +821,19 @@ private fun ChainStepRow(number: Int, step: ChainStep, last: Boolean, report: Ru
                     .background(step.color.copy(alpha = 0.16f)),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(step.icon, contentDescription = null, tint = step.color, modifier = Modifier.size(16.dp))
+                Icon(step.icon, contentDescription = null, tint = step.color, modifier = Modifier.size(IconSize.Small))
             }
         }
-        Spacer(Modifier.width(10.dp))
+        Spacer(Modifier.width(Spacing.Large))
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(bottom = if (last) 0.dp else 14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+                .padding(bottom = if (last) 0.dp else Spacing.Large),
+            verticalArrangement = Arrangement.spacedBy(Spacing.Small),
         ) {
             // The title keeps its full width on one line; the chip (which may
             // carry a long node name) gets what is left and shortens itself.
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = Spacing.XSmall)) {
                 Text(
                     text = "$number. ${step.title}",
                     color = TextPrimary,
@@ -792,7 +846,7 @@ private fun ChainStepRow(number: Int, step: ChainStep, last: Boolean, report: Ru
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(start = 8.dp),
+                        .padding(start = Spacing.Medium),
                     contentAlignment = Alignment.CenterEnd,
                 ) {
                     step.target?.let { TargetChip(it) }
@@ -815,7 +869,7 @@ private fun ChainStepRow(number: Int, step: ChainStep, last: Boolean, report: Ru
 @Composable
 private fun AppChips(names: List<String>) {
     val shown = names.take(12)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.Small), verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
         shown.forEach { name -> SmallChip(name) }
         if (names.size > shown.size) SmallChip("+${names.size - shown.size}")
     }
@@ -832,9 +886,9 @@ private fun SmallChip(text: String) {
         overflow = TextOverflow.Ellipsis,
         modifier = Modifier
             .widthIn(max = 180.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .clip(Radius.SmallShape)
             .background(ControlSurfaceColor)
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .padding(horizontal = Spacing.Medium, vertical = Spacing.XSmall),
     )
 }
 
@@ -844,11 +898,11 @@ private fun EntryCard(entry: RuleEntryResult, report: RuleAnalysisReport) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(Radius.MediumShape)
             .background(ControlSurfaceColor)
-            .border(1.dp, statusColor.copy(alpha = 0.28f), RoundedCornerShape(14.dp))
-            .padding(10.dp),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
+            .border(1.dp, statusColor.copy(alpha = 0.28f), Radius.MediumShape)
+            .padding(Spacing.Large),
+        verticalArrangement = Arrangement.spacedBy(Spacing.Medium),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -858,11 +912,11 @@ private fun EntryCard(entry: RuleEntryResult, report: RuleAnalysisReport) {
                 lineHeight = TypeScale.TinyLine,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(Radius.SmallShape)
                     .background(Primary.copy(alpha = 0.12f))
-                    .padding(horizontal = 6.dp, vertical = 1.dp),
+                    .padding(horizontal = Spacing.Small, vertical = 1.dp),
             )
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(Spacing.Medium))
             Text(
                 text = entryTitle(entry),
                 color = TextPrimary,
@@ -873,7 +927,7 @@ private fun EntryCard(entry: RuleEntryResult, report: RuleAnalysisReport) {
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            Spacer(Modifier.width(6.dp))
+            Spacer(Modifier.width(Spacing.Small))
             StatusPill(entry.status)
         }
 
@@ -882,7 +936,7 @@ private fun EntryCard(entry: RuleEntryResult, report: RuleAnalysisReport) {
         }
 
         // Where the entries that decide traffic go.
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.Small), verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
             entry.effectiveTargets.forEach { (target, count) ->
                 TargetChip(
                     target = target,
@@ -906,7 +960,7 @@ private fun EntryCard(entry: RuleEntryResult, report: RuleAnalysisReport) {
                         ),
                     )
                 }
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(Spacing.Medium))
                 Text(
                     text = uiText(
                         "${fmt(entry.effectiveCount)}/${fmt(entry.matcherCount)} 生效",
@@ -952,9 +1006,9 @@ private fun StatusPill(status: RuleEntryStatus) {
         fontWeight = FontWeight.SemiBold,
         maxLines = 1,
         modifier = Modifier
-            .clip(RoundedCornerShape(50))
+            .clip(CircleShape)
             .background(color.copy(alpha = 0.13f))
-            .padding(horizontal = 8.dp, vertical = 2.dp),
+            .padding(horizontal = Spacing.Medium, vertical = 2.dp),
     )
 }
 
@@ -975,12 +1029,12 @@ private fun TargetChip(target: RouteTarget, suffix: String? = null) {
         verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier
             .widthIn(max = 240.dp)
-            .clip(RoundedCornerShape(50))
+            .clip(CircleShape)
             .background(color.copy(alpha = 0.13f))
-            .padding(start = 6.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+            .padding(start = Spacing.Small, end = Spacing.Medium, top = 2.dp, bottom = 2.dp),
     ) {
-        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(13.dp))
-        Spacer(Modifier.width(4.dp))
+        Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(IconSize.Small))
+        Spacer(Modifier.width(Spacing.XSmall))
         Text(
             text = targetText(target),
             color = color,
@@ -1035,19 +1089,19 @@ private fun InactiveSection(report: RuleAnalysisReport) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
+                .clip(Radius.MediumShape)
                 .background(ControlSurfaceColor),
         ) {
             inactive.forEachIndexed { index, entry ->
                 if (index > 0) GroupDivider(startIndent = 44.dp)
                 Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+                    modifier = Modifier.padding(horizontal = Spacing.Large, vertical = Spacing.Large),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val reason = entry.input.inactiveReason!!
                     val problem = reason == InactiveReason.NotDownloaded || reason == InactiveReason.NodeMissing
-                    Icon(layerIcon(entry.input.layer), contentDescription = null, tint = TextSecondary, modifier = Modifier.size(20.dp))
-                    Spacer(Modifier.width(12.dp))
+                    Icon(layerIcon(entry.input.layer), contentDescription = null, tint = TextSecondary, modifier = Modifier.size(IconSize.Standard))
+                    Spacer(Modifier.width(Spacing.Large))
                     Text(
                         entryTitle(entry),
                         color = TextPrimary,
@@ -1058,7 +1112,7 @@ private fun InactiveSection(report: RuleAnalysisReport) {
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(Spacing.Medium))
                     Text(
                         inactiveReasonText(reason),
                         color = if (problem) Error else TextSecondary,
@@ -1092,7 +1146,7 @@ private fun FooterNote(report: RuleAnalysisReport) {
 
 @Composable
 private fun ReportSection(title: String, subtitle: String? = null, content: @Composable ColumnScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
         Text(title, color = TextPrimary, fontSize = TypeScale.CardTitle, lineHeight = TypeScale.CardTitleLine, fontWeight = FontWeight.Bold)
         subtitle?.let { Text(it, color = TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine) }
         content()
