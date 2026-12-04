@@ -186,11 +186,13 @@ data class ServerNode(
     /** Last download test in bytes per second: 0 never tested, [DOWNLOAD_FAILED] failed. */
     val downloadBps: Long = 0L,
     val downloadTestedAtMs: Long = 0L,
+    /** Learned quality: recent latency tests (successes and failures) for auto-select scoring. Empty on old saves. */
+    val qualityHistory: NodeQualityHistory = NodeQualityHistory(),
 )
 
 /** Keeps [old]'s latency time and download result (the same node, re-imported or edited). */
 fun ServerNode.withMeasurementsOf(old: ServerNode): ServerNode =
-    copy(latencyTestedAtMs = old.latencyTestedAtMs, downloadBps = old.downloadBps, downloadTestedAtMs = old.downloadTestedAtMs)
+    copy(latencyTestedAtMs = old.latencyTestedAtMs, downloadBps = old.downloadBps, downloadTestedAtMs = old.downloadTestedAtMs, qualityHistory = old.qualityHistory)
 
 /** [ServerNode.downloadBps] of a node whose download test failed. */
 const val DOWNLOAD_FAILED = -1L

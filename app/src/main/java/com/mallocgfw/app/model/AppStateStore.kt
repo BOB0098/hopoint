@@ -349,6 +349,7 @@ object AppStateStore {
                         put("latencyTestedAtMs", server.latencyTestedAtMs)
                         put("downloadBps", server.downloadBps)
                         put("downloadTestedAtMs", server.downloadTestedAtMs)
+                        put("qualityHistory", server.qualityHistory.toJson())
                     })
                 }
             })
@@ -550,6 +551,8 @@ object AppStateStore {
                 latencyTestedAtMs = item.optLong("latencyTestedAtMs", 0L),
                 downloadBps = item.optLong("downloadBps", 0L),
                 downloadTestedAtMs = item.optLong("downloadTestedAtMs", 0L),
+                // Missing on saves from before scoring: nothing learned yet.
+                qualityHistory = NodeQualityHistory.fromJson(item.optJSONArray("qualityHistory")),
             )
         }
     }

@@ -14,11 +14,32 @@ class AutoSelectTest {
         AppTextLanguage.current = TextLanguage.English
     }
 
-    private fun node(id: String, name: String, latency: Int = 0, group: String = "g", bps: Long = 0, favorite: Boolean = false) = ServerNode(
+    private fun node(id: String, name: String, latency: Int = 0, group: String = "g", bps: Long = 0, favorite: Boolean = false, history: NodeQualityHistory = NodeQualityHistory()) = ServerNode(
         id = id, groupId = group, name = name, code = id, subscription = "s", region = "", latencyMs = latency,
         protocol = "VLESS", security = "tls", transport = "tcp", description = "", address = "$id.example.com", port = "443",
         flow = "", stable = latency > 0, favorite = favorite, rawUri = "",
         downloadBps = bps, downloadTestedAtMs = if (bps != 0L) NOW else 0L,
+        qualityHistory = history,
+    )
+
+    /** History from (age before NOW, latency or null for a failed test) pairs. */
+    private fun history(vararg samples: Pair<Long, Int?>) = NodeQualityHistory(
+        samples.map { (ageMs, ms) -> NodeQualitySample(NOW - ageMs, ms) },
+    )
+
+    private val HOUR = 3_600_000L
+    private val DAY = 24 * HOUR
+
+    private fun state(vararg nodes: ServerNode) = PersistedAppState(
+        serverGroups = emptyList(),
+        servers = nodes.toList(),
+        subscriptions = emptyList(),
+        ruleSources = emptyList(),
+        recentImports = emptyList(),
+        protectedApps = emptyList(),
+        selectedServerId = nodes.firstOrNull()?.id.orEmpty(),
+        proxyMode = ProxyMode.Smart,
+        settings = AppStateStore.defaultSettings(),
     )
 
     private val all: (ServerNode) -> Boolean = { true }
@@ -183,6 +204,116 @@ class AutoSelectTest {
         assertEquals(10, bad.checkIntervalMinutes)
         assertEquals(AutoSelectCriterion.Latency, bad.criterion)
         assertTrue(bad.enabled)
+    }
+
+    @Test
+    fun historyScoreIsTheWeightedLatencyScale() {
+        // One 100 ms sample: 1000 / (100 + 50), and the inverse gives 100 back.
+        val single = history(0L to 100)
+        assertEquals(1_000.0 / 150.0, single.score(NOW)!!, 0.001)
+        assertEquals(100, NodeQualityHistory.effectiveLatencyMs(single.score(NOW)!!))
+        // No successes, or nothing at all, means no score: the node is untested.
+        assertNull(history(0L to null, HOUR to null).score(NOW))
+        assertNull(NodeQualityHistory().score(NOW))
+        assertNull(NodeQualityHistory.fromJson(null).score(NOW))
+    }
+
+    @Test
+    fun historyScoreDecaysOldBadResults() {
+        // 2000 ms six days ago, 100 ms just now: the old result counts ~1/64.
+        val mixed = history(6 * DAY to 2000, 0L to 100)
+        val effective = NodeQualityHistory.effectiveLatencyMs(mixed.score(NOW)!!)
+        assertTrue("old bad result should have faded, got $effective", effective in 95..110)
+        // Only samples older than 7 days: nothing is known any more.
+        assertNull(history(8 * DAY to 50).score(NOW))
+        // Recording a fresh sample drops the stale ones, and history is capped.
+        val pruned = history(8 * DAY to 50).record(100, NOW)
+        assertEquals(listOf(100), pruned.samples.map { it.latencyMs })
+        val capped = (1..15).fold(NodeQualityHistory()) { acc, i -> acc.record(100 + i, NOW + i) }
+        assertEquals(NodeQualityHistory.MAX_SAMPLES, capped.samples.size)
+        assertEquals(104, capped.samples.first().latencyMs)
+    }
+
+    @Test
+    fun historyScorePenalisesRepeatedFailures() {
+        // Flaky: fast once (60 ms) then five failures in the last hours.
+        val flaky = history(0L to 60, HOUR to null, 2 * HOUR to null, 3 * HOUR to null, 4 * HOUR to null, 5 * HOUR to null)
+        // Steady: 250 ms, four times, no failures.
+        val steady = history(0L to 250, HOUR to 250, 2 * HOUR to 250, 3 * HOUR to 250)
+        assertTrue(steady.score(NOW)!! > flaky.score(NOW)!!)
+        val flakyEffective = NodeQualityHistory.effectiveLatencyMs(flaky.score(NOW)!!)
+        assertTrue("flaky node should look slow, got $flakyEffective", flakyEffective in 550..580)
+        assertEquals(250, NodeQualityHistory.effectiveLatencyMs(steady.score(NOW)!!))
+    }
+
+    @Test
+    fun rankPicksStableOverLucky() {
+        val flaky = node("flaky", "🇯🇵 A", latency = 60, history = history(0L to 60, HOUR to null, 2 * HOUR to null, 3 * HOUR to null, 4 * HOUR to null, 5 * HOUR to null))
+        val steady = node("steady", "🇯🇵 B", latency = 250, history = history(0L to 250, HOUR to 250, 2 * HOUR to 250, 3 * HOUR to 250))
+        val settings = AutoSelectSettings()
+        val m = AutoSelectEngine.Measurements(mapOf("flaky" to 60, "steady" to 250))
+        val ranked = AutoSelectEngine.rank(listOf(flaky, steady), settings, m, NOW)
+        // Latest latency says flaky (60 ms); learned history says steady.
+        assertEquals(listOf("steady", "flaky"), ranked.map { it.node.id })
+        assertEquals(250, ranked[0].effectiveLatencyMs)
+        // And the switch follows the learned score, not the latest sample.
+        val decision = AutoSelectEngine.decide(flaky, listOf(flaky, steady), ranked, settings, m, initial = false, nowMs = NOW, lastSwitchAtMs = 0)
+        assertEquals("steady", (decision as AutoSelectEngine.Decision.Switch).target.id)
+    }
+
+    @Test
+    fun historyDoesNotResurrectUnmeasuredNodes() {
+        val ghost = node("ghost", "🇯🇵 A", latency = 50, history = history(0L to 50)).copy(latencyTestedAtMs = NOW)
+        val measured = node("measured", "🇯🇵 B", latency = 400)
+        val settings = AutoSelectSettings()
+        // Only "measured" was checked this round: the ghost's good history
+        // does not put it in the ranking. Untested still sorts last (absent).
+        val m = AutoSelectEngine.Measurements(mapOf("measured" to 400))
+        assertEquals(listOf("measured"), AutoSelectEngine.rank(listOf(ghost, measured), settings, m, NOW).map { it.node.id })
+        // A node whose history is failures only and that failed again is out too.
+        val failed = node("failed", "🇯🇵 C", history = history(0L to null, HOUR to null))
+        val m2 = AutoSelectEngine.Measurements(mapOf("measured" to 400, "failed" to null))
+        assertEquals(listOf("measured"), AutoSelectEngine.rank(listOf(failed, measured), settings, m2, NOW).map { it.node.id })
+    }
+
+    @Test
+    fun pickBeforeConnectUsesHistoryScore() {
+        val settings = AutoSelectSettings(enabled = true)
+        val cur = node("cur", "🇯🇵 A", latency = 200, history = history(0L to 200, HOUR to 200, 2 * HOUR to 200)).copy(latencyTestedAtMs = NOW)
+        val flaky = node("flaky", "🇯🇵 B", latency = 60, history = history(0L to 60, HOUR to null, 2 * HOUR to null, 3 * HOUR to null, 4 * HOUR to null, 5 * HOUR to null)).copy(latencyTestedAtMs = NOW)
+        // The flaky node is faster right now, but it keeps failing: stay.
+        assertNull(AutoSelectEngine.pickBeforeConnect(cur, listOf(cur, flaky), settings, all, NOW, freshMs = 600_000L))
+        // Same latest latencies, no history: the faster node wins, as before.
+        val plainCur = node("cur", "🇯🇵 A", latency = 200).copy(latencyTestedAtMs = NOW)
+        val plainFast = node("flaky", "🇯🇵 B", latency = 60).copy(latencyTestedAtMs = NOW)
+        assertEquals("flaky", AutoSelectEngine.pickBeforeConnect(plainCur, listOf(plainCur, plainFast), settings, all, NOW, freshMs = 600_000L)?.id)
+    }
+
+    @Test
+    fun historySurvivesSavingAndOldSavesHaveNone() {
+        val withHistory = node("a", "🇯🇵 A", latency = 100, history = history(0L to 100, HOUR to null))
+        val restored = AppStateStore.parseState(AppStateStore.serializeState(state(withHistory))).servers.single()
+        assertEquals(withHistory.qualityHistory, restored.qualityHistory)
+        assertEquals(100, restored.latencyMs)
+        // A save from before scoring has no qualityHistory key: empty history.
+        val json = AppStateStore.serializeState(state(withHistory))
+        json.getJSONArray("servers").getJSONObject(0).remove("qualityHistory")
+        assertEquals(NodeQualityHistory(), AppStateStore.parseState(json).servers.single().qualityHistory)
+        // Re-importing / editing keeps the learned history with the measurements.
+        val fresh = node("a", "🇯🇵 A", latency = 0)
+        assertEquals(NodeQualityHistory(), fresh.qualityHistory)
+        assertEquals(withHistory.qualityHistory, fresh.withMeasurementsOf(withHistory).qualityHistory)
+    }
+
+    @Test
+    fun manualLockOffKeepsExplicitChoice() {
+        // Default-on is untouched by the new fields.
+        assertTrue(AutoSelectSettings().enabled)
+        // A user who turned auto-select off by picking a node by hand keeps
+        // that choice through save / load, history or no history.
+        val off = AutoSelectSettings(enabled = false)
+        assertEquals(off, AutoSelectSettings.fromJson(JSONObject(off.toJson().toString())))
+        assertFalse(AutoSelectSettings.fromJson(JSONObject().put("enabled", false)).enabled)
     }
 
     @Test

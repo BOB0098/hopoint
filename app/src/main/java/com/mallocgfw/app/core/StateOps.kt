@@ -9,6 +9,7 @@ import com.mallocgfw.app.model.ImportParser
 import com.mallocgfw.app.model.subscriptionMergeKey
 import com.mallocgfw.app.model.ImportPreview
 import com.mallocgfw.app.model.ManualNodeFactory
+import com.mallocgfw.app.model.NodeQualityHistory
 import com.mallocgfw.app.model.PersistedAppState
 import com.mallocgfw.app.model.ProtectedApp
 import com.mallocgfw.app.model.ProxyMode
@@ -844,14 +845,14 @@ object StateOps {
     fun setNodeLatency(state: PersistedAppState, nodeId: String, latencyMs: Int?, nowMs: Long = System.currentTimeMillis()): PersistedAppState =
         setNodeLatencies(state, mapOf(nodeId to latencyMs), nowMs)
 
-    /** Several latency results at once (null: the test failed). */
+    /** Several latency results at once (null: the test failed). Each result is also appended to the node's learned quality history (see NodeQualityHistory). */
     fun setNodeLatencies(state: PersistedAppState, results: Map<String, Int?>, nowMs: Long = System.currentTimeMillis()): PersistedAppState {
         if (results.isEmpty()) return state
         return state.copy(
             servers = state.servers.map { node ->
                 if (node.id !in results) return@map node
                 val latency = results[node.id]
-                node.copy(latencyMs = latency ?: 0, stable = latency != null, latencyTestedAtMs = nowMs)
+                node.copy(latencyMs = latency ?: 0, stable = latency != null, latencyTestedAtMs = nowMs, qualityHistory = node.qualityHistory.record(latency, nowMs))
             },
         )
     }
@@ -868,12 +869,14 @@ object StateOps {
      * Clears every saved test result (latency + download) for all servers,
      * backing the speed-test dialog's red "清除已保存的结果" action
      * (Hiddify pattern 2). Only the four measurement fields reset;
-     * favorite, stable, groups and everything else are untouched.
+     * favorite, stable, groups and everything else are untouched. The
+     * learned quality history is cleared with them, so clearing results
+     * also resets what auto-select learned.
      */
     fun clearTestResults(state: PersistedAppState): PersistedAppState =
         state.copy(
             servers = state.servers.map {
-                it.copy(latencyMs = 0, latencyTestedAtMs = 0, downloadBps = 0, downloadTestedAtMs = 0)
+                it.copy(latencyMs = 0, latencyTestedAtMs = 0, downloadBps = 0, downloadTestedAtMs = 0, qualityHistory = NodeQualityHistory())
             },
         )
 

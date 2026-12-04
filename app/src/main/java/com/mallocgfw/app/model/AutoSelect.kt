@@ -240,11 +240,18 @@ object AutoSelectEngine {
         fun works(node: ServerNode) = latencyMs[node.id] != null
     }
 
-    data class Ranked(val node: ServerNode, val latencyMs: Int, val downloadBps: Long?, val score: Double)
+    data class Ranked(val node: ServerNode, val latencyMs: Int, val downloadBps: Long?, val score: Double, val effectiveLatencyMs: Int = latencyMs)
 
     /**
      * Working nodes of [pool], best first, from the first allowed country that
      * has one. [speedFreshMs]: download results older than this don't count.
+     *
+     * Latency ranking is by what the node has learned ([NodeQualityHistory]):
+     * the score weighs recent latency tests with a 24 h half-life and counts
+     * failures as zero, so one lucky sample does not beat a stable node and
+     * a node that keeps failing drops below a slower-but-stable one. A node
+     * with no usable history falls back to this round's latency. History
+     * never resurrects a node: only nodes measured this round rank at all.
      */
     fun rank(
         pool: List<ServerNode>,
@@ -256,7 +263,13 @@ object AutoSelectEngine {
         val working = pool.mapNotNull { node ->
             val latency = measurements.latencyMs[node.id] ?: return@mapNotNull null
             val speed = node.downloadBps.takeIf { it > 0 && nowMs - node.downloadTestedAtMs <= speedFreshMs }
-            Ranked(node, latency, speed, score(settings.criterion, latency, speed))
+            val historyScore = node.qualityHistory.score(nowMs)
+            val effectiveLatency = historyScore?.let(NodeQualityHistory::effectiveLatencyMs) ?: latency
+            val score = when (settings.criterion) {
+                AutoSelectCriterion.Latency -> historyScore ?: score(settings.criterion, latency, speed)
+                else -> score(settings.criterion, latency, speed)
+            }
+            Ranked(node, latency, speed, score, effectiveLatency)
         }
         val order = regionOrder(settings)
         val inRegion = if (order.isEmpty()) {
@@ -325,7 +338,9 @@ object AutoSelectEngine {
             return Decision.Stay(tr("距离上次切换太近", "Too soon after the last switch", "Слишком мало времени с прошлого переключения"))
         }
         val better = when (settings.criterion) {
-            AutoSelectCriterion.Latency -> best.latencyMs + settings.latencyToleranceMs <= currentRanked.latencyMs
+            // Learned (effective) latency, not the latest sample: a node
+            // that was fast once but keeps failing does not win the switch.
+            AutoSelectCriterion.Latency -> best.effectiveLatencyMs + settings.latencyToleranceMs <= currentRanked.effectiveLatencyMs
             AutoSelectCriterion.Download, AutoSelectCriterion.Balanced -> {
                 val bestSpeed = best.downloadBps
                 val currentSpeed = currentRanked.downloadBps
@@ -340,9 +355,9 @@ object AutoSelectEngine {
         if (!better) return Decision.Stay(tr("没有明显更好的节点", "No clearly better node", "Нет заметно лучшего узла"))
         val reason = when (settings.criterion) {
             AutoSelectCriterion.Latency -> tr(
-                "找到延迟更低的节点（${currentRanked.latencyMs} → ${best.latencyMs} ms）",
-                "Found a node with lower latency (${currentRanked.latencyMs} → ${best.latencyMs} ms)",
-                "Найден узел с меньшей задержкой (${currentRanked.latencyMs} → ${best.latencyMs} мс)",
+                "找到延迟更低的节点（${currentRanked.effectiveLatencyMs} → ${best.effectiveLatencyMs} ms）",
+                "Found a node with lower latency (${currentRanked.effectiveLatencyMs} → ${best.effectiveLatencyMs} ms)",
+                "Найден узел с меньшей задержкой (${currentRanked.effectiveLatencyMs} → ${best.effectiveLatencyMs} мс)",
             )
             else -> tr("找到下载更快的节点", "Found a faster node", "Найден более быстрый узел")
         }

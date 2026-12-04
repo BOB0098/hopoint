@@ -343,6 +343,10 @@ fun MallocGfwApp(
     // each of them is what made the list stop responding. Twice a second is
     // plenty for numbers the user is only glancing at.
     var lastLatencyWarmAtMs by remember { mutableStateOf(0L) }
+    // Same throttle for the download path: it used to rebuild the sections
+    // after every single node (one at a time, but a group test is still
+    // dozens of rebuilds); twice a second is plenty there too.
+    var lastDownloadWarmAtMs by remember { mutableStateOf(0L) }
     val downloadTestInFlight = remember { mutableStateMapOf<String, Boolean>() }
     var downloadGroupJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var downloadGroupId by remember { mutableStateOf<String?>(null) }
@@ -1942,7 +1946,13 @@ fun MallocGfwApp(
                     result.getOrNull()?.let { speed -> if (speed > (fastest?.second ?: 0L)) fastest = node to speed }
                     tested++
                     downloadTestInFlight.remove(node.id)
-                    warmServerSections()
+                    // Same 500 ms throttle as the latency path: rebuilding
+                    // the sections after every node is what froze the list.
+                    val warmNow = android.os.SystemClock.elapsedRealtime()
+                    if (warmNow - lastDownloadWarmAtMs >= LATENCY_WARM_THROTTLE_MS) {
+                        lastDownloadWarmAtMs = warmNow
+                        warmServerSections()
+                    }
                 }
                 val skipped = targets.size - supported.size
                 val best = fastest
@@ -2014,7 +2024,20 @@ fun MallocGfwApp(
         showAppSnackbar(tr("你手动选了节点，已关闭自动选择", "You picked a node, so auto-select is off", "Узел выбран вручную — автовыбор выключен"))
     }
 
-    suspend fun runLatencyTest(nodeId: String, allowTemporaryCore: Boolean, announce: Boolean) {
+    /**
+     * One node's latency probe. When [report] is given (group tests), the
+     * result is handed to the caller for batched application instead of
+     * publishing a full state edit per node — hundreds of results arriving
+     * in bursts used to recompose the whole nodes list per result and the
+     * page stopped scrolling. Single manual tests pass null and keep the
+     * immediate edit, the per-result message and the fallback.
+     */
+    suspend fun runLatencyTest(
+        nodeId: String,
+        allowTemporaryCore: Boolean,
+        announce: Boolean,
+        report: ((String, Int?) -> Unit)? = null,
+    ) {
         val server = servers.firstOrNull { it.id == nodeId }
         if (server == null) {
             latencyTestInFlight.remove(nodeId)
@@ -2028,36 +2051,58 @@ fun MallocGfwApp(
         try {
             runCatching { NodeLatencyTester.measure(context, server, allowTemporaryCore) }
                 .onSuccess { latency ->
-                    val before = servers.firstOrNull { it.id == nodeId }
-                    AppController.edit { StateOps.setNodeLatency(it, nodeId, latency) }
-                    if (before != null && before != servers.firstOrNull { it.id == nodeId }) latencyStateChanged = true
+                    if (report != null) {
+                        report(nodeId, latency)
+                        latencyStateChanged = true
+                    } else {
+                        val before = servers.firstOrNull { it.id == nodeId }
+                        AppController.edit { StateOps.setNodeLatency(it, nodeId, latency) }
+                        if (before != null && before != servers.firstOrNull { it.id == nodeId }) latencyStateChanged = true
+                    }
                     AppLogManager.append(context, "LATENCY", "节点检测成功：${server.name} -> ${latency} ms")
-                    runtimeMessage = tr("节点 ${server.name} 检测完成，延迟 ${latency} ms。", "Node ${server.name} tested: ${latency} ms.", "Узел ${server.name} проверен: ${latency} мс.")
+                    if (announce) {
+                        runtimeMessage = tr("节点 ${server.name} 检测完成，延迟 ${latency} ms。", "Node ${server.name} tested: ${latency} ms.", "Узел ${server.name} проверен: ${latency} мс.")
+                    }
                 }
                 .onFailure { error ->
-                    val before = servers.firstOrNull { it.id == nodeId }
-                    AppController.edit { StateOps.setNodeLatency(it, nodeId, null) }
-                    if (before != null && before != servers.firstOrNull { it.id == nodeId }) latencyStateChanged = true
+                    if (report != null) {
+                        report(nodeId, null)
+                        latencyStateChanged = true
+                    } else {
+                        val before = servers.firstOrNull { it.id == nodeId }
+                        AppController.edit { StateOps.setNodeLatency(it, nodeId, null) }
+                        if (before != null && before != servers.firstOrNull { it.id == nodeId }) latencyStateChanged = true
+                    }
                     val latestIndex = servers.indexOfFirst { it.id == nodeId }
                     AppLogManager.append(context, "LATENCY", "节点检测失败：${server.name}", error)
-                    runtimeMessage = tr("节点 ${server.name} 检测失败：${error.message ?: "请稍后重试。"}", "Node ${server.name} test failed: ${error.message ?: "Try again later."}", "Не удалось проверить узел ${server.name}: ${error.message ?: "Повторите попытку позже."}")
-                    val latestServer = latestIndex.takeIf { it >= 0 }?.let { servers[it] }
-                    val fallbackServer = latestServer
-                        ?.takeIf {
-                            connectionStatus == ConnectionStatus.Connected &&
-                                vpnSnapshot.activeServerId == it.id &&
-                                !blockingReconnectInFlight &&
-                                pendingReconnectServerId.isNullOrBlank()
+                    if (announce) {
+                        runtimeMessage = tr("节点 ${server.name} 检测失败：${error.message ?: "请稍后重试。"}", "Node ${server.name} test failed: ${error.message ?: "Try again later."}", "Не удалось проверить узел ${server.name}: ${error.message ?: "Повторите попытку позже."}")
+                    }
+                    // A probe failure must never flap the live VPN from a
+                    // bulk test: the probe bypasses the VPN (probe process
+                    // / direct socket), so a failed probe says nothing
+                    // about the tunnel, and the live tunnel's health is
+                    // the heartbeat's job. Only a manual single-node test
+                    // may trigger the fallback.
+                    if (announce) {
+                        val latestServer = latestIndex.takeIf { it >= 0 }?.let { servers[it] }
+                        val fallbackServer = latestServer
+                            ?.takeIf {
+                                connectionStatus == ConnectionStatus.Connected &&
+                                    vpnSnapshot.activeServerId == it.id &&
+                                    !blockingReconnectInFlight &&
+                                    pendingReconnectServerId.isNullOrBlank()
+                            }
+                            ?.let(::fallbackNodeFor)
+                        if (latestServer != null && fallbackServer != null) {
+                            AppLogManager.append(context, "FALLBACK", "当前节点检测失败，准备切换备用节点", error)
+                            triggerFallbackReconnect(
+                                source = latestServer,
+                                fallback = fallbackServer,
+                                reason = "当前节点检测不通",
+                                disconnectFirst = true,
+                            )
                         }
-                        ?.let(::fallbackNodeFor)
-                    if (latestServer != null && fallbackServer != null) {
-                        AppLogManager.append(context, "FALLBACK", "当前节点检测失败，准备切换备用节点", error)
-                        triggerFallbackReconnect(
-                            source = latestServer,
-                            fallback = fallbackServer,
-                            reason = "当前节点检测不通",
-                            disconnectFirst = true,
-                        )
                     }
                 }
         } finally {
@@ -2108,6 +2153,26 @@ fun MallocGfwApp(
         if (pending.isEmpty()) return
         runtimeMessage = tr("正在检测 ${pending.size} 个节点…", "Testing ${pending.size} nodes…", "Проверка узлов: ${pending.size}…")
         scope.launch {
+            // Batch the results: hundreds of per-node state edits arriving
+            // in bursts recomposed the whole nodes list per result and the
+            // page stopped scrolling. Collect for up to 500 ms (or 10
+            // results) and publish one edit per batch instead; one summary
+            // at the end replaces the per-node messages.
+            val batched = mutableMapOf<String, Int?>()
+            var tested = 0
+            var failed = 0
+            fun flushBatch() {
+                if (batched.isEmpty()) return
+                val batch = batched.toMap()
+                batched.clear()
+                AppController.edit { StateOps.setNodeLatencies(it, batch) }
+            }
+            val flushJob = scope.launch {
+                while (isActive) {
+                    delay(LATENCY_WARM_THROTTLE_MS)
+                    flushBatch()
+                }
+            }
             try {
                 val queue = Channel<String>(Channel.UNLIMITED)
                 pending.forEach { queue.trySend(it) }
@@ -2115,11 +2180,29 @@ fun MallocGfwApp(
                 coroutineScope {
                     repeat(minOf(GROUP_LATENCY_WORKERS, pending.size)) {
                         launch {
-                            for (id in queue) runLatencyTest(id, allowTemporaryCore = false, announce = false)
+                            for (id in queue) {
+                                runLatencyTest(
+                                    id,
+                                    allowTemporaryCore = false,
+                                    announce = false,
+                                ) { nodeId, latency ->
+                                    batched[nodeId] = latency
+                                    tested++
+                                    if (latency == null) failed++
+                                    if (batched.size >= 10) flushBatch()
+                                }
+                            }
                         }
                     }
                 }
             } finally {
+                flushJob.cancel()
+                flushBatch()
+                runtimeMessage = if (failed > 0) {
+                    tr("检测完成：$tested 个节点，$failed 个失败。", "Test done: $tested nodes, $failed failed.", "Проверка завершена: узлов — $tested, неудач — $failed.")
+                } else {
+                    tr("检测完成：$tested 个节点。", "Test done: $tested nodes.", "Проверка завершена: узлов — $tested.")
+                }
                 // One last rebuild so the fastest-node line isn't a second stale.
                 lastLatencyWarmAtMs = 0L
                 warmServerSections()
@@ -2798,6 +2881,20 @@ fun MallocGfwApp(
                             // subscriptions open the existing screen.
                             onSelectProxyMode = ::updateProxyMode,
                             onOpenSubscriptions = { navigateSecondary(AppScreen.Subscriptions) },
+                            // TOP-1 Smart Routing: rule switches go through
+                            // the same toggle the Rules page uses (it also
+                            // downloads a list that was never fetched); the
+                            // DNS switch flips System <-> Remote and
+                            // reconnects a running VPN like Settings does.
+                            // Custom DNS is guarded in the sheet itself.
+                            onToggleRuleSource = ::toggleRuleSourceEnabled,
+                            onSetDnsDirect = { direct ->
+                                updateDnsSettings(if (direct) AppDnsMode.System else AppDnsMode.Remote, "")
+                            },
+                            onOpenRules = {
+                                goToMain(MainTab.Settings)
+                                navigateSecondary(AppScreen.Rules)
+                            },
                             sharedTransitionScope = this@SharedTransitionLayout,
                             animatedVisibilityScope = this@AnimatedContent,
                             sharedKeyPrefix = "home",
@@ -2846,6 +2943,14 @@ fun MallocGfwApp(
                             serversLoading = !serverSectionsWarmed,
                             onTestGroupDownload = ::testGroupDownload,
                             onStopGroupDownload = ::stopGroupDownload,
+                            // "连最快": a manual choice (auto-select stops,
+                            // like tapping a row), then the existing
+                            // connect/switch path; after starting it lands
+                            // on Home so the connection state is visible.
+                            onConnectFastest = { id ->
+                                stopAutoSelectForManualChoice(id)
+                                servers.firstOrNull { it.id == id }?.let { connectOrSwitchServer(it, navigateHomeAfterStart = true) }
+                            },
                             // P3 merge wiring: threads the shared-transition scopes into
                             // ServersScreen -> GroupSectionRows -> ServerCard ("servers"
                             // prefix matches nodeDetailSharedPrefix on the detail side).

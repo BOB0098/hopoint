@@ -51,6 +51,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
@@ -58,6 +59,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -369,9 +371,16 @@ internal fun SettingToggleRow(
     subtitle: String,
     checked: Boolean,
     onToggle: () -> Unit,
+    /**
+     * False renders the pill unclickable and dims the row: for a switch
+     * whose value is fixed somewhere else (Smart Routing's DNS switch when
+     * a custom DNS server is set in Settings — the sheet must not overwrite
+     * that choice, so the switch shows on but cannot be flipped here).
+     */
+    enabled: Boolean = true,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = TouchTarget.Min),
+        modifier = Modifier.fillMaxWidth().heightIn(min = TouchTarget.Min).alpha(if (enabled) 1f else 0.5f),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -379,7 +388,36 @@ internal fun SettingToggleRow(
             SettingTitle(title)
             SettingSubtitle(subtitle)
         }
-        TogglePill(checked = checked, onClick = onToggle)
+        TogglePill(checked = checked, onClick = if (enabled) onToggle else null)
+    }
+}
+
+/**
+ * A navigation row in the [SettingToggleRow] shape: title/subtitle on the
+ * left, a chevron on the right. Used where one sheet opens another
+ * (quick settings -> Smart Routing, Smart Routing -> Rules).
+ */
+@Composable
+internal fun SettingNavRow(
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = TouchTarget.Min).clickable(onClick = onClick),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = Spacing.Large)) {
+            SettingTitle(title)
+            SettingSubtitle(subtitle)
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
+            contentDescription = null,
+            tint = TextSecondary,
+            modifier = Modifier.size(IconSize.Small),
+        )
     }
 }
 
@@ -773,7 +811,10 @@ internal fun <T> SegmentedControl(
                     // set — announce which is on (was just the label +
                     // "double tap to activate" on every segment).
                     .semantics {
-                        selected = active
+                        // The `selected` parameter of SegmentedControl
+                        // shadows the semantics extension property of the
+                        // same name (a val can't be assigned): qualify it.
+                        this.selected = active
                         role = Role.RadioButton
                     }
                     .padding(vertical = 9.dp),

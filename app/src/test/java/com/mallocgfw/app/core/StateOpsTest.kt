@@ -4,6 +4,7 @@ import com.mallocgfw.app.model.AppStateStore
 import com.mallocgfw.app.model.ImportParser
 import com.mallocgfw.app.model.ImportPreview
 import com.mallocgfw.app.model.ManualNodeFactory
+import com.mallocgfw.app.model.NodeQualityHistory
 import com.mallocgfw.app.model.PersistedAppState
 import com.mallocgfw.app.model.ProxyMode
 import com.mallocgfw.app.model.ServerGroup
@@ -204,6 +205,23 @@ class StateOpsTest {
         assertTrue(StateOps.removalEffect(apps, StateOps.removeNode(apps, "x")!!, "a") is StateOps.RemovalEffect.Reconnect)
         // A node nothing uses: the connection stays.
         assertEquals(StateOps.RemovalEffect.None, StateOps.removalEffect(apps, StateOps.removeNode(apps, "u")!!, "a"))
+    }
+
+    @Test
+    fun latencyResultsFeedTheLearnedHistory() {
+        val before = state(node("a", "g"))
+        val afterSuccess = StateOps.setNodeLatencies(before, mapOf("a" to 200), nowMs = 1_000L)
+        assertEquals(listOf(200), afterSuccess.servers.single().qualityHistory.samples.map { it.latencyMs })
+        assertEquals(200, afterSuccess.servers.single().latencyMs)
+        val afterFailure = StateOps.setNodeLatency(afterSuccess, "a", null, nowMs = 2_000L)
+        assertEquals(listOf(200, null), afterFailure.servers.single().qualityHistory.samples.map { it.latencyMs })
+        // A failure stamps the test time but leaves no latency, as before.
+        assertEquals(0, afterFailure.servers.single().latencyMs)
+        assertEquals(2_000L, afterFailure.servers.single().latencyTestedAtMs)
+        // Clearing saved results clears what auto-select learned, too.
+        val cleared = StateOps.clearTestResults(afterFailure)
+        assertEquals(NodeQualityHistory(), cleared.servers.single().qualityHistory)
+        assertEquals(0, cleared.servers.single().latencyMs)
     }
 
     @Test

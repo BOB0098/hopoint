@@ -92,6 +92,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
@@ -101,6 +102,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import com.mallocgfw.app.model.ConnectionStatus
 import com.mallocgfw.app.model.ProxyMode
+import com.mallocgfw.app.model.RuleSourceItem
 import com.mallocgfw.app.model.ServerGroup
 import com.mallocgfw.app.model.NodeFlags
 import com.mallocgfw.app.model.ServerNode
@@ -152,6 +154,12 @@ internal fun HomeScreen(
     // would leave the running tunnel on the old mode.
     onSelectProxyMode: (ProxyMode) -> Unit = {},
     onOpenSubscriptions: () -> Unit = {},
+    // TOP-1 Smart Routing: the switches write through MallocGfwApp's
+    // toggleRuleSourceEnabled / updateDnsSettings (same paths the Rules and
+    // Settings pages use); the sheet never writes state itself.
+    onToggleRuleSource: (String) -> Unit = {},
+    onSetDnsDirect: (Boolean) -> Unit = {},
+    onOpenRules: () -> Unit = {},
     // P3-A: shared-transition scopes + key prefix ("home"), null from any
     // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -185,6 +193,11 @@ internal fun HomeScreen(
     // onSelectProxyMode → updateProxyMode (see the parameter above).
     var appSettings by AppStateField({ it.settings }) { s, v -> s.copy(settings = v) }
     var showQuickSettings by rememberSaveable { mutableStateOf(false) }
+    var showSmartRouting by rememberSaveable { mutableStateOf(false) }
+    // TOP-1: the Smart Routing sheet reads the live rule sources so its
+    // switches and preview always show the real state (also if the user
+    // changed the same sources in the Rules page).
+    val ruleSources: List<RuleSourceItem> by AppStateView { it.ruleSources }
     // §7 item 8 (conditional visibility): a lone empty Local group is not
     // content — first run ships it with zero servers and zero
     // subscriptions (FakeRepository), so "nothing yet" means no servers
@@ -383,7 +396,26 @@ internal fun HomeScreen(
             onAutoConnectChange = { enabled ->
                 appSettings = appSettings.copy(autoConnectOnLaunch = enabled)
             },
+            onOpenSmartRouting = {
+                showQuickSettings = false
+                showSmartRouting = true
+            },
             onDismiss = { showQuickSettings = false },
+        )
+    }
+    if (showSmartRouting) {
+        SmartRoutingSheet(
+            sources = ruleSources,
+            dnsMode = appSettings.dnsMode,
+            region = appSettings.geoRoutingRegion,
+            globalMode = proxyMode == ProxyMode.Global,
+            onToggleRuleSource = onToggleRuleSource,
+            onSetDnsDirect = onSetDnsDirect,
+            onOpenRules = {
+                showSmartRouting = false
+                onOpenRules()
+            },
+            onDismiss = { showSmartRouting = false },
         )
     }
 }
@@ -953,6 +985,9 @@ private fun HomeQuickSettingsLabel(onClick: () -> Unit) {
  *   already offers (auto-reconnect, auto-connect on launch), written
  *   with the same copy and the same words. Nothing here is simulated:
  *   every row reads and writes real state.
+ * - Smart Routing → a row that opens its own sheet (TOP-1): three
+ *   switches plus a live preview of the rules they generate, each
+ *   writing to the existing rule system (see SmartRoutingSheet).
  * Built on the existing OptionSheet (mode options + footer toggles), so
  * the sheet behavior (slide, scrim, back) is the shared one.
  */
@@ -964,6 +999,7 @@ private fun HomeQuickSettingsSheet(
     onSelectProxyMode: (ProxyMode) -> Unit,
     onAutoReconnectChange: (Boolean) -> Unit,
     onAutoConnectChange: (Boolean) -> Unit,
+    onOpenSmartRouting: () -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     OptionSheet(
@@ -1002,6 +1038,18 @@ private fun HomeQuickSettingsSheet(
                 subtitle = "打开应用时恢复上次线路。",
                 checked = autoConnectOnLaunch,
                 onToggle = { onAutoConnectChange(!autoConnectOnLaunch) },
+            )
+            GroupDivider()
+            // TOP-1 Smart Routing lives in its own sheet: three switches
+            // plus a live preview is too much for this sheet's footer.
+            SettingNavRow(
+                title = uiText("智能路由", "Smart routing", "Умная маршрутизация"),
+                subtitle = uiText(
+                    "国内直连、广告拦截、DNS，几个开关搞定分流。",
+                    "Home sites, ads and DNS in a few switches.",
+                    "Домашние сайты, реклама и DNS — в нескольких переключателях.",
+                ),
+                onClick = onOpenSmartRouting,
             )
         },
     )
@@ -1253,6 +1301,10 @@ internal fun ServersScreen(
     latencyTestingIds: Set<String>,
     onTestLatency: (String) -> Unit,
     onTestGroupLatency: (List<String>) -> Unit,
+    /** "连最快": pick the fastest tested node and connect through the
+     * existing select+connect path (MallocGfwApp wires this to
+     * connectOrSwitchServer). Default no-op keeps other call sites compiling. */
+    onConnectFastest: (String) -> Unit = {},
     // Retained for call-site compatibility: node delete lives on the
     // detail screen now (the old row offered it via the card's delete
     // action, which the new ServerCard removes).
@@ -1317,6 +1369,32 @@ internal fun ServersScreen(
     var favoritesOnly by rememberSaveable { mutableStateOf(false) }
     var showSpeedTestDialog by rememberSaveable { mutableStateOf(false) }
     var speedTestDialogGroupId by rememberSaveable { mutableStateOf<String?>(null) }
+    // Bulk-test results panel (Throne pattern, research §2.7): opens by
+    // hand from the summary header ("查看测速结果"), or on its own when a
+    // bulk test started from the speed-test dialog finishes. Single-node
+    // tests (row bolt, group bolt) never set bulkTestPending, so they
+    // never auto-open the panel. bulkTestWasActive gates the completion:
+    // a Start whose nodes were all already testing / unsupported never
+    // observes an active run, so it must not auto-open on some later,
+    // unrelated test finishing.
+    var showBulkResults by rememberSaveable { mutableStateOf(false) }
+    // Plain remember, deliberately NOT saveable: after a rotation or
+    // process death the in-flight test is gone, and a restored "pending"
+    // flag would auto-open the panel when some later, unrelated test
+    // finishes. Missing one auto-open is harmless (the header's
+    // "查看测速结果" always opens it by hand); a stale auto-open is not.
+    var bulkTestPending by remember { mutableStateOf(false) }
+    var bulkTestWasActive by remember { mutableStateOf(false) }
+    val bulkTestingActive = latencyTestingIds.isNotEmpty() || downloadGroupId != null
+    LaunchedEffect(bulkTestingActive) {
+        if (bulkTestingActive) {
+            bulkTestWasActive = true
+        } else if (bulkTestWasActive && bulkTestPending) {
+            bulkTestWasActive = false
+            bulkTestPending = false
+            if (testedCount > 0) showBulkResults = true
+        }
+    }
     var fastestMenuOpen by rememberSaveable { mutableStateOf(false) }
     var regionMenuOpen by rememberSaveable { mutableStateOf(false) }
     var sortMenuOpen by rememberSaveable { mutableStateOf(false) }
@@ -1477,6 +1555,8 @@ internal fun ServersScreen(
                     showSpeedTestDialog = true
                 },
                 speedTestEnabled = allNodes.isNotEmpty(),
+                onOpenBulkResults = { showBulkResults = true },
+                bulkResultsEnabled = testedCount > 0,
                 modifier = Modifier.padding(bottom = Spacing.XXLarge),
             )
         }
@@ -1891,14 +1971,44 @@ internal fun ServersScreen(
             sizeMb = speedTestSizeMb,
             onSizeChange = onSpeedTestSizeChange,
             onClearResults = onClearTestResults,
-            onTestLatency = onTestGroupLatency,
-            onTestDownload = onTestGroupDownload,
+            // Start dismisses the dialog (the ChoiceDialogFrame pattern:
+            // every other caller dismisses in onSave; this one never did,
+            // so after "开始测试" the dialog played its exit animation and
+            // then stayed mounted invisible, with back/outside-tap
+            // swallowed by the frame's exit guard) and arms the results
+            // panel's auto-open for when this bulk test finishes.
+            onTestLatency = { ids ->
+                bulkTestPending = true
+                showSpeedTestDialog = false
+                speedTestDialogGroupId = null
+                onTestGroupLatency(ids)
+            },
+            onTestDownload = { groupId, ids ->
+                bulkTestPending = true
+                showSpeedTestDialog = false
+                speedTestDialogGroupId = null
+                onTestGroupDownload(groupId, ids)
+            },
             // Also clears the group scope, so the next open from the
             // status header tests all visible nodes again.
             onDismiss = {
                 showSpeedTestDialog = false
                 speedTestDialogGroupId = null
             },
+        )
+    }
+
+    if (showBulkResults) {
+        BulkTestResultsPanel(
+            nodes = allNodes,
+            testingCount = testingCount,
+            selectedServerId = selectedServerId,
+            onSelectServer = onSelectServer,
+            onConnectFastest = { id ->
+                showBulkResults = false
+                onConnectFastest(id)
+            },
+            onDismiss = { showBulkResults = false },
         )
     }
 
@@ -2005,6 +2115,9 @@ private fun NodesStatusHeader(
     onStopDownload: () -> Unit,
     onOpenSpeedTest: () -> Unit,
     speedTestEnabled: Boolean,
+    /** Manual entry to the bulk-test results panel; hidden while nothing is tested yet. */
+    onOpenBulkResults: () -> Unit = {},
+    bulkResultsEnabled: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     SurfaceCard(
@@ -2123,6 +2236,33 @@ private fun NodesStatusHeader(
                         .heightIn(min = TouchTarget.Min)
                         .clickable(onClick = onStopDownload)
                         .padding(horizontal = Spacing.Medium, vertical = Spacing.Medium),
+                )
+            }
+        }
+        // Manual entry to the bulk-test results panel (Throne pattern):
+        // one centred row under the progress, shown only once a result
+        // exists. The auto-open on bulk-test completion covers the first
+        // run; this covers every later look (results from an earlier test,
+        // or a test that finished while the user was on another page).
+        if (bulkResultsEnabled) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = TouchTarget.Min)
+                    .clip(Radius.MediumShape)
+                    .clickable(onClick = onOpenBulkResults)
+                    .padding(vertical = Spacing.Medium),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = uiText("查看测速结果", "View test results", "Посмотреть результаты"),
+                    color = Primary,
+                    fontSize = TypeScale.Body,
+                    lineHeight = TypeScale.BodyLine,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }

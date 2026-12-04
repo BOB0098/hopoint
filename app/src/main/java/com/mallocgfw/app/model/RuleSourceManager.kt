@@ -46,6 +46,8 @@ object RuleSourceManager {
 
     /** The built-in "home sites direct" list; what it uses depends on the direct region. */
     const val HOME_SITES_ID = DEFAULT_SHADOWROCKET_ID
+    /** The built-in ad-blocking list; the Smart Routing 广告拦截 switch toggles it. */
+    const val ADS_RULE_ID = "rule_default_ads"
     /** Was a second built-in with the same China list in Surge format; merged into the Shadowrocket one. */
     private const val LEGACY_SURGE_ID = "rule_default_surge"
     private const val CONNECT_TIMEOUT_MS = 10_000
@@ -87,7 +89,7 @@ object RuleSourceManager {
             "https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Shadowrocket/China/China_Domain.list",
             RuleSourceType.Shadowrocket, RuleTargetPolicy.Direct, enabled = true,
         ),
-        builtIn("rule_default_ads", "广告拦截（精简）", blackmatrix("AdvertisingLite"), RuleSourceType.Surge, RuleTargetPolicy.Block, enabled = false),
+        builtIn(ADS_RULE_ID, "广告拦截（精简）", blackmatrix("AdvertisingLite"), RuleSourceType.Surge, RuleTargetPolicy.Block, enabled = false),
         builtIn("rule_default_httpdns", "屏蔽国内 App 私有 DNS", blackmatrix("BlockHttpDNS"), RuleSourceType.Surge, RuleTargetPolicy.Block, enabled = false),
         builtIn("rule_default_steam", "Steam 下载直连", blackmatrix("SteamCN"), RuleSourceType.Surge, RuleTargetPolicy.Direct, enabled = true),
         builtIn("rule_default_tracker", "BT Tracker 直连", blackmatrix("PrivateTracker"), RuleSourceType.Surge, RuleTargetPolicy.Direct, enabled = true),
@@ -132,7 +134,7 @@ object RuleSourceManager {
                 "Для региона (США) нет списка сайтов; напрямую идут только IP США.",
             )
         }
-        "rule_default_ads" -> Triple(
+        ADS_RULE_ID -> Triple(
             "拦截常见广告和统计域名；个别网站或 App 可能显示异常。",
             "Blocks common ad and tracking domains; a few sites or apps may misbehave.",
             "Блокирует рекламу и трекеры; отдельные сайты или приложения могут работать неправильно.",
