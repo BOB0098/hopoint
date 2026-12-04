@@ -562,7 +562,7 @@ class XrayConfigFactoryTest {
                 overrideJson = """{"routing": {"rules": [{"type": "field"}]}}""",
             ),
         )
-        assertEquals(base.toString(), withBadOverride.toString())
+        assertEquals(normalizedConfig(base.toString()), normalizedConfig(withBadOverride.toString()))
         val withGarbage = JSONObject(
             XrayConfigFactory.buildVpn(
                 node = testNode(),
@@ -570,7 +570,7 @@ class XrayConfigFactoryTest {
                 overrideJson = "{not json",
             ),
         )
-        assertEquals(base.toString(), withGarbage.toString())
+        assertEquals(normalizedConfig(base.toString()), normalizedConfig(withGarbage.toString()))
     }
 
     @Test
@@ -579,8 +579,33 @@ class XrayConfigFactoryTest {
         val empty = JSONObject(
             XrayConfigFactory.buildVpn(node = testNode(), geoRoutingRegion = AppGeoRoutingRegion.China, overrideJson = ""),
         )
-        assertEquals(base.toString(), empty.toString())
+        assertEquals(normalizedConfig(base.toString()), normalizedConfig(empty.toString()))
     }
+
+    /**
+     * buildVpn mints a fresh ephemeral local-proxy allocation (random ports +
+     * random SOCKS/HTTP credentials) on every call, so two builds of the same
+     * input differ in exactly those volatile fields. Normalize them away
+     * before comparing configs; any structural difference still shows up.
+     */
+    private fun normalizedConfig(json: String): String {
+        fun normalize(value: Any?): Any? = when (value) {
+            is JSONObject -> JSONObject().apply {
+                val keys = value.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    put(key, if (key in VOLATILE_KEYS) "<volatile>" else normalize(value.get(key)))
+                }
+            }
+            is JSONArray -> JSONArray().apply {
+                for (index in 0 until value.length()) put(normalize(value.get(index)))
+            }
+            else -> value
+        }
+        return normalize(JSONObject(json)).toString()
+    }
+
+    private val VOLATILE_KEYS = setOf("port", "pass", "user", "password")
 
     private fun JSONArray.indexOfFirstRule(predicate: (JSONObject) -> Boolean): Int {
         for (index in 0 until length()) {

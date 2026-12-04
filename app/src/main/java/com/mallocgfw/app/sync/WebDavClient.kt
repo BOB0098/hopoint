@@ -290,11 +290,13 @@ internal fun digestAuthHeader(
     return "Digest " + parts.joinToString(", ")
 }
 
-/** File names from a PROPFIND multistatus body; the directory itself (a trailing-slash href) is skipped. */
+/** File names from a PROPFIND multistatus body; hrefs ending in '/' are directories (the listed directory itself included) and are skipped. */
 internal fun parsePropfindHrefs(xml: String): List<String> {
     val hrefPattern = Regex("""<(?:\w+:)?href>([^<]+)</(?:\w+:)?href>""", RegexOption.IGNORE_CASE)
     return hrefPattern.findAll(xml)
-        .map { URLDecoder.decode(it.groupValues[1].trim(), "UTF-8") }
+        .map { it.groupValues[1].trim() }
+        .filter { !it.endsWith('/') }
+        .map { URLDecoder.decode(it, "UTF-8") }
         .map { it.trimEnd('/').substringAfterLast('/') }
         .filter { it.isNotEmpty() && it != "." && it != ".." }
         .distinct()
