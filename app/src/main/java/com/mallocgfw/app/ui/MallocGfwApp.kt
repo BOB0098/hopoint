@@ -2783,7 +2783,11 @@ fun MallocGfwApp(
      * auto-select freshness window, [AutoSelectEngine.isFresh]); a stale
      * one is the next round's job.
      */
-    private fun maybeFailoverAfterLatencyFailure() {
+    // MallocGfwApp is a @Composable function, so the helpers declared
+    // inside it are local functions — `private` is not applicable to
+    // them (the compiler rejects it). No modifier: still invisible
+    // outside this function.
+    fun maybeFailoverAfterLatencyFailure() {
         if (!appSettings.autoSelect.enabled) return
         if (connectionStatus != ConnectionStatus.Connected && connectionStatus != ConnectionStatus.Disconnected) return
         if (blockingReconnectInFlight) return
@@ -3994,7 +3998,7 @@ fun MallocGfwApp(
                             // later-tapped node until activeServerId was
                             // written back on reconnect).
                             onSelectServer = { id ->
-                                if (connectionStatus == ConnectionStatus.Disconnecting) return@onSelectServer
+                                if (connectionStatus == ConnectionStatus.Disconnecting) return@ServersScreen
                                 stopAutoSelectForManualChoice(id)
                                 selectServerForUi(id)
                                 if (connectionStatus == ConnectionStatus.Connected) {

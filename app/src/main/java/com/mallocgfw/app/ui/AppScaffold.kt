@@ -441,14 +441,19 @@ internal fun MainTopBar(
                             // opened the dialog, no second stop button
                             // anywhere; the guard text "请等它完成或先停止"
                             // is true now that stopping exists.
+                            // uiText is @Composable: resolve the string
+                            // here, not inside Modifier.semantics (not a
+                            // @Composable context — the compiler rejects
+                            // @Composable calls there).
+                            val downloadProgressDesc = uiText(
+                                "下载测速进行中 $downloadGroupProgress，点按停止",
+                                "Download test in progress $downloadGroupProgress, tap to stop",
+                                "Идёт проверка загрузки $downloadGroupProgress, нажмите, чтобы остановить",
+                            )
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.semantics(mergeDescendants = true) {
-                                    contentDescription = uiText(
-                                        "下载测速进行中 $downloadGroupProgress，点按停止",
-                                        "Download test in progress $downloadGroupProgress, tap to stop",
-                                        "Идёт проверка загрузки $downloadGroupProgress, нажмите, чтобы остановить",
-                                    )
+                                    contentDescription = downloadProgressDesc
                                 },
                             ) {
                                 Text(
@@ -479,10 +484,14 @@ internal fun MainTopBar(
                         // The switch itself announces 开/关 (TogglePill
                         // carries the Switch role); the merged semantics
                         // give it the full name for TalkBack.
+                        // uiText is @Composable: resolve it here, not
+                        // inside Modifier.semantics (not a @Composable
+                        // context).
+                        val hideTimeoutDesc = uiText("隐藏超时代理", "Hide timed-out proxies", "Скрывать прокси с таймаутом")
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.semantics(mergeDescendants = true) {
-                                contentDescription = uiText("隐藏超时代理", "Hide timed-out proxies", "Скрывать прокси с таймаутом")
+                                contentDescription = hideTimeoutDesc
                             },
                         ) {
                             Icon(
