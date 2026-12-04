@@ -3,6 +3,8 @@ plugins {
     // AGP 9 compiles Kotlin itself (built-in Kotlin); only the Compose compiler
     // plugin still has to be applied explicitly.
     id("org.jetbrains.kotlin.plugin.compose")
+    // P4/W3 Paparazzi screenshot tests (version in the root build file).
+    id("app.cash.paparazzi")
 }
 
 import java.util.Properties
@@ -159,4 +161,8 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20260814")
+    // P4/W3 Paparazzi screenshot tests: same version as the plugin (root
+    // build file). Runs inside testDebugUnitTest; goldens live in
+    // app/src/test/snapshots (see hopoint-uiux/P4-W3-SHOTS.md).
+    testImplementation("app.cash.paparazzi:paparazzi:2.0.0-alpha05.1")
 }

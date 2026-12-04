@@ -344,7 +344,7 @@ internal fun PerAppScreen(
                     )
                 }
             }
-            items(sectionApps, key = { it.id }) { app ->
+            items(sectionApps, key = { it.id }, contentType = { "app" }) { app ->
                 val installed = app.id in installedIds
                 val route = when {
                     !app.enabled -> uiText("不代理", "Not proxied", "Без прокси")
@@ -462,7 +462,7 @@ internal fun DiagnosticsScreen(
         item(key = "diag-topbar") {
             AppTopBar(title = "系统诊断", subtitle = "故障分析", onBack = onBack)
         }
-        items(steps, key = { it.key }) { step ->
+        items(steps, key = { it.key }, contentType = { "diagnostic-step" }) { step ->
             DiagnosticCard(step = step)
         }
         item(key = "diag-actions") {
@@ -509,7 +509,7 @@ internal fun SettingsScreen(
             GroupedCard {
                 ListRow(
                     title = uiText("通用", "General", "Общие"),
-                    subtitle = uiText("语言、深色模式、备份、关于", "Language, theme, backup, about", "Язык, тема, копия, о приложении"),
+                    subtitle = uiText("语言、深色模式、关于", "Language, theme, about", "Язык, тема, о приложении"),
                     icon = Icons.Rounded.Tune,
                     onClick = onOpenGeneral,
                 )
@@ -536,16 +536,10 @@ internal fun GeneralSettingsScreen(
     onBack: () -> Unit,
     onLanguageChange: (AppLanguage) -> Unit,
     onToggleTheme: () -> Unit,
-    onExportBackup: () -> Unit = {},
-    onImportBackup: () -> Unit = {},
     onOpenAbout: () -> Unit,
     onOpenSystemVpnSettings: () -> Unit = {},
-    /** The pre-1.0 app's version when it is still installed; null hides the offer. */
-    legacyVersion: String? = null,
-    onOpenLegacyMigration: () -> Unit = {},
 ) {
     var showAlwaysOnDialog by rememberSaveable { mutableStateOf(false) }
-    var showExportDialog by rememberSaveable { mutableStateOf(false) }
     var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
@@ -606,35 +600,6 @@ internal fun GeneralSettingsScreen(
                 )
             }
         }
-        item(key = "general-backup") {
-            SettingsGroup(title = uiText("备份与恢复", "Backup and restore", "Резервная копия")) {
-                SettingDualActionRow(
-                    title = uiText("配置备份", "Settings backup", "Копия настроек"),
-                    subtitle = uiText(
-                        "把节点、订阅、规则和设置导出成文件，或从文件恢复。",
-                        "Export nodes, subscriptions, rules and settings to a file, or restore from one.",
-                        "Экспорт узлов, подписок, правил и настроек в файл или восстановление из файла.",
-                    ),
-                    primaryActionText = uiText("导出", "Export", "Экспорт"),
-                    onPrimaryAction = { showExportDialog = true },
-                    secondaryActionText = uiText("恢复", "Restore", "Восстановить"),
-                    onSecondaryAction = onImportBackup,
-                )
-                if (legacyVersion != null) {
-                    Spacer(Modifier.height(Spacing.Large))
-                    SettingActionRow(
-                        title = uiText("从旧版迁移", "Migrate from the old app", "Перенос из старого приложения"),
-                        subtitle = uiText(
-                            "检测到旧版 $legacyVersion，可把它的节点、订阅和设置搬过来。",
-                            "Old app $legacyVersion found: bring its nodes, subscriptions and settings over.",
-                            "Найдено старое приложение $legacyVersion: перенесите его узлы, подписки и настройки.",
-                        ),
-                        actionText = uiText("开始", "Start", "Начать"),
-                        onAction = onOpenLegacyMigration,
-                    )
-                }
-            }
-        }
         item(key = "general-about") {
             SettingsGroup(title = uiText("关于", "About", "О приложении")) {
                 SettingActionRow(
@@ -650,16 +615,6 @@ internal fun GeneralSettingsScreen(
                 )
             }
         }
-    }
-
-    if (showExportDialog) {
-        ExportBackupDialog(
-            onDismiss = { showExportDialog = false },
-            onContinue = {
-                showExportDialog = false
-                onExportBackup()
-            },
-        )
     }
 
     if (showAlwaysOnDialog) {
@@ -708,9 +663,12 @@ internal fun AdvancedSettingsScreen(
     onOpenPermission: () -> Unit,
     onOpenTailscale: () -> Unit,
     onOpenMcp: () -> Unit,
+    onExportBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
 ) {
     var showDnsDialog by rememberSaveable { mutableStateOf(false) }
     var showQuickTileDialog by rememberSaveable { mutableStateOf(false) }
+    var showExportDialog by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -839,6 +797,22 @@ internal fun AdvancedSettingsScreen(
                 )
             }
         }
+        item(key = "advanced-backup") {
+            SettingsGroup(title = uiText("备份与恢复", "Backup and restore", "Резервная копия")) {
+                SettingDualActionRow(
+                    title = uiText("配置备份", "Settings backup", "Копия настроек"),
+                    subtitle = uiText(
+                        "把节点、订阅、规则和设置导出成文件，或从文件恢复。",
+                        "Export nodes, subscriptions, rules and settings to a file, or restore from one.",
+                        "Экспорт узлов, подписок, правил и настроек в файл или восстановление из файла.",
+                    ),
+                    primaryActionText = uiText("导出", "Export", "Экспорт"),
+                    onPrimaryAction = { showExportDialog = true },
+                    secondaryActionText = uiText("恢复", "Restore", "Восстановить"),
+                    onSecondaryAction = onImportBackup,
+                )
+            }
+        }
     }
 
     if (showDnsDialog) {
@@ -862,6 +836,16 @@ internal fun AdvancedSettingsScreen(
             onContinue = {
                 showQuickTileDialog = false
                 onAddQuickSettingsTile()
+            },
+        )
+    }
+
+    if (showExportDialog) {
+        ExportBackupDialog(
+            onDismiss = { showExportDialog = false },
+            onContinue = {
+                showExportDialog = false
+                onExportBackup()
             },
         )
     }

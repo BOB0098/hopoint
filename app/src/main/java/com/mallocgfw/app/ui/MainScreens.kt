@@ -62,8 +62,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.ui.draw.clip
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.Spring
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.Color
@@ -72,7 +70,6 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.LinearEasing
 import com.mallocgfw.app.ui.theme.PrimaryStrong
-import androidx.compose.ui.draw.scale
 import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.IsLightTheme
 import com.mallocgfw.app.ui.theme.Success
@@ -85,6 +82,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -92,6 +90,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -287,7 +289,7 @@ internal fun HomeScreen(
             // Intra-group 8.dp (label to card) against the 24.dp between
             // groups: the label belongs to this card, the gaps say so.
             Column(
-                modifier = Modifier.animateItem(placementSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+                modifier = Modifier.animateItem(placementSpec = motionSpring()),
                 verticalArrangement = Arrangement.spacedBy(Spacing.Medium),
             ) {
                 ConnectHero(
@@ -424,6 +426,31 @@ private fun ConnectHero(
         null
     }
     val accent = Primary
+    // TalkBack: the power icon's name ("连接"/"断开连接") is the action,
+    // but the current state was only visible text below the button. The
+    // state rides here so TalkBack announces e.g. "断开连接, 已连接,
+    // 按钮" instead of just the action (WCAG 4.1.3 / 1.3.1). uiText
+    // cannot run inside the semantics block, so resolve it first.
+    val connectStateDescription = uiText(
+        when (connectionStatus) {
+            ConnectionStatus.Connected -> "已连接"
+            ConnectionStatus.Connecting -> "正在连接"
+            ConnectionStatus.Disconnecting -> "正在断开"
+            ConnectionStatus.Disconnected -> "未连接"
+        },
+        when (connectionStatus) {
+            ConnectionStatus.Connected -> "Connected"
+            ConnectionStatus.Connecting -> "Connecting"
+            ConnectionStatus.Disconnecting -> "Disconnecting"
+            ConnectionStatus.Disconnected -> "Disconnected"
+        },
+        when (connectionStatus) {
+            ConnectionStatus.Connected -> "Подключено"
+            ConnectionStatus.Connecting -> "Подключение"
+            ConnectionStatus.Disconnecting -> "Отключение"
+            ConnectionStatus.Disconnected -> "Отключено"
+        },
+    )
     // The hero is a compact control now, not a poster: the circle was
     // 212.dp on a 360.dp phone (hero block 318.dp tall, ~45% of the first
     // viewport) and the node card sat below the fold. The block is now
@@ -478,7 +505,18 @@ private fun ConnectHero(
                 Box(
                     modifier = Modifier
                         .size(heroSize)
-                        .scale(haloScale)
+                        // P4-W1: haloScale is an animateFloatAsState value;
+                        // the old .scale(value) overload read it in
+                        // Composition and recomposed ConnectHero on every
+                        // frame of the 450ms halo. The graphicsLayer
+                        // lambda reads it in the Draw phase only (.scale
+                        // is graphicsLayer-based, so this is identical
+                        // visually). glowAlpha/ripple below were already
+                        // Draw-phase reads inside drawBehind.
+                        .graphicsLayer {
+                            scaleX = haloScale
+                            scaleY = haloScale
+                        }
                         .clip(CircleShape)
                         .background(Primary.copy(alpha = if (connected) 0.12f else 0.06f)),
                 )
@@ -505,6 +543,10 @@ private fun ConnectHero(
                     modifier = Modifier
                         .size(heroSize * 0.75f)
                         .clip(CircleShape)
+                        .semantics {
+                            role = Role.Button
+                            stateDescription = connectStateDescription
+                        }
                         .clickable(enabled = !busy, onClick = onToggleConnection),
                 ) {
                     Box(modifier = Modifier.fillMaxSize().background(face), contentAlignment = Alignment.Center) {
@@ -622,7 +664,12 @@ private fun HomeStatsCard(
                 sharedTransitionScope = sharedTransitionScope,
                 animatedVisibilityScope = animatedVisibilityScope,
             )
-            .clickable(onClick = onOpenStats),
+            // TalkBack action label (was just the numbers + "double tap
+            // to activate" with no stated destination).
+            .clickable(
+                onClickLabel = uiText("查看统计", "View statistics", "Статистика"),
+                onClick = onOpenStats,
+            ),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -670,6 +717,9 @@ private fun HomeStatsCard(
                 CompactIconAction(
                     icon = Icons.Rounded.Sync,
                     tint = TextSecondary,
+                    // TalkBack name (was unnamed): retests the current
+                    // node's latency; the spinner replaces it while running.
+                    contentDescription = uiText("重新测速", "Retest latency", "Проверить снова"),
                     onClick = onRefresh,
                 )
             }
@@ -1267,9 +1317,9 @@ internal fun ServersScreen(
     var favoritesOnly by rememberSaveable { mutableStateOf(false) }
     var showSpeedTestDialog by rememberSaveable { mutableStateOf(false) }
     var speedTestDialogGroupId by rememberSaveable { mutableStateOf<String?>(null) }
-    var fastestMenuOpen by remember { mutableStateOf(false) }
-    var regionMenuOpen by remember { mutableStateOf(false) }
-    var sortMenuOpen by remember { mutableStateOf(false) }
+    var fastestMenuOpen by rememberSaveable { mutableStateOf(false) }
+    var regionMenuOpen by rememberSaveable { mutableStateOf(false) }
+    var sortMenuOpen by rememberSaveable { mutableStateOf(false) }
 
     // Hiddify pin (research pattern 7): the just-tapped node keeps its
     // displayed index inside its section while latency results arrive and
@@ -1358,6 +1408,13 @@ internal fun ServersScreen(
         val groupId = speedTestDialogGroupId
         if (groupId != null) visibleBySection[groupId].orEmpty() else visibleBySection.values.flatten()
     }
+    // P4-W1: per-group stagger gate (see GroupSectionRows). The flag must
+    // live here, not in the rows composable: the rows item leaves
+    // composition when its section scrolls out of the viewport, so a
+    // remember inside it would reset and the stagger would replay on
+    // return. Plain remember (not saveable): after process death the
+    // stagger plays once more on first expansion, which is harmless.
+    val staggerPlayedGroups = remember { mutableStateMapOf<String, Boolean>() }
 
     val listScope = rememberCoroutineScope()
     fun locateGroup(groupId: String) {
@@ -1809,6 +1866,10 @@ internal fun ServersScreen(
                     sharedTransitionScope = sharedTransitionScope,
                     animatedVisibilityScope = animatedVisibilityScope,
                     sharedKeyPrefix = sharedKeyPrefix,
+                    // P4-W1: stagger plays on the first expansion only;
+                    // viewport re-entry must not replay it (P3 known issue).
+                    playStagger = staggerPlayedGroups[section.group.id] != true,
+                    onStaggerPlayed = { staggerPlayedGroups[section.group.id] = true },
                     modifier = Modifier
                         .animateItem(
                             placementSpec = motionSpring(),

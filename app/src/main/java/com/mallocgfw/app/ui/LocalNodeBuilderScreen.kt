@@ -816,7 +816,9 @@ internal fun BuilderSmallActionButton(
 ) {
     OutlinedButton(
         onClick = onClick,
-        modifier = modifier.height(ButtonHeight.Medium),
+        // (a11y) min-height, not fixed height: at large system font
+        // scale the label grows past 48dp and a fixed height clips it.
+        modifier = modifier.heightIn(min = ButtonHeight.Medium),
         shape = Radius.PillShape,
         colors = ButtonDefaults.outlinedButtonColors(contentColor = TextPrimary),
         border = BorderStroke(1.dp, Primary.copy(alpha = 0.2f)),

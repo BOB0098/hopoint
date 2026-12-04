@@ -51,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -76,6 +77,9 @@ import kotlinx.coroutines.withContext
 private enum class StatsTab { Connections, Traffic }
 
 private enum class TrafficGroup { Apps, Nodes }
+
+/** Tabular figures for live-changing values (better-typography). */
+private val tabularNums = TextStyle(fontFeatureSettings = "tnum")
 
 /** One-line state for the Me tab row. */
 @Composable
@@ -200,10 +204,16 @@ private fun LazyListScope.connectionItems(
 ) {
     item {
         SurfaceCard {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Metric(label = uiText("活动连接", "Active", "Активные"), value = active.size.toString())
-                Metric(label = uiText("上传", "Upload", "Отдача"), value = "${formatDataSize(upSpeed)}/s")
-                Metric(label = uiText("下载", "Download", "Загрузка"), value = "${formatDataSize(downSpeed)}/s")
+            // Three equal columns on one shared axis (better-layout "Align
+            // to shared edges"): the values line up instead of drifting
+            // with their widths under SpaceBetween.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
+            ) {
+                Metric(label = uiText("活动连接", "Active", "Активные"), value = active.size.toString(), modifier = Modifier.weight(1f))
+                Metric(label = uiText("上传", "Upload", "Отдача"), value = "${formatDataSize(upSpeed)}/s", modifier = Modifier.weight(1f))
+                Metric(label = uiText("下载", "Download", "Загрузка"), value = "${formatDataSize(downSpeed)}/s", modifier = Modifier.weight(1f))
             }
         }
     }
@@ -256,13 +266,26 @@ private fun LazyListScope.connectionItems(
             }
         }
     }
-    items(shown, key = { "conn_${it.connection.id}" }) { item -> ConnectionCard(item, nowMs) }
+    items(shown, key = { "conn_${it.connection.id}" }, contentType = { "connection" }) { item -> ConnectionCard(item, nowMs) }
 }
 
 @Composable
-private fun Metric(label: String, value: String) {
-    Column {
-        Text(value, color = TextPrimary, fontSize = TypeScale.CardTitle, lineHeight = TypeScale.CardTitleLine, fontWeight = FontWeight.Bold)
+private fun Metric(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier = modifier) {
+        Text(
+            value,
+            color = TextPrimary,
+            // 20sp Bold (was 17sp): the live numbers are the point of
+            // this strip, so they sit a step above the 16sp row titles
+            // (better-typography "Heading sizes descend"). Tabular digits
+            // keep the strip from jittering as speeds update every 3s.
+            fontSize = TypeScale.SectionTitle,
+            lineHeight = TypeScale.SectionTitleLine,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = tabularNums,
+        )
         Text(label, color = TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine)
     }
 }
@@ -292,9 +315,13 @@ private fun LazyItemScope.ConnectionCard(item: LabeledConnection, nowMs: Long) {
                 Text(
                     text = "${c.host}:${c.port}",
                     color = TextPrimary,
-                    fontSize = TypeScale.Body,
-                    lineHeight = TypeScale.BodyLine,
-                    fontWeight = FontWeight.SemiBold,
+                    // 16sp Bold (was 15sp SemiBold): the host is the
+                    // identifying content, so it leads the row at row-title
+                    // size and weight (better-layout "Order by importance",
+                    // better-typography "Heading sizes descend").
+                    fontSize = TypeScale.ListTitle,
+                    lineHeight = TypeScale.ListTitleLine,
+                    fontWeight = FontWeight.Bold,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -316,9 +343,11 @@ private fun LazyItemScope.ConnectionCard(item: LabeledConnection, nowMs: Long) {
                 )
             }
             Column(horizontalAlignment = Alignment.End) {
-                Text("↑ ${formatDataSize(c.up)}", color = TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine)
-                Text("↓ ${formatDataSize(c.down)}", color = TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine)
-                Text(formatConnectionAge((c.endMs ?: nowMs) - c.startMs), color = TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine)
+                // Live byte counts and durations: tabular digits so the
+                // right column does not jitter on every 3s refresh.
+                Text("↑ ${formatDataSize(c.up)}", color = TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine, style = tabularNums)
+                Text("↓ ${formatDataSize(c.down)}", color = TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine, style = tabularNums)
+                Text(formatConnectionAge((c.endMs ?: nowMs) - c.startMs), color = TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine, style = tabularNums)
             }
         }
     }
@@ -367,6 +396,7 @@ private fun LazyListScope.trafficItems(
                 color = TextSecondary,
                 fontSize = TypeScale.Meta,
                 lineHeight = TypeScale.MetaLine,
+                style = tabularNums,
             )
             // Proxied vs direct: what the bars below are colored by.
             val routes = routeSplit(summary.nodes)
@@ -444,13 +474,17 @@ private fun TrafficRow(key: String, count: TrafficCount, max: Long, group: Traff
                 Text(
                     label,
                     color = TextPrimary,
-                    fontSize = TypeScale.Body,
-                    lineHeight = TypeScale.BodyLine,
+                    // 16sp SemiBold (was 15sp Regular): the app/node name
+                    // is the identifying content; the byte total trails at
+                    // 13sp (better-layout "Order by importance").
+                    fontSize = TypeScale.ListTitle,
+                    lineHeight = TypeScale.ListTitleLine,
+                    fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                Text(formatDataSize(count.total), color = TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine)
+                Text(formatDataSize(count.total), color = TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine, style = tabularNums)
             }
             if (group == TrafficGroup.Apps) {
                 val shown = (RouteOrder + NOT_SPLIT).filter { (parts[it] ?: 0) > 0 }
@@ -530,7 +564,10 @@ private fun routeName(route: String): String = when (route) {
 private fun RouteLegendItem(route: String, value: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Spacing.Small)) {
         Box(Modifier.size(8.dp).clip(Radius.ExtraSmallShape).background(routeColor(route)))
-        Text("${routeName(route)} $value", color = TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine)
+        Text(routeName(route), color = TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine)
+        // Value in its own Text so its digits can be tabular without
+        // affecting the label.
+        Text(value, color = TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine, style = tabularNums)
     }
 }
 

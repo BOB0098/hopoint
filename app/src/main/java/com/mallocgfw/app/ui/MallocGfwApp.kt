@@ -546,10 +546,6 @@ fun MallocGfwApp(
 
     // ---- settings backup (ConfigBackup) ----
     var pendingRestore by remember { mutableStateOf<PersistedAppState?>(null) }
-    // ---- migration from the pre-1.0 app (LegacyMigration) ----
-    var legacyApp by remember { mutableStateOf<com.mallocgfw.app.model.LegacyMigration.LegacyApp?>(null) }
-    var legacyPrompted by remember { mutableStateOf(true) }
-    var showLegacyDialog by remember { mutableStateOf(false) }
     val backupExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
@@ -2131,30 +2127,6 @@ fun MallocGfwApp(
         }
     }
 
-LaunchedEffect(Unit) {
-        // PackageManager on the main thread first thing in the composition is a
-        // binder round trip; ask once, off to the side.
-        val found = withContext(Dispatchers.IO) {
-            runCatching { com.mallocgfw.app.model.LegacyMigration.findInstalled(context) }.getOrNull()
-        }
-        legacyPrompted = com.mallocgfw.app.model.LegacyMigration.wasPrompted(context)
-        legacyApp = found
-    }
-
-    // Offer the move once, and only after onboarding: a dialog in the middle of
-    // the intro covers the very thing it is asking the user to leave.
-    LaunchedEffect(legacyApp, legacyPrompted, screen) {
-        val legacy = legacyApp ?: return@LaunchedEffect
-        if (legacyPrompted) return@LaunchedEffect
-        if (screen == AppScreen.Launch || screen == AppScreen.Onboarding) return@LaunchedEffect
-        if (!com.mallocgfw.app.model.LegacyMigration.shouldPrompt(legacy, AppController.current().servers.isNotEmpty(), false)) {
-            return@LaunchedEffect
-        }
-        legacyPrompted = true
-        showLegacyDialog = true
-        withContext(Dispatchers.IO) { com.mallocgfw.app.model.LegacyMigration.markPrompted(context) }
-    }
-
     LaunchedEffect(Unit) {
         delay(1200)
         if (screen != AppScreen.Launch) return@LaunchedEffect
@@ -2542,28 +2514,6 @@ LaunchedEffect(Unit) {
 
     // App-level dialogs: give them the app language, not the system one.
     CompositionLocalProvider(LocalAppLanguage provides appSettings.language.resolveAppLanguage()) {
-        if (showLegacyDialog) {
-            LegacyMigrationDialog(
-                legacyVersion = legacyApp?.versionName?.takeIf { it.isNotBlank() },
-                onDismiss = { showLegacyDialog = false },
-                onOpenLegacy = {
-                    showLegacyDialog = false
-                    val legacy = legacyApp
-                    if (legacy == null || !com.mallocgfw.app.model.LegacyMigration.openLegacy(context, legacy)) {
-                        settingsMessage = tr(
-                            "打不开旧版应用，可能已被卸载。可以直接选择之前导出的备份文件。",
-                            "Couldn't open the old app; it may be uninstalled. You can still pick a backup file you exported earlier.",
-                            "Не удалось открыть старое приложение: возможно, оно удалено. Можно выбрать ранее экспортированный файл копии.",
-                        )
-                    }
-                },
-                onImportBackup = {
-                    showLegacyDialog = false
-                    pickBackupFile()
-                },
-            )
-        }
-
         pendingRestore?.let { restored ->
             RestoreBackupDialog(
                 nodeCount = restored.servers.count { !it.hiddenUnsupported },
@@ -3161,13 +3111,6 @@ LaunchedEffect(Unit) {
                         )
 
                         AppScreen.SettingsGeneral -> GeneralSettingsScreen(
-                            onExportBackup = {
-                                runCatching { backupExportLauncher.launch(com.mallocgfw.app.model.ConfigBackup.fileName(System.currentTimeMillis())) }
-                                    .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
-                            },
-                            onImportBackup = { pickBackupFile() },
-                            legacyVersion = legacyApp?.versionName?.takeIf { it.isNotBlank() },
-                            onOpenLegacyMigration = { showLegacyDialog = true },
                             onOpenSystemVpnSettings = {
                                 // No API turns Always-on VPN on; the system page does.
                                 runCatching {
@@ -3217,6 +3160,11 @@ LaunchedEffect(Unit) {
                             onOpenPermission = { navigateSecondary(AppScreen.Permission) },
                             onOpenTailscale = { navigateSecondary(AppScreen.Tailscale) },
                             onOpenMcp = { navigateSecondary(AppScreen.Mcp) },
+                            onExportBackup = {
+                                runCatching { backupExportLauncher.launch(com.mallocgfw.app.model.ConfigBackup.fileName(System.currentTimeMillis())) }
+                                    .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
+                            },
+                            onImportBackup = { pickBackupFile() },
                         )
 
                         AppScreen.About -> AboutScreen(

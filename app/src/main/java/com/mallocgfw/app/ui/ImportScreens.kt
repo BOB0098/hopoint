@@ -494,7 +494,7 @@ internal fun SubscriptionsScreen(
             if (!message.isNullOrBlank()) {
                 item { NoteBox(text = message) }
             }
-            items(sorted, key = { it.id }) { subscription ->
+            items(sorted, key = { it.id }, contentType = { "subscription" }) { subscription ->
                 val refreshable = subscription.autoUpdate && !subscription.sourceUrl.isNullOrBlank()
                 val refreshing = refreshingIds.contains(subscription.id)
                 val failed = subscription.status.contains("失败")

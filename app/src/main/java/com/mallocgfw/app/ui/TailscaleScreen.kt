@@ -303,7 +303,7 @@ internal fun TailscaleScreen(
                 SectionLabel("设备")
             }
         }
-        items(snapshot.peers, key = { it.id.ifBlank { it.dnsName } }) { peer ->
+        items(snapshot.peers, key = { it.id.ifBlank { it.dnsName } }, contentType = { "peer" }) { peer ->
             val noMagicDnsName = uiText("无 MagicDNS 名称")
             val onlineLabel = uiText("在线")
             val offlineLabel = uiText("离线")

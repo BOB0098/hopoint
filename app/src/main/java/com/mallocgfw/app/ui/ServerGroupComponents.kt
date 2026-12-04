@@ -44,15 +44,17 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
@@ -111,7 +113,7 @@ internal fun GroupSectionHeader(
     val groupTesting = section.servers.any { latencyTestingIds.contains(it.id) }
     val isLocal = section.group.type == ServerGroupType.Local
     val fastestLatency = section.servers.mapNotNull { it.latencyMs.takeIf { ms -> ms > 0 } }.minOrNull()
-    var menuOpen by remember { mutableStateOf(false) }
+    var menuOpen by rememberSaveable { mutableStateOf(false) }
     // uiText is @Composable, so it cannot run inside the semantics block
     // below (a plain lambda); resolve it here and pass the plain String in.
     val headerStateDescription = uiText(if (expanded) "已展开" else "已收起", if (expanded) "Expanded" else "Collapsed")
@@ -318,7 +320,13 @@ internal fun GroupSectionHeader(
             modifier = Modifier
                 .padding(end = Spacing.Small)
                 .size(24.dp)
-                .rotate(chevronTurn),
+                // P4-W1: chevronTurn is an animateFloatAsState value; the
+                // old .rotate(value) read it in Composition and
+                // recomposed the whole header on every frame of the
+                // 200ms turn. The graphicsLayer lambda reads it in the
+                // Draw phase only (.rotate is graphicsLayer-based,
+                // identical visually).
+                .graphicsLayer { rotationZ = chevronTurn },
         )
     }
 }
@@ -335,6 +343,10 @@ internal fun GroupSectionHeader(
  * 0 under reduced motion); the section item's animateItem placement
  * glide lives on the `modifier` the caller passes (ServersScreen puts
  * the animateItem specs there), not here.
+ * P4-W1: the stagger is gated to the first expansion ([playStagger] /
+ * [onStaggerPlayed], owned by ServersScreen) — without it the rows
+ * replayed the stagger every time the section scrolled out of the lazy
+ * viewport and back in.
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -354,6 +366,11 @@ internal fun GroupSectionRows(
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     sharedKeyPrefix: String? = null,
+    // P4-W1: stagger gate (P3 known issue). True only until the first
+    // expansion has composed; ServersScreen owns the played flag because
+    // this scope is disposed when the section scrolls out of the viewport.
+    playStagger: Boolean = true,
+    onStaggerPlayed: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val isLocal = section.group.type == ServerGroupType.Local
@@ -361,6 +378,15 @@ internal fun GroupSectionRows(
     // specs below (they run inside forEachIndexed, so the @Composable
     // isReducedMotion() / motionSpec() calls cannot be made there).
     val reducedMotion = isReducedMotion()
+    // P4-W1: mark the stagger played as soon as the first expansion has
+    // composed. The enter transition already captured its specs at
+    // creation (the target stays visible), so this state write — which
+    // recomposes this item with playStagger=false — cannot restart the
+    // running enter. Later compositions (viewport re-entry, filter
+    // changes) then enter with zero stagger instead of replaying it.
+    if (expanded && playStagger) {
+        SideEffect { onStaggerPlayed() }
+    }
     // The rows' height glides instead of snapping when rows are
     // added/removed by the search filter. The expand/collapse height itself
     // is already driven by the expandVertically below, so this spec only
@@ -376,6 +402,33 @@ internal fun GroupSectionRows(
             visibilityThreshold = IntSize.VisibilityThreshold,
         )
     }
+    // The expand/scale/shrink springs below are raw spring() specs:
+    // unlike the fades (motionSpec) they did NOT collapse under reduced
+    // motion, so a group still unfolded with a settle while everything
+    // else went instant. Under reduced motion they snap.
+    val expandSpec: FiniteAnimationSpec<IntSize> = if (reducedMotion) {
+        snap()
+    } else {
+        spring(
+            dampingRatio = 0.8f,
+            stiffness = 280f,
+            visibilityThreshold = IntSize.VisibilityThreshold,
+        )
+    }
+    val scaleSpec: FiniteAnimationSpec<Float> = if (reducedMotion) {
+        snap()
+    } else {
+        spring(dampingRatio = 0.8f, stiffness = 280f)
+    }
+    val shrinkSpec: FiniteAnimationSpec<IntSize> = if (reducedMotion) {
+        snap()
+    } else {
+        spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow,
+            visibilityThreshold = IntSize.VisibilityThreshold,
+        )
+    }
     // The node list unfolds with a soft spring (a little settle at the end)
     // while fading and growing in from the top; folding away is quicker and
     // without the bounce. Enter fade is MotionDuration.Card (275ms), exit
@@ -385,24 +438,16 @@ internal fun GroupSectionRows(
     AnimatedVisibility(
         visible = expanded,
         enter = expandVertically(
-            animationSpec = spring(
-                dampingRatio = 0.8f,
-                stiffness = 280f,
-                visibilityThreshold = IntSize.VisibilityThreshold,
-            ),
+            animationSpec = expandSpec,
             expandFrom = Alignment.Top,
         ) + fadeIn(animationSpec = motionSpec(MotionDuration.Card)) +
             scaleIn(
-                animationSpec = spring(dampingRatio = 0.8f, stiffness = 280f),
+                animationSpec = scaleSpec,
                 initialScale = 0.96f,
                 transformOrigin = TransformOrigin(0.5f, 0f),
             ),
         exit = shrinkVertically(
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow,
-                visibilityThreshold = IntSize.VisibilityThreshold,
-            ),
+            animationSpec = shrinkSpec,
             shrinkTowards = Alignment.Top,
         ) + fadeOut(
             animationSpec = motionSpec(
@@ -451,8 +496,13 @@ internal fun GroupSectionRows(
                     // animation can run for it; the list's
                     // animateContentSize + the siblings' animateItem
                     // placement glide cover the removal instead.
+                    // P4-W1: the stagger runs on the first expansion only
+                    // (playStagger, set false by the SideEffect above once
+                    // that expansion has composed). Without the gate, rows
+                    // scrolled out of the lazy viewport and back in
+                    // re-entered composition and replayed the stagger.
                     key(server.id) {
-                        val staggerDelay = if (reducedMotion) 0 else (index * MotionDuration.StaggerList).coerceAtMost(300)
+                        val staggerDelay = if (reducedMotion || !playStagger) 0 else (index * MotionDuration.StaggerList).coerceAtMost(300)
                         val rowEnterDuration = if (reducedMotion) 0 else MotionDuration.Card
                         AnimatedVisibility(
                             visible = true,

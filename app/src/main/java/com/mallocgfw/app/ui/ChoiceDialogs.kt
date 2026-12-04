@@ -107,7 +107,7 @@ internal fun ChoiceDialogFrame(
     content: @Composable () -> Unit,
 ) {
     // P3-C: one motion language for every dialog built on this frame
-    // (all ChoiceDialogs, ConfirmDeleteDialog, LegacyMigrationDialog and
+    // (all ChoiceDialogs, ConfirmDeleteDialog and
     // the AutoSelect pickers). Enter: fade + scale 0.97 -> 1 over
     // MotionDuration.Sheet with MotionEasing.Enter; exit: the same path
     // back over ~60% of the enter with MotionEasing.Exit. Both specs go
@@ -199,7 +199,10 @@ internal fun ChoiceDialogFrame(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(ButtonHeight.Medium)
+                                // (a11y) min-height, not fixed height: at
+                                // large system font scale the label grows
+                                // past 48dp and a fixed height clips it.
+                                .heightIn(min = ButtonHeight.Medium)
                                 .clip(Radius.MediumShape)
                                 .background(SurfaceLow)
                                 .clickable(onClick = { exitThen(onDismissButton ?: onDismiss) }),

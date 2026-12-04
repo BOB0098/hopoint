@@ -275,14 +275,23 @@ internal fun MainTopBar(
         modifier = Modifier
             .fillMaxWidth()
             .statusBarsPadding()
-            .height(ButtonHeight.Large)
+            // (a11y) min-height, not fixed height: at large system font
+            // scale the 28sp title grows past 56dp and a fixed height
+            // clips it; min-height lets the bar grow instead.
+            .heightIn(min = ButtonHeight.Large)
             .padding(horizontal = Spacing.XLarge),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // "Add nodes" used to be a tab; it is now opened from the Nodes page's
         // "+", so it needs a way back like any other sub-page.
         if (screen == AppScreen.Import) {
-            IconButtonCard(icon = Icons.AutoMirrored.Rounded.ArrowBack, onClick = onBack)
+            IconButtonCard(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                // TalkBack name (was unnamed: the button announced only
+                // "button"). The back arrow has no adjacent text.
+                contentDescription = uiText("返回", "Back", "Назад"),
+                onClick = onBack,
+            )
             Spacer(modifier = Modifier.width(Spacing.ContentPadding))
         }
         // No brand mark here: Home used to carry a 30dp launcher icon plus
@@ -304,9 +313,16 @@ internal fun MainTopBar(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             when (screen) {
-                AppScreen.Home, AppScreen.Import -> IconButtonCard(icon = Icons.Rounded.QrCodeScanner, onClick = onOpenScan)
+                AppScreen.Home, AppScreen.Import -> IconButtonCard(
+                    icon = Icons.Rounded.QrCodeScanner,
+                    // TalkBack name (was unnamed).
+                    contentDescription = uiText("扫码导入", "Scan to import", "Сканировать"),
+                    onClick = onOpenScan,
+                )
                 AppScreen.Servers -> IconButtonCard(
                     icon = Icons.Rounded.Add,
+                    // TalkBack name (was unnamed).
+                    contentDescription = uiText("添加节点", "Add node", "Добавить узел"),
                     onClick = onOpenImport,
                     tint = AccentContentColor,
                     background = Primary,
@@ -325,6 +341,8 @@ internal fun AppTopBar(
     onBack: (() -> Unit)?,
     onAction: (() -> Unit)? = null,
     actionIcon: ImageVector = Icons.Rounded.Settings,
+    /** TalkBack name for the [onAction] button; defaults to Settings. */
+    actionContentDescription: String? = null,
     // W4 (subscriptions flat, research §7.6): the subscriptions AppBar needs
     // TWO actions (sync all + sort) and the old single onAction cannot hold
     // them. When supplied, this slot renders instead; every existing caller
@@ -359,14 +377,26 @@ internal fun AppTopBar(
         },
         navigationIcon = {
             if (onBack != null) {
-                IconButtonCard(icon = Icons.AutoMirrored.Rounded.ArrowBack, onClick = onBack)
+                IconButtonCard(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    // TalkBack name (was unnamed).
+                    contentDescription = uiText("返回", "Back", "Назад"),
+                    onClick = onBack,
+                )
             }
         },
         actions = {
             if (actions != null) {
                 actions()
             } else if (onAction != null) {
-                IconButtonCard(icon = actionIcon, onClick = onAction)
+                IconButtonCard(
+                    icon = actionIcon,
+                    // TalkBack name (was unnamed); the default icon is
+                    // Settings, so that is the default name.
+                    contentDescription = actionContentDescription
+                        ?: uiText("设置", "Settings", "Настройки"),
+                    onClick = onAction,
+                )
             } else {
                 Spacer(modifier = Modifier.width(44.dp))
             }
@@ -452,7 +482,17 @@ internal fun ServerCard(
                 color = if (selected) Primary else Color.Transparent,
                 shape = Radius.LargeShape,
             )
-            .clickable(onClick = onClick)
+            // TalkBack action label: tap selects an unselected row and
+            // opens the detail of the already-selected one; the label
+            // says which (was just "double tap to activate").
+            .clickable(
+                onClickLabel = if (selected) {
+                    uiText("打开详情", "Open details", "Открыть")
+                } else {
+                    uiText("选择节点", "Select node", "Выбрать узел")
+                },
+                onClick = onClick,
+            )
             .semantics { this.selected = selected }
             .padding(start = Spacing.ContentPadding, end = Spacing.ContentPadding, top = Spacing.Medium, bottom = Spacing.Medium),
         verticalAlignment = Alignment.CenterVertically,
@@ -528,7 +568,12 @@ internal fun ServerCard(
         Box(
             modifier = Modifier
                 .clip(Radius.SmallShape)
-                .clickable(onClick = onTestLatency)
+                // TalkBack action label (was just the number/bolt +
+                // "double tap to activate" with no stated action).
+                .clickable(
+                    onClickLabel = uiText("测试延迟", "Test latency", "Проверить задержку"),
+                    onClick = onTestLatency,
+                )
                 .heightIn(min = TouchTarget.Min)
                 // Cap: the widest honest values ("9999 ms" at
                 // SectionTitle, "12.5 MB/s" at Tiny) plus the 16.dp

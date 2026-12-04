@@ -197,9 +197,17 @@ internal fun LiquidGlassTabBar(
             )
         }
         // Follow selection changes made elsewhere (tab taps, navigation).
-        LaunchedEffect(dragAnimation, selectedIndex) {
+        // Under reduced motion the lens snaps to the new tab instead of
+        // gliding there: the drag/press springs stay (they follow the
+        // finger, and a programmatic tab change is not a gesture).
+        val reducedMotion = isReducedMotion()
+        LaunchedEffect(dragAnimation, selectedIndex, reducedMotion) {
             if (dragAnimation.targetValue.fastRoundToInt() != selectedIndex) {
-                dragAnimation.animateToValue(selectedIndex.toFloat())
+                if (reducedMotion) {
+                    dragAnimation.snapToValue(selectedIndex.toFloat())
+                } else {
+                    dragAnimation.animateToValue(selectedIndex.toFloat())
+                }
             }
         }
 
@@ -407,7 +415,13 @@ private fun RowScope.GlassTab(
 private fun GlassTabContent(item: GlassTabItem, color: Color, selected: Boolean) {
     val label = uiText(item.label)
     Box {
-        Icon(item.icon, contentDescription = label, tint = color, modifier = Modifier.size(IconSize.Large))
+        // 22dp (Standard), not 30dp (Large): a 30dp icon beside a 12sp
+        // label is 2.5x the label size — the icon dominates the tab
+        // (better-ui icons, "Size inline icons at 1em–1.25em of the
+        // adjacent font size"). 22dp restores the proportion and leaves
+        // breathing room inside the 56dp lens. Lens press scale (1.2x)
+        // and the drag animation are untouched.
+        Icon(item.icon, contentDescription = label, tint = color, modifier = Modifier.size(IconSize.Standard))
         if (item.badge) RedDot(Modifier.align(Alignment.TopEnd).offset(x = 3.dp, y = (-2).dp))
     }
     Text(
@@ -415,7 +429,13 @@ private fun GlassTabContent(item: GlassTabItem, color: Color, selected: Boolean)
         color = color,
         fontSize = TypeScale.Tiny,
         lineHeight = TypeScale.TinyLine,
-        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+        // Bold when selected, Regular when not (was SemiBold/Medium):
+        // the selected tab is the view's one primary action
+        // (better-layout, "One primary action per view"), and weight
+        // is what carries that hierarchy at 12sp (better-typography,
+        // "Weight and size carry hierarchy"). The lens tint plus this
+        // weight gap — not a faint tint alone — marks the selection.
+        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
     )
@@ -508,6 +528,16 @@ private class DampedDragAnimation(
                     launch { velocityAnimation.animateTo(0f, velocityAnimationSpec) }
                 }
                 release()
+            }
+        }
+    }
+
+    /** Instant reposition for reduced motion: no glide, no press scale. */
+    fun snapToValue(value: Float) {
+        animationScope.launch {
+            mutatorMutex.mutate {
+                valueAnimation.snapTo(value.coerceIn(valueRange))
+                velocityAnimation.snapTo(0f)
             }
         }
     }

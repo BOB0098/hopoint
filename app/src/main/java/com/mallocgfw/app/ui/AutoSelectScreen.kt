@@ -692,11 +692,10 @@ private fun AutoSelectStatusCard(
             }
             Icon(
                 Icons.Rounded.KeyboardArrowDown,
-                contentDescription = if (expanded) {
-                    uiText("收起详情", "Collapse details", "Свернуть")
-                } else {
-                    uiText("展开详情", "Expand details", "Развернуть")
-                },
+                // Decorative: the row itself is the button and already
+                // carries the "展开详情/收起详情" onClickLabel — naming
+                // the chevron too made TalkBack stop twice for one action.
+                contentDescription = null,
                 tint = TextSecondary,
                 modifier = Modifier
                     .padding(top = Spacing.XSmall)

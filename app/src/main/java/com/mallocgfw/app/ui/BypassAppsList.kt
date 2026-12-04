@@ -87,7 +87,7 @@ internal fun LazyListScope.bypassAppItems(
             modifier = Modifier.padding(top = Spacing.TightGap),
         )
     }
-    items(shown, key = { "bypass_${it.packageName}" }) { app ->
+    items(shown, key = { "bypass_${it.packageName}" }, contentType = { "bypass-app" }) { app ->
         val on = app.packageName in bypassed
         // One switch control per row (2.35): the whole card is the
         // toggleable (Role.Switch, label + state merged for TalkBack); the

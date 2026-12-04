@@ -62,8 +62,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -781,7 +781,13 @@ internal fun AddRuleSourceScreen(
                             tint = TextSecondary,
                             modifier = Modifier
                                 .size(IconSize.Standard)
-                                .rotate(advancedChevron),
+                                // P4-W1: advancedChevron is an
+                                // animateFloatAsState value; the old
+                                // .rotate(value) read it in Composition
+                                // and recomposed this item on every frame
+                                // of the 200ms turn. The graphicsLayer
+                                // lambda reads it in the Draw phase only.
+                                .graphicsLayer { rotationZ = advancedChevron },
                         )
                     }
                     if (advancedOpen) {
@@ -1060,7 +1066,13 @@ private fun RuleLineRow(
                     .padding(horizontal = Spacing.Medium, vertical = Spacing.XSmall),
             )
         }
-        CompactIconAction(icon = Icons.Rounded.Close, tint = TextSecondary, onClick = onDelete)
+        CompactIconAction(
+            icon = Icons.Rounded.Close,
+            tint = TextSecondary,
+            // TalkBack name (was unnamed): deletes this parsed rule line.
+            contentDescription = uiText("删除这条规则", "Delete this rule", "Удалить правило"),
+            onClick = onDelete,
+        )
     }
 }
 
@@ -1166,7 +1178,7 @@ private fun NodePolicyPickerDialog(
                             .heightIn(max = 360.dp),
                         verticalArrangement = Arrangement.spacedBy(Spacing.Medium),
                     ) {
-                        items(filteredServers, key = { it.id }) { server ->
+                        items(filteredServers, key = { it.id }, contentType = { "server" }) { server ->
                             NodePolicyPickerRow(
                                 server = server,
                                 onClick = { onSelect(server) },

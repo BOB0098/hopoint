@@ -25,6 +25,7 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -408,7 +409,21 @@ private fun ConnectIllustration() {
         1f
     }
     Box(modifier = Modifier.size(280.dp), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(250.dp).scale(ring).clip(CircleShape).background(Primary.copy(alpha = 0.07f)))
+        // P4-W1: ring is an infinite-transition value; the old .scale(ring)
+        // read it in Composition and recomposed this illustration on
+        // every frame of the 1600ms pulse for as long as onboarding was
+        // visible. The graphicsLayer lambda reads it in the Draw phase
+        // only (.scale is graphicsLayer-based, identical visually).
+        Box(
+            Modifier
+                .size(250.dp)
+                .graphicsLayer {
+                    scaleX = ring
+                    scaleY = ring
+                }
+                .clip(CircleShape)
+                .background(Primary.copy(alpha = 0.07f)),
+        )
         Box(Modifier.size(190.dp).clip(CircleShape).background(Primary.copy(alpha = 0.10f)))
         Box(
             modifier = Modifier
@@ -675,6 +690,7 @@ internal fun PermissionScreen(
                 onBack = null,
                 onAction = onClose,
                 actionIcon = Icons.Rounded.Close,
+                actionContentDescription = uiText("关闭", "Close", "Закрыть"),
             )
         }
         item {
@@ -714,6 +730,7 @@ internal fun PermissionScreen(
                 Triple("系统级集成", "授权后通过 Android VPN 工作。", Icons.Rounded.Security),
             ),
             key = { it.first },
+            contentType = { "permission-info" },
         ) { item ->
             InfoRow(title = item.first, subtitle = item.second, icon = item.third)
         }

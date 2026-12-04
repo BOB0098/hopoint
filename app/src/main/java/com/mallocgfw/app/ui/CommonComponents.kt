@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -57,6 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -64,6 +66,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import com.mallocgfw.app.model.DiagnosticStatus
 import com.mallocgfw.app.model.DiagnosticStep
@@ -83,6 +86,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -205,7 +209,12 @@ internal fun SectionLabel(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .padding(start = Spacing.Small, end = Spacing.XSmall, top = Spacing.Small),
+            // No start padding: the label text sits on the shared 16dp
+            // page/card axis (better-layout, "Align to shared edges").
+            // The old 6dp start put labels at x=22 while every card
+            // edge sits at x=16. End stays 4dp: trailing controls sit
+            // slightly inside the card's right edge.
+            .padding(end = Spacing.XSmall, top = Spacing.Small),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
@@ -259,7 +268,12 @@ internal fun ListRow(
             .fillMaxWidth()
             .heightIn(min = TouchTarget.Min)
             .then(if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick) else Modifier)
-            .padding(horizontal = Spacing.XLarge, vertical = if (subtitle != null) 11.dp else 14.dp),
+            // Uniform 10dp vertical (was 11dp with a subtitle, 14dp
+            // without): single-line rows are governed by the 48dp
+            // height floor either way, so the padding change itself is
+            // visually neutral there; the visible change in this row
+            // is the value treatment below.
+            .padding(horizontal = Spacing.XLarge, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
@@ -292,8 +306,13 @@ internal fun ListRow(
             Text(
                 text = uiText(value),
                 color = valueColor,
-                fontSize = TypeScale.Body,
-                lineHeight = TypeScale.BodyLine,
+                // 13sp Semibold, not 15sp Regular: a trailing state
+                // like "16 个连接" / "已授权" must read as metadata, not
+                // a second title rivalling the 16sp Medium row title
+                // (better-typography, "Heading sizes descend").
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.End,
@@ -553,10 +572,21 @@ internal fun MediaRoutingNodeRow(
                 lineHeight = TypeScale.ListTitleLine,
                 fontWeight = FontWeight.Bold,
                 color = if (enabled) TextPrimary else TextSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 text = uiText(subtitle),
                 color = TextSecondary,
+                // Was the Compose default size (~16sp) with no
+                // truncation — the subtitle rivalled the 16sp Bold
+                // title instead of reading as subordinate
+                // (better-typography, "Heading sizes descend"), and a
+                // long node name could push the row taller.
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         if (selected) {
@@ -613,7 +643,10 @@ internal fun SearchField(
         cursorBrush = SolidColor(Primary),
         modifier = Modifier
             .fillMaxWidth()
-            .height(ButtonHeight.Medium)
+            .heightIn(min = ButtonHeight.Medium)
+            // (a11y) min-height, not fixed height: at large system font
+            // scale the single-line 15sp text grows past 48dp and a fixed
+            // height clips it; min-height lets the field grow instead.
             .clip(shape)
             .background(SurfaceTone)
             // 1dp border in both states (transparent when unfocused), so
@@ -699,6 +732,9 @@ internal fun ChoiceChip(
             lineHeight = TypeScale.MetaLine,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
+            // Tabular digits (better-typography): chip labels carry
+            // counts, and proportional digits jitter the chip width.
+            style = TextStyle(fontFeatureSettings = "tnum"),
         )
     }
 }
@@ -733,6 +769,13 @@ internal fun <T> SegmentedControl(
                     .clip(Radius.MediumShape)
                     .background(if (active) Primary else Color.Transparent)
                     .clickable { if (!active) onSelect(value) }
+                    // TalkBack: a segment is one of a mutually exclusive
+                    // set — announce which is on (was just the label +
+                    // "double tap to activate" on every segment).
+                    .semantics {
+                        selected = active
+                        role = Role.RadioButton
+                    }
                     .padding(vertical = 9.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -744,13 +787,29 @@ internal fun <T> SegmentedControl(
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     textAlign = TextAlign.Center,
                     maxLines = 1,
+                    // Ellipsis, not a clip: at 320dp in longer locales
+                    // (Russian) a segment label can exceed its third of
+                    // the track, and without this it is cut mid-glyph
+                    // (better-layout, "Plan for growth and clipping").
+                    overflow = TextOverflow.Ellipsis,
                 )
             }
         }
     }
 }
 
-internal val CardRadius = 20.dp
+/**
+ * Card corner radius. 28dp (Radius.XXLarge), not the old 20dp literal:
+ * better-ui, "Outer radius = inner radius + padding" — the inset
+ * rounded surfaces inside cards (SegmentedControl track, media rows,
+ * NoteBox) are all Radius.Medium 12dp and card padding is 16dp, so
+ * 12 + 16 = 28 exactly. Shared with ServerGroupComponents and
+ * SettingsScreens through this val; those files are untouched.
+ * Compact cards (12dp padding) sit 4dp off the rule; their contents
+ * are text/rows and pills, not inset rounded rects, so the rule's
+ * "separate surfaces" escape applies there.
+ */
+internal val CardRadius = Radius.XXLarge
 
 /**
  * Plain card: solid surface on the neutral canvas. [background] is only for
@@ -793,7 +852,11 @@ internal fun InfoRow(
 ) {
     SurfaceCard {
         Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            GlassBadge(icon = icon, modifier = Modifier.size(48.dp), innerPadding = 12.dp)
+            // 22dp icon (Standard), not 12dp: a 12dp glyph inside a
+            // 48dp badge occupies a quarter of the tile and reads as
+            // lost (better-ui, icon proportion to its container;
+            // RowIcon next door runs 18dp in 30dp, a 60% ratio).
+            GlassBadge(icon = icon, modifier = Modifier.size(48.dp), innerPadding = IconSize.Standard)
             Column {
                 Text(
                     text = uiText(title),
@@ -1104,8 +1167,10 @@ internal fun CompactPrimaryActionButton(
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.height(ButtonHeight.Medium),
-        shape = RoundedCornerShape(14.dp),
+        // (a11y) min-height, not fixed height: at large system font
+        // scale the label grows past 48dp and a fixed height clips it.
+        modifier = modifier.heightIn(min = ButtonHeight.Medium),
+        shape = Radius.XLargeShape,  // 22dp, not the off-token 14dp literal: buttons join the large-radius family with the 28dp cards (better-ui, converge onto the token set; 12dp would be an invisible -2dp step),
         colors = ButtonDefaults.buttonColors(
             containerColor = containerColor,
             contentColor = AccentContentColor,
@@ -1133,8 +1198,10 @@ internal fun CompactOutlinedActionButton(
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier.height(ButtonHeight.Medium),
-        shape = RoundedCornerShape(14.dp),
+        // (a11y) min-height, not fixed height: at large system font
+        // scale the label grows past 48dp and a fixed height clips it.
+        modifier = modifier.heightIn(min = ButtonHeight.Medium),
+        shape = Radius.XLargeShape,  // 22dp, not the off-token 14dp literal: buttons join the large-radius family with the 28dp cards (better-ui, converge onto the token set; 12dp would be an invisible -2dp step),
         colors = ButtonDefaults.buttonColors(
             containerColor = ControlSurfaceStrongColor,
             contentColor = TextPrimary,
@@ -1162,8 +1229,10 @@ internal fun PrimaryActionButton(
         onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
-            .height(ButtonHeight.Medium),
-        shape = RoundedCornerShape(14.dp),
+            // (a11y) min-height, not fixed height: at large system font
+            // scale the label grows past 48dp and a fixed height clips it.
+            .heightIn(min = ButtonHeight.Medium),
+        shape = Radius.XLargeShape,  // 22dp, not the off-token 14dp literal: buttons join the large-radius family with the 28dp cards (better-ui, converge onto the token set; 12dp would be an invisible -2dp step),
         colors = ButtonDefaults.buttonColors(
             // P1 open finding: white on Primary (0xFF0F9D6E) is only 3.46:1.
             // PrimaryStrong (0xFF0B7F59) is 5.01:1; dark 0xFF2CC488 vs the
@@ -1187,8 +1256,10 @@ internal fun OutlinedActionButton(
         enabled = enabled,
         modifier = Modifier
             .fillMaxWidth()
-            .height(ButtonHeight.Medium),
-        shape = RoundedCornerShape(14.dp),
+            // (a11y) min-height, not fixed height: at large system font
+            // scale the label grows past 48dp and a fixed height clips it.
+            .heightIn(min = ButtonHeight.Medium),
+        shape = Radius.XLargeShape,  // 22dp, not the off-token 14dp literal: buttons join the large-radius family with the 28dp cards (better-ui, converge onto the token set; 12dp would be an invisible -2dp step),
         colors = ButtonDefaults.buttonColors(
             containerColor = ControlSurfaceStrongColor,
             contentColor = TextPrimary,
@@ -1215,6 +1286,10 @@ internal fun StatusPill(
         fontWeight = FontWeight.SemiBold,
         maxLines = 1,
         overflow = TextOverflow.Ellipsis,
+        // Tabular digits (better-typography, "Tabular numbers on
+        // changing values"): pill values are numeric and re-render
+        // (counts, latencies), and proportional digits jitter width.
+        style = TextStyle(fontFeatureSettings = "tnum"),
         modifier = Modifier
             .clip(CircleShape)
             .background(background)
@@ -1279,6 +1354,9 @@ internal fun TogglePill(
     )
     // The 51x31dp visual is kept; the 48dp hit area is the outer Box, so the
     // pill stays the same size while the touch target meets the minimum.
+    // The clickable (with the Switch role) lives on the outer Box, not on
+    // the pill: it used to sit on the 51x31dp pill itself, so the real
+    // target was 31dp tall despite the outer 48dp Box (WCAG 2.5.8).
     // (The label is computed here: semantics {} is not a @Composable scope,
     // so it cannot call uiText itself.)
     val stateLabel = uiText(if (checked) "开" else "关", if (checked) "On" else "Off", if (checked) "Вкл." else "Выкл.")
@@ -1287,7 +1365,9 @@ internal fun TogglePill(
             .size(TouchTarget.Min)
             .then(
                 if (onClick != null) {
-                    Modifier.semantics { stateDescription = stateLabel }
+                    Modifier
+                        .semantics { stateDescription = stateLabel }
+                        .clickable(role = Role.Switch, onClick = { onClick?.invoke() })
                 } else {
                     Modifier
                 },
@@ -1300,12 +1380,18 @@ internal fun TogglePill(
                 .height(31.dp)
                 .clip(CircleShape)
                 .background(if (checked) Primary else ControlSurfaceTrackColor)
-                .clickable(enabled = onClick != null, role = Role.Switch, onClick = { onClick?.invoke() })
                 .padding(2.dp),
         ) {
             Box(
                 modifier = Modifier
-                    .padding(start = thumbOffset)
+                    // P4-W1: thumbOffset is an animateDpAsState value; the
+                    // old .padding(start = value) read it in Composition
+                    // and recomposed the pill on every frame of the 200ms
+                    // toggle. The offset lambda reads it in the Layout
+                    // phase only. Same geometry: the 27.dp thumb sits at
+                    // x=0 unchecked and x=20.dp checked inside the 47.dp
+                    // content width (51.dp pill minus 2.dp padding).
+                    .offset { IntOffset(thumbOffset.toPx().roundToInt(), 0) }
                     .size(27.dp)
                     .clip(CircleShape)
                     .background(Color.White),
