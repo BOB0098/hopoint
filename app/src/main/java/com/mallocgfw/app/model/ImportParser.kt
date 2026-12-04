@@ -53,6 +53,9 @@ object ImportParser {
         return when {
             // Several links (or a pasted subscription / Clash body) at once: parse it as content.
             trimmed.lines().count { it.isNotBlank() } > 1 -> buildPastedPreview(trimmed)
+            // A bare http(s) node link is a single HTTP proxy node, not a
+            // subscription — see looksLikeHttpProxyShareLink.
+            looksLikeHttpProxyShareLink(trimmed) -> buildLocalPreview(trimmed)
             // Fetch-first (C1/C2; FlClash parity — its shareLinkSchemes has
             // no http/https, so an http(s) URL is always downloaded as a
             // profile, never parsed as a share link): an http(s) URL is
@@ -78,13 +81,19 @@ object ImportParser {
      * as node content exactly as before (including http:// proxy-node lines
      * inside a pasted subscription body).
      *
+     * Exception: a line shaped like a single HTTP proxy node
+     * (looksLikeHttpProxyShareLink — bare host:port, no path) is NOT
+     * fetched; it stays in the content part and parses as a node. Pure
+     * fetch-first broke paste-import of HTTP nodes: the fetch hung on the
+     * read timeout and failed the whole preview.
+     *
      * Merged subscription nodes land in Local without auto-update (the
      * import box's batch path is what creates real subscriptions); the
      * summary says so.
      */
     private suspend fun buildPastedPreview(content: String): ImportPreview {
         val lines = content.lines().map { it.trim() }.filter { it.isNotBlank() }
-        val urlLines = lines.filter { it.startsWith("http://") || it.startsWith("https://") }
+        val urlLines = lines.filter { (it.startsWith("http://") || it.startsWith("https://")) && !looksLikeHttpProxyShareLink(it) }
         if (urlLines.isEmpty()) {
             return buildGroupPreview(
                 sourceValue = "pasted",
@@ -314,7 +323,7 @@ object ImportParser {
     suspend fun buildFilePreviewWithProviders(fileName: String, content: String): ImportPreview {
         val lines = content.lines().map { it.trim() }.filter { it.isNotBlank() }
         val allUrls = lines.isNotEmpty() &&
-            lines.all { it.startsWith("http://") || it.startsWith("https://") }
+            lines.all { (it.startsWith("http://") || it.startsWith("https://")) && !looksLikeHttpProxyShareLink(it) }
         if (!allUrls) {
             return buildFilePreview(fileName, content, fetchProviderContents(content))
         }
@@ -972,14 +981,30 @@ object ImportParser {
         }.getOrNull()
     }
 
-    // Deleted (C1/C2): looksLikeHttpProxyShareLink used to route an http(s)
-    // URL with userInfo or a fragment to a single HTTP node — the misroute
-    // behind the 2026-12-04 "1 node" bug. Fetch-first now: an http(s) URL is
-    // always fetched as a subscription (see buildPreview / buildPastedPreview
-    // / buildFilePreviewWithProviders), and a fetch failure is an error,
-    // never a silent node. http(s) lines inside fetched subscription bodies
-    // are still parsed as HTTP proxy nodes by parseNodeLine — that is
-    // content, not routing.
+    /**
+     * Shape test (C1/C2 follow-up): an http(s) URL that is a single HTTP
+     * proxy node share link, not a subscription. Pure fetch-first (27a5c89)
+     * broke paste-import of HTTP nodes — `http://user:pass@host:port#name`
+     * was fetched as a subscription, hung on the read timeout and failed
+     * the whole preview (see severalPastedLinksAreImportedTogether).
+     *
+     * The discriminator is the path: a subscription URL always carries one
+     * (`/api`, `/sub`, …), a node link is bare. Within a bare URL, a
+     * fragment names the node (`#three`), and an explicit port plus
+     * userInfo is a proxy credential — either marks a node. A bare host
+     * with neither (`https://user:pass@sub.example.com`,
+     * `https://sub.example.com:8443`) stays fetch-first: the first is a
+     * Basic-Auth subscription, the second is ambiguous and fetch-first
+     * errors honestly instead of silently minting a node.
+     */
+    internal fun looksLikeHttpProxyShareLink(url: String): Boolean {
+        if (!url.startsWith("http://") && !url.startsWith("https://")) return false
+        val parsed = runCatching { URI(url) }.getOrNull() ?: return false
+        val path = parsed.path.orEmpty()
+        if (path.isNotEmpty() && path != "/") return false
+        if (!parsed.fragment.isNullOrBlank()) return true
+        return parsed.port != -1 && !parsed.userInfo.isNullOrBlank()
+    }
 
     private fun parseJsonSubscription(
         payload: String,

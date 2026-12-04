@@ -4176,20 +4176,27 @@ fun MallocGfwApp(
                                         pendingImport = null
                                         // Batch subscription import (FlClash
                                         // importFromUrl de-dupe): every
-                                        // non-blank line an http(s) URL. No
-                                        // share-link exclusion: fetch-first
-                                        // (C1/C2) — an http(s) URL is always a
-                                        // subscription, even with userInfo or a
-                                        // fragment; ImportParser fetches it and
-                                        // never turns it into a single HTTP node.
-                                        // Anything else keeps the single-preview
-                                        // confirm flow.
+                                        // non-blank line an http(s) subscription
+                                        // URL. Fetch-first (C1/C2) — an http(s)
+                                        // URL is a subscription, even with
+                                        // userInfo or a fragment; ImportParser
+                                        // fetches it and never turns it into a
+                                        // single HTTP node. A line shaped like
+                                        // a single HTTP node
+                                        // (looksLikeHttpProxyShareLink — bare
+                                        // host:port, no path) is NOT a batch
+                                        // URL: the batch gate would fetch it and
+                                        // hang, so it falls through to the
+                                        // single-preview flow, which parses it
+                                        // as a node. Anything else keeps the
+                                        // single-preview confirm flow.
                                         val batchUrls = submittedInput.lines()
                                             .map { it.trim() }
                                             .filter { it.isNotEmpty() }
                                             .takeIf { lines ->
                                                 lines.size >= 2 && lines.all { line ->
-                                                    line.startsWith("http://") || line.startsWith("https://")
+                                                    (line.startsWith("http://") || line.startsWith("https://")) &&
+                                                        !ImportParser.looksLikeHttpProxyShareLink(line)
                                                 }
                                             }
                                         if (batchUrls != null) {
