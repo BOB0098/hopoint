@@ -85,11 +85,9 @@ enum class ProxyMode {
     PerApp,
 }
 
-/** Load-balance strategy for the KeepTop pool (F2, Hiddify parity). */
+/** Load-balance strategy for the KeepTop pool (F2, Hiddify parity). Only Round robin is kept (user decision 2026-12-04): the other two Hiddify strategies had no native Xray equivalent and ran as random, so they were removed, not hidden. */
 enum class LoadBalanceStrategy {
     RoundRobin,
-    ConsistentHash,
-    Sticky,
 }
 
 enum class AppDnsMode {
@@ -547,10 +545,17 @@ data class AppSettings(
     val delayTestTimeoutSeconds: Int = DEFAULT_DELAY_TEST_TIMEOUT_SECONDS,
     /** Background latency monitoring (S2/F1, Hiddify monitoring): re-test interval in minutes (1–60). */
     val monitorIntervalMinutes: Int = 10,
-    /** KeepTop (F2): only the fastest N nodes stay in the running config, balanced per the strategy below. */
+    /** KeepTop (F2): only the fastest N nodes stay in the running config, balanced round-robin. */
     val keepTopEnabled: Boolean = true,
     val keepTopCount: Int = 5,
     val loadBalanceStrategy: LoadBalanceStrategy = LoadBalanceStrategy.RoundRobin,
+    /**
+     * Hide timed-out proxies (FlClash parity, lib/common/compute.dart
+     * computeHideTimeout): nodes whose latency test failed are hidden
+     * from the grid; untested nodes still show. Display filter only —
+     * the nodes stay stored. Default off.
+     */
+    val hideTimeoutProxies: Boolean = false,
     val autoSelect: AutoSelectSettings = AutoSelectSettings(),
     /** Hand-written full Xray config (a4): on, the core runs [customConfigText] instead of the generated config. */
     val customConfigEnabled: Boolean = false,

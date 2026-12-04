@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.MoreVert
@@ -39,7 +38,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -541,20 +539,49 @@ internal fun SubscriptionsScreen(
                             )
                         }
                     }
+                    // (No add button here: the only add entry is the
+                    // "+ 添加链接" capsule on the "上次全部更新" row
+                    // below — user feedback 2026-12-04. The Nodes top
+                    // bar "+" moved here first (19:47), then the capsule
+                    // replaced it (19:54); the bottom-right FAB is gone
+                    // too. One entry, no floating button.)
                 }
             }
             // b7: "上次全部更新时间" — when the last "全部同步" batch
             // finished, relative (FlClash config page shows the same).
+            // The add entry lives at this row's right end (user feedback
+            // 2026-12-04 19:54): a medium primary capsule "+ 添加链接",
+            // the only add entry once the list is non-empty. The row
+            // shares the LazyColumn's screenPadding with the
+            // subscription cards, so the capsule's right edge lines up
+            // with the cards' right edge; the caption takes the rest of
+            // the row (weight 1f) and both sit vertically centered.
             if (showLastRefreshCaption) {
                 item {
-                    Text(
-                        text = uiText("上次全部更新：", "Last full update: ", "Последнее полное обновление: ") +
-                            formatRelativeSyncTime(lastRefreshAllAtMs, uiText("从未更新过", "never updated", "никогда не обновлялось"), nowMs),
-                        color = TextSecondary,
-                        fontSize = TypeScale.Meta,
-                        lineHeight = TypeScale.MetaLine,
-                        style = tabularNums,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
+                    ) {
+                        Text(
+                            text = uiText("上次全部更新：", "Last full update: ", "Последнее полное обновление: ") +
+                                formatRelativeSyncTime(lastRefreshAllAtMs, uiText("从未更新过", "never updated", "никогда не обновлялось"), nowMs),
+                            color = TextSecondary,
+                            fontSize = TypeScale.Meta,
+                            lineHeight = TypeScale.MetaLine,
+                            style = tabularNums,
+                            modifier = Modifier.weight(1f),
+                        )
+                        // Reuses the existing primary capsule style
+                        // (CompactPrimaryActionButton: PrimaryStrong fill,
+                        // 22dp radius, 48dp min height — the app's touch
+                        // target floor), no new style invented.
+                        CompactPrimaryActionButton(
+                            text = uiText("+ 添加链接", "+ Add link", "+ Добавить ссылку"),
+                            enabled = true,
+                            onClick = onAdd,
+                        )
+                    }
                 }
             }
             // b2: in manual order the drag gesture needs discovering —
@@ -894,8 +921,11 @@ internal fun SubscriptionsScreen(
                 item {
                     // P3-B: the empty state fades in instead of popping.
                     // FlClash NullStatus: illustration + one sentence + ONE
-                    // add button; the FAB is hidden while the list is empty
-                    // so this is the only add action.
+                    // add button. The capsule row only renders when the
+                    // list is non-empty, so while the list is empty this
+                    // centered button is the only add action (without it
+                    // an empty Config page would have no way to add the
+                    // first subscription).
                     AnimatedVisibility(
                         visible = true,
                         enter = fadeIn(animationSpec = motionSpec(MotionDuration.Card)),
@@ -945,24 +975,10 @@ internal fun SubscriptionsScreen(
                 }
             }
         }
-        // Bottom-right add button (Hiddify extended FAB). Hidden while the
-        // list is empty: the empty state owns the single add action there.
-        if (subscriptions.isNotEmpty()) {
-            FloatingActionButton(
-                onClick = onAdd,
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = Spacing.XXLarge, bottom = mainScreenPadding().calculateBottomPadding()),
-                containerColor = Primary,
-                contentColor = AccentContentColor,
-            ) {
-                Icon(
-                    Icons.Rounded.Add,
-                    contentDescription = uiText("添加订阅", "Add subscription", "Добавить подписку"),
-                    modifier = Modifier.size(26.dp),
-                )
-            }
-        }
+        // No floating add button: the only add entry on a populated
+        // page is the "+ 添加链接" capsule on the "上次全部更新"
+        // row (user feedback 2026-12-04 19:54). The bottom-right
+        // Hiddify-style extended FAB was removed with it.
     }
 
     deleteTarget?.let { target ->

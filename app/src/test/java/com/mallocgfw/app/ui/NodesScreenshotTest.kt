@@ -44,10 +44,8 @@ class NodesScreenshotTest {
                     onTestLatency = {},
                     onTestGroupLatency = { _, _ -> },
                     downloadGroupId = null,
-                    downloadProgress = null,
                     speedTestSizeMb = 5,
                     onTestGroupDownload = { _, _ -> },
-                    onStopGroupDownload = {},
                 )
             }
         }
@@ -70,10 +68,8 @@ class NodesScreenshotTest {
                     onTestLatency = {},
                     onTestGroupLatency = { _, _ -> },
                     downloadGroupId = null,
-                    downloadProgress = null,
                     speedTestSizeMb = 5,
                     onTestGroupDownload = { _, _ -> },
-                    onStopGroupDownload = {},
                 )
             }
         }

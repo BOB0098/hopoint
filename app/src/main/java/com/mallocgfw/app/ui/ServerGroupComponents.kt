@@ -6,7 +6,6 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -25,9 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.NightlightRound
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -44,7 +41,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -185,131 +181,20 @@ internal fun GroupChipBar(
 }
 
 /**
- * Compact one-row test/locate actions under the chip bar (user feedback
- * 2026-12-04: the subscription chip duplicated the 配置 tab, and the
- * top-bar bolt duplicated these same actions). One row, one height:
- * locate (scrolls to the selected node) + one-tap latency + download
- * test (opens the dialog preset to download). Shown even with a single
- * group — then the chip bar above is hidden and this row is the only
- * row. The top-bar bolt is gone; this row is the single speed-test
- * entry on the page.
- */
-@Composable
-internal fun NodesActionRow(
-    onLocateSelected: () -> Unit,
-    locateEnabled: Boolean,
-    onTestLatency: () -> Unit,
-    onTestDownload: () -> Unit,
-    modifier: Modifier = Modifier,
-    /**
-     * F7 (Hiddify HISTORY.md v5.9.9): long-press the "测上下行" pill to
-     * open the speed-test settings. Default no-op keeps other call sites
-     * compiling; the real caller (ServersScreen, wired in MallocGfwApp)
-     * navigates to the Settings page.
-     */
-    onOpenSpeedTestSettings: () -> Unit = {},
-) {
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
-    ) {
-        // FlClash b3 locate (was the row-end button beside the chips):
-        // scrolls the grid to the selected node; dimmed when the
-        // selected node is not in this group.
-        CompactIconAction(
-            icon = Icons.Rounded.MyLocation,
-            tint = TextSecondary,
-            contentDescription = uiText("滚动到已选节点", "Scroll to selected node", "К выбранному узлу"),
-            onClick = onLocateSelected,
-            enabled = locateEnabled,
-        )
-        NodesActionPill(
-            icon = Icons.Rounded.Bolt,
-            text = uiText("测延迟", "Test latency", "Задержка"),
-            onClick = onTestLatency,
-        )
-        NodesActionPill(
-            icon = Icons.Rounded.Download,
-            text = uiText("测上下行", "Test speed", "Скорость"),
-            onClick = onTestDownload,
-            onLongClick = onOpenSpeedTestSettings,
-            onLongClickLabel = uiText("打开测速设置", "Open speed test settings", "Открыть настройки проверки скорости"),
-        )
-    }
-}
-
-/**
- * One action pill: same 40dp height, SurfaceHigh fill and Body SemiBold
- * text as the group chips above, so the row reads as one family. The
- * visible text names the action for TalkBack; the icon is decorative.
- */
-@Composable
-private fun NodesActionPill(
-    icon: ImageVector,
-    text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    /** F7: long-press action (the "测上下行" pill opens the speed-test
-     * settings). Null = tap-only. */
-    onLongClick: (() -> Unit)? = null,
-    onLongClickLabel: String? = null,
-) {
-    Box(
-        modifier = modifier
-            .height(40.dp)
-            .clip(Radius.PillShape)
-            .background(SurfaceHigh)
-            .then(
-                if (onLongClick != null) {
-                    Modifier.combinedClickable(
-                        onClick = onClick,
-                        onLongClick = onLongClick,
-                        onLongClickLabel = onLongClickLabel,
-                    )
-                } else {
-                    Modifier.clickable(onClick = onClick)
-                },
-            )
-            .padding(horizontal = Spacing.Large),
-        contentAlignment = Alignment.Center,
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.TightGap),
-        ) {
-            Icon(
-                icon,
-                contentDescription = null,
-                tint = Primary,
-                modifier = Modifier.size(18.dp),
-            )
-            Text(
-                text = text,
-                color = TextPrimary,
-                fontSize = TypeScale.Body,
-                lineHeight = TypeScale.BodyLine,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-/**
  * One node in the grid (FlClash proxies/card.dart ProxyCard, standard
- * type). 2 columns, 86dp tall — FlClash's getItemHeight(standard):
+ * type). 2 columns, min 86dp tall — FlClash's getItemHeight(standard):
  * 16 + subheadline x2 + footnote + 8 + 4. Top row: Hopoint's round
  * flag (FlClash has none — its flag is emoji in the node name) + name
  * up to 2 lines + the 22dp selected badge. Bottom row: protocol type
- * + latency, right-aligned. Selected is a 1dp Primary border + the
- * badge (the badge is the non-colour signal; the card is not filled).
+ * + latency, right-aligned, with the measured download rate on its own
+ * small line underneath (user feedback 2026-12-04: the results panel
+ * is gone, so the card carries the number); only when one was measured,
+ * never a 0 — and never an upload number, the engine has no upload
+ * test. Selected is a 1dp Primary border + the badge (the badge is the
+ * non-colour signal; the card is not filled).
  * Tapping selects an unselected card and opens the detail of the
  * already-selected one (same as the old list row). The latency slot is
- * tappable to re-test that node (FlClash _DelayText). The download
- * speed is not shown on the card: the status header's download row and
- * the bulk-results panel carry it.
+ * tappable to re-test that node (FlClash _DelayText).
  */
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -337,7 +222,7 @@ internal fun ServerGridCard(
         border = if (selected) BorderStroke(1.dp, Primary) else null,
         contentPadding = PaddingValues(horizontal = Spacing.ContentPadding, vertical = Spacing.Medium),
         modifier = modifier
-            .height(86.dp)
+            .heightIn(min = 86.dp)
             .clip(Radius.LargeShape)
             // TalkBack action label: tap selects an unselected card and
             // opens the detail of the already-selected one; the label
@@ -473,6 +358,25 @@ internal fun ServerGridCard(
                     )
                 }
             }
+        }
+        // Measured download rate, one small line under protocol +
+        // latency (user feedback 2026-12-04: the results panel is gone,
+        // the card carries the number). Only when a download was
+        // actually measured (downloadBps > 0): untested is 0 and a
+        // failed test is DOWNLOAD_FAILED (-1) — both show nothing, no
+        // fabricated 0. No upload number anywhere: the engine has no
+        // upload test, so nothing is invented. The card is min 86dp,
+        // not fixed, so only cards with a rate grow by this line.
+        if (server.downloadBps > 0) {
+            Text(
+                text = "↓ ${formatRate(server.downloadBps)}",
+                color = TextSecondary,
+                fontSize = TypeScale.Tiny,
+                lineHeight = TypeScale.TinyLine,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = Spacing.TightGap),
+            )
         }
     }
 }

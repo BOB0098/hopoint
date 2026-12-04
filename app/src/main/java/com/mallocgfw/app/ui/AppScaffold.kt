@@ -24,11 +24,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddCircle
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Home
@@ -38,12 +38,16 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.NightlightRound
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -51,6 +55,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.Backdrop
@@ -105,11 +113,26 @@ internal fun AppScaffold(
     onSelectTab: (MainTab) -> Unit,
     onToggleTheme: () -> Unit,
     onOpenScan: () -> Unit,
-    onOpenImport: () -> Unit = { onSelectTab(MainTab.Import) },
     onBack: () -> Unit = {},
     updateBadge: Boolean = false,
     /** The page this one was opened from, for pages reachable from more than one tab. */
     openedFrom: AppScreen? = null,
+    /**
+     * Nodes-page top-bar actions (user feedback 2026-12-04): locate +
+     * one-tap latency + download test, in the same row as "+". Null =
+     * not the Nodes page, or no subscription group yet — only "+" shows.
+     * The triggers are hoisted state in MallocGfwApp; ServersScreen
+     * observes the nonces.
+     */
+    onServersLocate: (() -> Unit)? = null,
+    serversLocateEnabled: Boolean = false,
+    onServersTestLatency: (() -> Unit)? = null,
+    onServersTestDownload: (() -> Unit)? = null,
+    /** F7: long-press the download button for the speed-test settings. */
+    onServersOpenSpeedTestSettings: (() -> Unit)? = null,
+    serversActionsEnabled: Boolean = false,
+    hideTimeoutProxies: Boolean = false,
+    onServersHideTimeoutChange: ((Boolean) -> Unit)? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     // Everything under the tab bar is recorded so the glass can refract it.
@@ -129,8 +152,15 @@ internal fun AppScaffold(
                     FixedMainTopBar(
                         screen = screen,
                         onOpenScan = onOpenScan,
-                        onOpenImport = onOpenImport,
                         onBack = onBack,
+                        onServersLocate = onServersLocate,
+                        serversLocateEnabled = serversLocateEnabled,
+                        onServersTestLatency = onServersTestLatency,
+                        onServersTestDownload = onServersTestDownload,
+                        onServersOpenSpeedTestSettings = onServersOpenSpeedTestSettings,
+                        serversActionsEnabled = serversActionsEnabled,
+                        hideTimeoutProxies = hideTimeoutProxies,
+                        onServersHideTimeoutChange = onServersHideTimeoutChange,
                     )
                 }
             }
@@ -245,8 +275,15 @@ internal fun screenHasFixedMainTopBar(screen: AppScreen): Boolean {
 internal fun FixedMainTopBar(
     screen: AppScreen,
     onOpenScan: () -> Unit,
-    onOpenImport: () -> Unit,
     onBack: () -> Unit,
+    onServersLocate: (() -> Unit)? = null,
+    serversLocateEnabled: Boolean = false,
+    onServersTestLatency: (() -> Unit)? = null,
+    onServersTestDownload: (() -> Unit)? = null,
+    onServersOpenSpeedTestSettings: (() -> Unit)? = null,
+    serversActionsEnabled: Boolean = false,
+    hideTimeoutProxies: Boolean = false,
+    onServersHideTimeoutChange: ((Boolean) -> Unit)? = null,
 ) {
     Box(
         modifier = Modifier
@@ -256,8 +293,15 @@ internal fun FixedMainTopBar(
         MainTopBar(
             screen = screen,
             onOpenScan = onOpenScan,
-            onOpenImport = onOpenImport,
             onBack = onBack,
+            onServersLocate = onServersLocate,
+            serversLocateEnabled = serversLocateEnabled,
+            onServersTestLatency = onServersTestLatency,
+            onServersTestDownload = onServersTestDownload,
+            onServersOpenSpeedTestSettings = onServersOpenSpeedTestSettings,
+            serversActionsEnabled = serversActionsEnabled,
+            hideTimeoutProxies = hideTimeoutProxies,
+            onServersHideTimeoutChange = onServersHideTimeoutChange,
         )
     }
 }
@@ -267,9 +311,19 @@ internal fun FixedMainTopBar(
 internal fun MainTopBar(
     screen: AppScreen,
     onOpenScan: () -> Unit,
-    onOpenImport: () -> Unit,
     onBack: () -> Unit = {},
+    onServersLocate: (() -> Unit)? = null,
+    serversLocateEnabled: Boolean = false,
+    onServersTestLatency: (() -> Unit)? = null,
+    onServersTestDownload: (() -> Unit)? = null,
+    onServersOpenSpeedTestSettings: (() -> Unit)? = null,
+    serversActionsEnabled: Boolean = false,
+    hideTimeoutProxies: Boolean = false,
+    onServersHideTimeoutChange: ((Boolean) -> Unit)? = null,
 ) {
+    // "隐藏超时代理" overflow menu (FlClash proxies ⋮ menu): local open
+    // state only; the value + toggle come from above.
+    var serversMenuOpen by rememberSaveable { mutableStateOf(false) }
     val title = when (screen) {
         AppScreen.Home -> APP_BRAND_NAME
         AppScreen.Servers -> uiText("节点", "Nodes")
@@ -325,21 +379,65 @@ internal fun MainTopBar(
                     onClick = onOpenScan,
                 )
                 AppScreen.Servers -> {
-                    // Speed test lives in the page's action row now
-                    // (locate + one-tap latency + download test, user
-                    // feedback 2026-12-04): the top-bar bolt is gone,
-                    // so the "+" is the only top-bar action on the
-                    // Nodes page. The subscriptions entry used to be a
-                    // "订阅" button here; it is now the 4th bottom tab
-                    // (2026-12-04, decision (a)).
-                    IconButtonCard(
-                        icon = Icons.Rounded.Add,
-                        // TalkBack name (was unnamed).
-                        contentDescription = uiText("添加节点", "Add node", "Добавить узел"),
-                        onClick = onOpenImport,
-                        tint = AccentContentColor,
-                        background = Primary,
-                    )
+                    // The three node actions live in this row now (user
+                    // feedback 2026-12-04: the standalone action row
+                    // under the chips cost a grid row): locate + one-tap
+                    // latency + download test, then the ⋮ menu. Icon
+                    // buttons, not pills — pills plus the menu would
+                    // squeeze the title. The "+" moved to the 配置 tab's
+                    // top bar (user feedback 2026-12-04): adding nodes
+                    // belongs with the subscriptions. The ⋮ menu holds
+                    // one item, "隐藏超时代理" (FlClash proxies ⋮ menu,
+                    // same position, same item). Hidden until a
+                    // subscription group exists (the old row was too).
+                    if (serversActionsEnabled) {
+                        IconButtonCard(
+                            icon = Icons.Rounded.MyLocation,
+                            contentDescription = uiText("滚动到已选节点", "Scroll to selected node", "К выбранному узлу"),
+                            onClick = { onServersLocate?.invoke() },
+                            tint = TextSecondary,
+                            enabled = serversLocateEnabled,
+                        )
+                        IconButtonCard(
+                            icon = Icons.Rounded.Bolt,
+                            contentDescription = uiText("测延迟", "Test latency", "Задержка"),
+                            onClick = { onServersTestLatency?.invoke() },
+                            tint = Primary,
+                        )
+                        IconButtonCard(
+                            icon = Icons.Rounded.Download,
+                            contentDescription = uiText("下载测试", "Download test", "Тест загрузки"),
+                            onClick = { onServersTestDownload?.invoke() },
+                            onLongClick = onServersOpenSpeedTestSettings,
+                            onLongClickLabel = uiText("打开测速设置", "Open speed test settings", "Открыть настройки проверки скорости"),
+                            tint = Primary,
+                        )
+                        Box {
+                            IconButtonCard(
+                                icon = Icons.Rounded.MoreVert,
+                                contentDescription = uiText("更多", "More", "Ещё"),
+                                onClick = { serversMenuOpen = true },
+                                tint = TextSecondary,
+                            )
+                            DropdownMenu(
+                                expanded = serversMenuOpen,
+                                onDismissRequest = { serversMenuOpen = false },
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(uiText("隐藏超时代理", "Hide timed-out proxies", "Скрывать прокси с таймаутом")) },
+                                    leadingIcon = if (hideTimeoutProxies) {
+                                        { Icon(Icons.Rounded.Check, contentDescription = null, tint = Primary) }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        serversMenuOpen = false
+                                        onServersHideTimeoutChange?.invoke(!hideTimeoutProxies)
+                                    },
+                                )
+                            }
+                        }
+                    }
                 }
                 else -> Unit
             }

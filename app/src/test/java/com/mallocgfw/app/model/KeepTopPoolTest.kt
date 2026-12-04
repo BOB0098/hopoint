@@ -68,6 +68,31 @@ class KeepTopPoolTest {
     }
 
     @Test
+    fun staleStoredStrategiesFallBackToRoundRobin() {
+        // User decision 2026-12-04: ConsistentHash / Sticky were removed
+        // (no native Xray equivalent). A device that stored one of them —
+        // e.g. Sticky tapped before the removal — must read back as
+        // RoundRobin, not crash and not keep an invalid value.
+        val json = AppStateStore.serializeState(
+            PersistedAppState(
+                serverGroups = emptyList(),
+                servers = emptyList(),
+                subscriptions = emptyList(),
+                ruleSources = emptyList(),
+                recentImports = emptyList(),
+                protectedApps = emptyList(),
+                selectedServerId = "",
+                proxyMode = ProxyMode.Smart,
+                settings = AppStateStore.defaultSettings(),
+            ),
+        )
+        json.getJSONObject("settings").put("loadBalanceStrategy", "Sticky")
+        assertEquals(LoadBalanceStrategy.RoundRobin, AppStateStore.parseState(json).settings.loadBalanceStrategy)
+        json.getJSONObject("settings").put("loadBalanceStrategy", "ConsistentHash")
+        assertEquals(LoadBalanceStrategy.RoundRobin, AppStateStore.parseState(json).settings.loadBalanceStrategy)
+    }
+
+    @Test
     fun countLimitsThePool() {
         val selected = node("s", "S", 100)
         val nodes = listOf(selected, node("a", "A", 120), node("b", "B", 130), node("c", "C", 140))

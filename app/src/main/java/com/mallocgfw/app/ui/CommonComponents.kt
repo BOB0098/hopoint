@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1575,16 +1576,31 @@ internal fun IconButtonCard(
     borderColor: Color = Color.Transparent,
     /** TalkBack name; null only when adjacent text already names the action. */
     contentDescription: String? = null,
+    enabled: Boolean = true,
+    /** Long-press action; null = tap-only. (F7: the nodes top-bar
+     * download button long-presses into the speed-test settings.) */
+    onLongClick: (() -> Unit)? = null,
+    onLongClickLabel: String? = null,
 ) {
     // 48dp hit area around the 38dp visual circle; background and border
-    // stay on the 38dp circle so the visual is unchanged. (The
-    // long-press variant added for the nodes top-bar bolt went away
-    // with the bolt, 2026-12-04 polish — plain clickable again.)
+    // stay on the 38dp circle so the visual is unchanged. A disabled
+    // button dims its tint like CompactIconAction (0.35 alpha).
     Box(
         modifier = Modifier
             .size(TouchTarget.Min)
             .clip(CircleShape)
-            .clickable(onClick = onClick),
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        enabled = enabled,
+                        onClick = onClick,
+                        onLongClick = onLongClick,
+                        onLongClickLabel = onLongClickLabel,
+                    )
+                } else {
+                    Modifier.clickable(enabled = enabled, onClick = onClick)
+                },
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Box(
@@ -1595,7 +1611,12 @@ internal fun IconButtonCard(
                 .border(1.dp, borderColor, CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(21.dp))
+            Icon(
+                icon,
+                contentDescription = contentDescription,
+                tint = if (enabled) tint else tint.copy(alpha = 0.35f),
+                modifier = Modifier.size(21.dp),
+            )
         }
     }
 }

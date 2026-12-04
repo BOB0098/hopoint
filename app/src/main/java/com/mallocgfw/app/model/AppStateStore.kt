@@ -486,6 +486,7 @@ object AppStateStore {
                 put("keepTopEnabled", state.settings.keepTopEnabled)
                 put("keepTopCount", state.settings.keepTopCount)
                 put("loadBalanceStrategy", state.settings.loadBalanceStrategy.name)
+                put("hideTimeoutProxies", state.settings.hideTimeoutProxies)
                 put("customConfigEnabled", state.settings.customConfigEnabled)
                 put("customConfigText", state.settings.customConfigText)
                 put("webDavServerUrl", state.settings.webDavServerUrl)
@@ -559,6 +560,7 @@ object AppStateStore {
             keepTopCount = optInt("keepTopCount", defaults.keepTopCount)
                 .takeIf { it in 1..10 } ?: defaults.keepTopCount,
             loadBalanceStrategy = optString("loadBalanceStrategy").toEnumOrDefault(defaults.loadBalanceStrategy),
+            hideTimeoutProxies = optBoolean("hideTimeoutProxies", defaults.hideTimeoutProxies),
             customConfigEnabled = optBoolean("customConfigEnabled", defaults.customConfigEnabled),
             customConfigText = optString("customConfigText", defaults.customConfigText),
             webDavServerUrl = optString("webDavServerUrl", defaults.webDavServerUrl),

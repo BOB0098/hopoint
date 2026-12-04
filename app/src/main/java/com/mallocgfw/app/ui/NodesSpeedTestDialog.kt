@@ -87,8 +87,8 @@ internal fun NodesSpeedTestDialog(
     onTestLatency: (List<String>, Boolean) -> Unit,
     onTestDownload: (groupId: String, nodeIds: List<String>) -> Unit,
     onDismiss: () -> Unit,
-    /** Opening test type. Callers preset it (the nodes action row's
-     * "测上下行" opens on download); the key resets the choice when the
+    /** Opening test type. Callers preset it (the top-bar "下载测试"
+     * button opens on download); the key resets the choice when the
      * preset changes, and the user can still switch inside the dialog. */
     initialTestType: String = "latency",
     /**

@@ -10,6 +10,7 @@ import android.os.PowerManager
 import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.clip
 import androidx.compose.foundation.horizontalScroll
 import com.mallocgfw.app.model.FakeRepository
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -98,6 +99,7 @@ import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.Primary
 import com.mallocgfw.app.ui.theme.Secondary
 import com.mallocgfw.app.ui.theme.Success
+import com.mallocgfw.app.ui.theme.SurfaceHigh
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
 import com.mallocgfw.app.xray.XrayCoreStatus
@@ -1131,6 +1133,13 @@ internal fun AdvancedSettingsScreen(
     /** Settings reorg: the outbound-mode picker lived only in the Home quick-settings sheet; this is its canonical home (same value, two entries). Wired by the coordinator to the current proxyMode + updateProxyMode. */
     proxyMode: ProxyMode = ProxyMode.Smart,
     onSelectProxyMode: (ProxyMode) -> Unit = {},
+    /** KeepTop moved here from the Nodes page footer (user decision 2026-12-04): the same StateOps value the footer switch wrote — no second copy. Pool size 0 means no fresh results yet. */
+    keepTopEnabled: Boolean = true,
+    keepTopCount: Int = 5,
+    keepTopPoolSize: Int = 0,
+    onKeepTopEnabledChange: (Boolean) -> Unit = {},
+    keepTopRetestEnabled: Boolean = false,
+    onRetestKeepTop: () -> Unit = {},
 ) {
     var showDnsDialog by rememberSaveable { mutableStateOf(false) }
     var showQuickTileDialog by rememberSaveable { mutableStateOf(false) }
@@ -1206,6 +1215,81 @@ internal fun AdvancedSettingsScreen(
                     actionText = uiText("更改", "Change", "Изменить"),
                     onAction = { showProxyModeDialog = true },
                 )
+                GroupDivider(startIndent = 0.dp)
+                // KeepTop moved here from the Nodes page footer (user
+                // decision 2026-12-04): the page stays clean, the control
+                // lives with the other outbound/routing behaviour. Same
+                // StateOps value the footer switch wrote — no second copy.
+                // Only Round robin is kept (user decision 2026-12-04), so
+                // there is no strategy picker anymore.
+                SettingToggleRow(
+                    title = uiText(
+                        "只留最快的 $keepTopCount 个在跑",
+                        "Only the fastest $keepTopCount stay running",
+                        "Только $keepTopCount самых быстрых остаются в работе",
+                    ),
+                    subtitle = when {
+                        !keepTopEnabled -> uiText(
+                            "已关：只连当前选中的节点，不分流。",
+                            "Off: only the selected node is used, no balancing.",
+                            "Выкл.: используется только выбранный узел, без балансировки.",
+                        )
+                        keepTopPoolSize >= 2 -> uiText(
+                            "正在用最快的 $keepTopPoolSize 个节点轮流分流；下次连接时按最新测速结果重新选。",
+                            "Balancing across the fastest $keepTopPoolSize nodes in turn; the pool is re-picked on the next connect from the latest results.",
+                            "Балансировка по $keepTopPoolSize самым быстрым узлам по очереди; пул пересобирается при следующем подключении по свежим замерам.",
+                        )
+                        keepTopPoolSize == 1 -> uiText(
+                            "只有 1 个节点有新鲜测速结果，暂用单节点连接；点“重新测试”测一轮，凑够 2 个就开始分流。",
+                            "Only one node has a fresh result, so this runs as a single node for now; tap “Test again” to measure a round — balancing starts once two nodes are measured.",
+                            "Свежий замер есть только у одного узла — пока одиночное подключение; нажмите «Проверить снова» — балансировка начнётся, когда будет измерено два узла.",
+                        )
+                        else -> uiText(
+                            "暂无新鲜测速结果，测一轮后再看；凑够 2 个就开始分流。",
+                            "No fresh results yet — run a round first; balancing starts once two nodes are measured.",
+                            "Свежих замеров пока нет — сначала проверьте узлы; балансировка начнётся, когда будет измерено два узла.",
+                        )
+                    },
+                    checked = keepTopEnabled,
+                    onToggle = { onKeepTopEnabledChange(!keepTopEnabled) },
+                )
+                if (keepTopEnabled) {
+                    GroupDivider(startIndent = 0.dp)
+                    // "重新测试": the footer's retest path — a batch latency
+                    // run over all subscription nodes (forceRetest, so the
+                    // S8 15-minute skip does not swallow it). The pool is
+                    // rebuilt on the next connect from these results.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .clip(Radius.PillShape)
+                            .background(if (keepTopRetestEnabled) SurfaceHigh else ControlSurfaceColor)
+                            .then(if (keepTopRetestEnabled) Modifier.clickable(onClick = onRetestKeepTop) else Modifier)
+                            .padding(horizontal = Spacing.Large),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.TightGap),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Sync,
+                                contentDescription = null,
+                                tint = if (keepTopRetestEnabled) Primary else TextSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = uiText("重新测试", "Test again", "Проверить снова"),
+                                color = if (keepTopRetestEnabled) TextPrimary else TextSecondary,
+                                fontSize = TypeScale.Body,
+                                lineHeight = TypeScale.BodyLine,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
                 GroupDivider(startIndent = 0.dp)
                 SettingActionRow(
                     title = uiText("路由", "Routing", "Маршрутизация"),

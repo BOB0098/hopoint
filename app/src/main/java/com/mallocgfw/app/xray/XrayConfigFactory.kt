@@ -4,7 +4,6 @@ import com.mallocgfw.app.model.DnsInput
 import com.mallocgfw.app.model.ConfigOverride
 import com.mallocgfw.app.model.KeepTopConfig
 import com.mallocgfw.app.model.KeepTopPool
-import com.mallocgfw.app.model.LoadBalanceStrategy
 import com.mallocgfw.app.model.ManualNodeFactory
 import com.mallocgfw.app.model.NodeCompatibility
 import com.mallocgfw.app.model.AppGeoRoutingRegion
@@ -985,31 +984,14 @@ object XrayConfigFactory {
                     keepTop.members.indices.forEach { put(KeepTopPool.memberTag(it)) }
                 },
             )
-            put("strategy", JSONObject().put("type", balancerStrategyType(keepTop.strategy)))
+            // Round robin is the only strategy kept (user decision
+            // 2026-12-04): the bundled core recognises it natively. The
+            // other two Hiddify strategies had no native equivalent and
+            // ran as random, so they were removed, not hidden.
+            put("strategy", JSONObject().put("type", "roundRobin"))
             put("fallbackTag", KeepTopPool.memberTag(0))
         },
     )
-
-    /**
-     * Xray balancer strategy for [LoadBalanceStrategy], verified against
-     * the bundled core (libXray, Xray-core v1.260327.1: the loader
-     * recognises random / leastping / roundrobin / leastload,
-     * case-insensitive). Only RoundRobin has a native match; ConsistentHash
-     * and Sticky have no Xray equivalent, so both run as random — the
-     * approximation is logged at every start (XrayCoreManager) and noted
-     * on the nodes page, never silently presented as the real thing.
-     * leastPing is deliberately NOT used for Sticky: with no observatory
-     * configured its PickOutbound returns nothing, so every connection
-     * would collapse to the fallback instead of balancing.
-     */
-    fun balancerStrategyType(strategy: LoadBalanceStrategy): String = when (strategy) {
-        LoadBalanceStrategy.RoundRobin -> "roundRobin"
-        LoadBalanceStrategy.ConsistentHash, LoadBalanceStrategy.Sticky -> "random"
-    }
-
-    /** False when [balancerStrategyType] is an approximation, not the real strategy. */
-    fun isNativeBalancerStrategy(strategy: LoadBalanceStrategy): Boolean =
-        strategy == LoadBalanceStrategy.RoundRobin
 
     /**
      * A minimal config that only runs [front] (with its own pre-proxy chain)

@@ -1085,8 +1085,9 @@ object StateOps {
     fun setKeepTopEnabled(state: PersistedAppState, enabled: Boolean): PersistedAppState =
         state.copy(settings = state.settings.copy(keepTopEnabled = enabled))
 
-    fun setLoadBalanceStrategy(state: PersistedAppState, strategy: com.mallocgfw.app.model.LoadBalanceStrategy): PersistedAppState =
-        state.copy(settings = state.settings.copy(loadBalanceStrategy = strategy))
+    /** Hide timed-out proxies (FlClash parity): display filter only, the nodes stay stored. */
+    fun setHideTimeoutProxies(state: PersistedAppState, hide: Boolean): PersistedAppState =
+        state.copy(settings = state.settings.copy(hideTimeoutProxies = hide))
 
     fun setFallbackDirect(state: PersistedAppState, direct: Boolean): PersistedAppState =
         state.copy(settings = state.settings.copy(fallbackDirect = direct))

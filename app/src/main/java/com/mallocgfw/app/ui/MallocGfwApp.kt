@@ -115,7 +115,6 @@ import com.mallocgfw.app.core.RuleAnalysisCollector
 import com.mallocgfw.app.core.RuleAnalysisReport
 import com.mallocgfw.app.model.mergedSubscriptionGroupNodes
 import com.mallocgfw.app.model.KeepTopPool
-import com.mallocgfw.app.model.LoadBalanceStrategy
 import com.mallocgfw.app.model.RuleTargetPolicy
 import com.mallocgfw.app.model.StreamingMediaManager
 import com.mallocgfw.app.model.subscriptionMergeKey
@@ -1998,17 +1997,17 @@ fun MallocGfwApp(
         }
     }
 
-    /** F2 KeepTop switch / strategy: the tunnel only picks it up on start, so a running VPN reconnects. */
-    fun updateKeepTop(enabled: Boolean, strategy: LoadBalanceStrategy) {
-        if (enabled == appSettings.keepTopEnabled && strategy == appSettings.loadBalanceStrategy) return
+    /** F2 KeepTop switch: the tunnel only picks it up on start, so a running VPN reconnects. Only Round robin is kept (user decision 2026-12-04), so there is no strategy to pass anymore. */
+    fun updateKeepTop(enabled: Boolean) {
+        if (enabled == appSettings.keepTopEnabled) return
         AppController.edit {
-            StateOps.setKeepTopEnabled(StateOps.setLoadBalanceStrategy(it, strategy), enabled)
+            StateOps.setKeepTopEnabled(it, enabled)
         }
         settingsMessage = if (enabled) {
             tr(
-                "已开启：连接时用最快的 ${appSettings.keepTopCount} 个节点按 $strategy 分流。",
-                "On: the next connect balances across the fastest ${appSettings.keepTopCount} nodes ($strategy).",
-                "Вкл.: при следующем подключении трафик распределяется по ${appSettings.keepTopCount} самым быстрым узлам ($strategy).",
+                "已开启：连接时用最快的 ${appSettings.keepTopCount} 个节点轮流分流。",
+                "On: the next connect balances across the fastest ${appSettings.keepTopCount} nodes in turn.",
+                "Вкл.: при следующем подключении трафик распределяется по ${appSettings.keepTopCount} самым быстрым узлам по очереди.",
             )
         } else {
             tr("已关闭：只连当前选中的节点。", "Off: only the selected node is used.", "Выкл.: используется только выбранный узел.")
@@ -3477,6 +3476,39 @@ fun MallocGfwApp(
         Surface(color = Background, modifier = Modifier.fillMaxSize()) {
             Box(modifier = Modifier.fillMaxSize()) {
                 screenStateHolder.SaveableStateProvider(screen.name) {
+                // Nodes top-bar actions (user feedback 2026-12-04):
+                // locate + one-tap latency + download test live in the
+                // fixed top bar next to "+", and the top bar is rendered
+                // by the scaffold, outside ServersScreen — so their
+                // triggers are hoisted here and ServersScreen observes
+                // the nonces with LaunchedEffect (the same pattern the
+                // one-tap latency nonce already used locally). The
+                // dialog open state lives here for the same reason.
+                var serversLocateNonce by rememberSaveable { mutableIntStateOf(0) }
+                var serversOneTapLatencyNonce by rememberSaveable { mutableIntStateOf(0) }
+                var serversSpeedDialogOpen by rememberSaveable { mutableStateOf(false) }
+                var serversSpeedDialogInitialType by rememberSaveable { mutableStateOf("latency") }
+                // The three buttons only show once a subscription group
+                // exists (the old action row was hidden the same way);
+                // locate is dimmed when the selected node is not in the
+                // current group. Both read the same filtered sections
+                // ServersScreen reads.
+                val serversSubscriptionSections = remember(serverSections) {
+                    serverSections.filter { it.group.type != ServerGroupType.Local }
+                }
+                val serversActionsEnabled = serversSubscriptionSections.isNotEmpty()
+                val serversLocateEnabled = selectedServerId.isNotBlank() &&
+                    currentServerSection(serversSubscriptionSections, currentServerGroupId, selectedServerId)
+                        ?.servers?.any { it.id == selectedServerId } == true
+                // F7 (Hiddify HISTORY.md v5.9.9): long-press the dialog
+                // title or the top-bar download button opens the
+                // speed-test settings — General, scrolled to the Speed
+                // test group (D track's item key "general-speed-test";
+                // GeneralSettingsScreen consumes the scroll target once).
+                val openSpeedTestSettings: () -> Unit = {
+                    settingsGeneralScrollTarget = "general-speed-test"
+                    navigateSecondary(AppScreen.SettingsGeneral)
+                }
                 when (screen) {
                 AppScreen.Launch -> LaunchScreen(onSkip = { goToMain(MainTab.Home) })
                 AppScreen.Onboarding -> OnboardingScreen(
@@ -3500,6 +3532,22 @@ fun MallocGfwApp(
                     onBack = ::onBack,
                     updateBadge = updateBadge,
                     openedFrom = screenHistory.lastOrNull(),
+                    // Nodes top-bar actions (user feedback 2026-12-04):
+                    // the three buttons sit next to "+" in the fixed top
+                    // bar; their triggers are the hoisted state above.
+                    onServersLocate = { serversLocateNonce++ },
+                    serversLocateEnabled = serversLocateEnabled,
+                    onServersTestLatency = { serversOneTapLatencyNonce++ },
+                    onServersTestDownload = {
+                        serversSpeedDialogInitialType = "download"
+                        serversSpeedDialogOpen = true
+                    },
+                    onServersOpenSpeedTestSettings = openSpeedTestSettings,
+                    serversActionsEnabled = serversActionsEnabled,
+                    hideTimeoutProxies = appSettings.hideTimeoutProxies,
+                    onServersHideTimeoutChange = { hide ->
+                        AppController.edit { StateOps.setHideTimeoutProxies(it, hide) }
+                    },
                 ) { padding ->
                     // P3-A: shared-element root. The scopes are passed into
                     // the screens that own a shared pair (Home, NodeDetail,
@@ -3587,7 +3635,6 @@ fun MallocGfwApp(
                             sections = serverSections,
                             currentGroupId = currentServerGroupId,
                             onSelectGroup = { currentServerGroupId = it },
-                            unsupportedCount = servers.count { it.hiddenUnsupported },
                             selectedServerId = selectedServerId,
                             onSelectServer = { id ->
                                 stopAutoSelectForManualChoice(id)
@@ -3599,40 +3646,21 @@ fun MallocGfwApp(
                             onTestLatency = ::testServerLatency,
                             onTestGroupLatency = ::testGroupLatency,
                             downloadGroupId = downloadGroupId,
-                            downloadProgress = downloadGroupProgress,
                             speedTestSizeMb = appSettings.speedTestSizeMb,
                             onSpeedTestSizeChange = { size -> AppController.edit { StateOps.setSpeedTestOptions(it, size, appSettings.speedTestServer) } },
                             onClearTestResults = { AppController.edit { StateOps.clearTestResults(it) } },
-                            // F7 (Hiddify HISTORY.md v5.9.9): long-press the
-                            // dialog title or the "测上下行" pill opens the
-                            // speed-test settings — General, scrolled to the
-                            // Speed test group (D track's item key
-                            // "general-speed-test"; GeneralSettingsScreen
-                            // consumes the scroll target once).
-                            onOpenSpeedTestSettings = {
-                                settingsGeneralScrollTarget = "general-speed-test"
-                                navigateSecondary(AppScreen.SettingsGeneral)
-                            },
-                            // F2 KeepTop footer: switch + strategy write
-                            // settings (updateKeepTop reconnects a running
-                            // VPN so the new pool applies at once).
-                            keepTopEnabled = appSettings.keepTopEnabled,
-                            keepTopCount = appSettings.keepTopCount,
-                            loadBalanceStrategy = appSettings.loadBalanceStrategy,
-                            keepTopPoolSize = keepTopPoolSize,
-                            onKeepTopEnabledChange = { enabled -> updateKeepTop(enabled, appSettings.loadBalanceStrategy) },
-                            onLoadBalanceStrategyChange = { strategy -> updateKeepTop(appSettings.keepTopEnabled, strategy) },
+                            onOpenSpeedTestSettings = openSpeedTestSettings,
                             serversLoading = !serverSectionsWarmed,
                             onTestGroupDownload = ::testGroupDownload,
-                            onStopGroupDownload = ::stopGroupDownload,
-                            // "连最快": a manual choice (auto-select stops,
-                            // like tapping a row), then the existing
-                            // connect/switch path; after starting it lands
-                            // on Home so the connection state is visible.
-                            onConnectFastest = { id ->
-                                stopAutoSelectForManualChoice(id)
-                                servers.firstOrNull { it.id == id }?.let { connectOrSwitchServer(it, navigateHomeAfterStart = true) }
-                            },
+                            // Top-bar action triggers (hoisted state above):
+                            // locate / one-tap latency arrive as nonces,
+                            // the dialog open state lives above too.
+                            locateNonce = serversLocateNonce,
+                            oneTapLatencyNonce = serversOneTapLatencyNonce,
+                            speedTestDialogOpen = serversSpeedDialogOpen,
+                            speedTestDialogInitialType = serversSpeedDialogInitialType,
+                            onSpeedTestDialogDismiss = { serversSpeedDialogOpen = false },
+                            hideTimeoutProxies = appSettings.hideTimeoutProxies,
                             // P3 merge wiring: threads the shared-transition scopes into
                             // ServersScreen -> ServerGridCard ("servers"
                             // prefix matches nodeDetailSharedPrefix on the detail side).
@@ -3864,7 +3892,7 @@ fun MallocGfwApp(
                             // the banner opens them on tap.
                             refreshFailures = refreshFailures,
                             lastRefreshAllAtMs = lastRefreshAllAtMs,
-                            onAdd = { importReturnTab = mainTab; navigateSecondary(AppScreen.Import) },
+                            onAdd = { importReturnTab = MainTab.Subscriptions; navigateSecondary(AppScreen.Import) },
                             onGetDeleteUsages = ::subscriptionDeleteUsages,
                             onOpenOverride = { subscriptionId ->
                                 selectedOverrideSubscriptionId = subscriptionId
@@ -4062,6 +4090,27 @@ fun MallocGfwApp(
                             onOpenDeveloper = { navigateSecondary(AppScreen.Developer) },
                             proxyMode = proxyMode,
                             onSelectProxyMode = ::updateProxyMode,
+                            // KeepTop moved here from the Nodes page footer
+                            // (user decision 2026-12-04): the same StateOps
+                            // value the footer switch wrote — no second
+                            // copy. updateKeepTop reconnects a running VPN
+                            // so the new pool applies at once.
+                            keepTopEnabled = appSettings.keepTopEnabled,
+                            keepTopCount = appSettings.keepTopCount,
+                            keepTopPoolSize = keepTopPoolSize,
+                            onKeepTopEnabledChange = { enabled -> updateKeepTop(enabled) },
+                            // Retest is the footer's path: a batch latency
+                            // run over all subscription nodes (forceRetest,
+                            // so the S8 15-minute skip does not swallow it);
+                            // Local/manual nodes are excluded, as on the
+                            // Nodes page. No results panel arms here — the
+                            // panel lives on the Nodes page; the run still
+                            // refreshes the pool data for the next connect.
+                            keepTopRetestEnabled = servers.any { it.groupId != ImportParser.LOCAL_GROUP_ID } && latencyTestInFlight.isEmpty() && downloadGroupId == null,
+                            onRetestKeepTop = {
+                                val ids = servers.filter { it.groupId != ImportParser.LOCAL_GROUP_ID }.map { it.id }
+                                if (ids.isNotEmpty()) testGroupLatency(ids, true)
+                            },
                             onExportSettingsAnonymized = {
                                 runCatching { settingsExportLauncher.launch(com.mallocgfw.app.model.ConfigBackup.settingsFileName(System.currentTimeMillis())) }
                                     .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }

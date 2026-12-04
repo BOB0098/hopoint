@@ -240,10 +240,7 @@ object XrayCoreManager {
                 emit(tr("KeepTop 开着，但只有 1 个可用已测节点，暂用单节点连接（先测一轮延迟，凑够 2 个就开始分流）。", "KeepTop is on, but only one usable measured node exists, so this runs as a single node for now (run a latency round; balancing starts once two nodes are measured).", "KeepTop включён, но измерен только один рабочий узел — пока одиночное подключение (запустите проверку задержки; балансировка начнётся, когда будет измерено два узла)."))
             } else {
                 val names = keepTop.members.joinToString("、") { it.name }
-                val approx = if (!XrayConfigFactory.isNativeBalancerStrategy(keepTop.strategy)) {
-                    tr("（Xray 内核没有 ${keepTop.strategy} 策略，实际按随机分流）", " (Xray has no ${keepTop.strategy} strategy, so traffic is balanced randomly)", " (в Xray нет стратегии ${keepTop.strategy}, трафик распределяется случайно)")
-                } else ""
-                emit(tr("KeepTop：最快的 ${keepTop.members.size} 个节点分流（$names），策略 ${keepTop.strategy}$approx。", "KeepTop: balancing across the fastest ${keepTop.members.size} nodes ($names), strategy ${keepTop.strategy}$approx.", "KeepTop: балансировка по ${keepTop.members.size} самым быстрым узлам ($names), стратегия ${keepTop.strategy}$approx."))
+                emit(tr("KeepTop：最快的 ${keepTop.members.size} 个节点轮流分流（$names）。", "KeepTop: balancing across the fastest ${keepTop.members.size} nodes in turn ($names).", "KeepTop: балансировка по ${keepTop.members.size} самым быстрым узлам по очереди ($names)."))
             }
         }
         return keepTop

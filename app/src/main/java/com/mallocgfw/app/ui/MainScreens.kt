@@ -54,7 +54,6 @@ import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -77,7 +76,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -99,9 +97,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import com.mallocgfw.app.model.ConnectionStatus
-import com.mallocgfw.app.model.LoadBalanceStrategy
 import com.mallocgfw.app.model.ProxyMode
-import com.mallocgfw.app.xray.XrayConfigFactory
 import com.mallocgfw.app.model.RuleSourceItem
 import com.mallocgfw.app.model.ServerGroup
 import com.mallocgfw.app.model.NodeFlags
@@ -120,7 +116,6 @@ import com.mallocgfw.app.stats.liveConnectionRates
 import com.mallocgfw.app.ui.theme.Primary
 import com.mallocgfw.app.ui.theme.Secondary
 import com.mallocgfw.app.ui.theme.SurfaceHigh
-import com.mallocgfw.app.ui.theme.SurfaceLow
 import com.mallocgfw.app.ui.theme.TextSecondary
 import com.mallocgfw.app.xray.NodeLatencyTester
 import com.mallocgfw.app.xray.VpnRuntimeSnapshot
@@ -1692,37 +1687,40 @@ internal fun ServersScreen(
     onTestLatency: (String) -> Unit,
     /** S8: the Boolean is forceRetest — the dialog's "强制全测". */
     onTestGroupLatency: (List<String>, Boolean) -> Unit,
-    /** "连最快": pick the fastest tested node and connect through the
-     * existing select+connect path (MallocGfwApp wires this to
-     * connectOrSwitchServer). Default no-op keeps other call sites compiling. */
-    onConnectFastest: (String) -> Unit = {},
     downloadGroupId: String?,
-    downloadProgress: String?,
     speedTestSizeMb: Int,
     onTestGroupDownload: (groupId: String, nodeIds: List<String>) -> Unit,
-    onStopGroupDownload: () -> Unit,
-    /** Nodes hidden because the bundled core can't run them (saved by an older build). */
-    unsupportedCount: Int = 0,
     /** True until the first warmServerSections() lands (MallocGfwApp). */
     serversLoading: Boolean = false,
     onSpeedTestSizeChange: (Int) -> Unit = {},
     onClearTestResults: (() -> Unit)? = null,
     /**
      * F7 (Hiddify HISTORY.md v5.9.9): long-press the dialog title or the
-     * action row's "测上下行" pill to open the speed-test settings.
+     * top-bar download button to open the speed-test settings.
      * Default no-op keeps the screenshot tests compiling.
      */
     onOpenSpeedTestSettings: () -> Unit = {},
-    // F2 KeepTop (Hiddify parity): the footer card below the grid. All
-    // defaulted, so the Paparazzi shots and any other call site keep
-    // compiling; MallocGfwApp passes the live values.
-    keepTopEnabled: Boolean = true,
-    keepTopCount: Int = 5,
-    loadBalanceStrategy: LoadBalanceStrategy = LoadBalanceStrategy.RoundRobin,
-    /** Members the next connect would balance across (0: single-node fallback). */
-    keepTopPoolSize: Int = 0,
-    onKeepTopEnabledChange: (Boolean) -> Unit = {},
-    onLoadBalanceStrategyChange: (LoadBalanceStrategy) -> Unit = {},
+    /**
+     * Top-bar action triggers, hoisted to MallocGfwApp (user feedback
+     * 2026-12-04): the top bar is rendered by the scaffold, outside
+     * this screen, so locate / one-tap latency arrive as nonces and the
+     * speed-test dialog's open state lives above. Observed with
+     * LaunchedEffect below — the same nonce pattern the one-tap latency
+     * trigger already used locally. Defaults keep the screenshot tests
+     * compiling (no top bar there: the buttons never fire).
+     */
+    locateNonce: Int = 0,
+    oneTapLatencyNonce: Int = 0,
+    speedTestDialogOpen: Boolean = false,
+    speedTestDialogInitialType: String = "latency",
+    /** Dismiss the speed-test dialog (the top bar opens it). */
+    onSpeedTestDialogDismiss: () -> Unit = {},
+    /**
+     * Hide timed-out proxies (FlClash parity): when true, nodes whose
+     * latency test failed are filtered out of the grid below.
+     * Default off keeps the screenshot tests compiling.
+     */
+    hideTimeoutProxies: Boolean = false,
     // P3 merge wiring: shared-transition scopes + key prefix ("servers"), null from any
     // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -1736,58 +1734,18 @@ internal fun ServersScreen(
     // subscription working set the list actually shows.
     val subscriptionSections = remember(sections) { sections.filter { it.group.type != ServerGroupType.Local } }
 
-    // ---- Status header: every number from real state (no fabricated counts) ----
-    // sections arrive already filtered by the search text (groupedServers in
-    // UiFormatting.kt) and by the legacy filter (normally "all"), so the
-    // header describes the working set the list shows.
     val allNodes = remember(subscriptionSections) { subscriptionSections.flatMap { it.servers } }
-    val hiddenCount = remember(subscriptionSections) { subscriptionSections.sumOf { it.hiddenUnsupportedNodeCount } }
-    val totalCount = allNodes.size + hiddenCount
-    // setNodeLatencies stamps latencyTestedAtMs on every attempt (success or
-    // failure): tested = stamped, available = a latency came back,
-    // unavailable = stamped but no latency, untested = never stamped.
-    val testedCount = remember(allNodes) { allNodes.count { it.latencyTestedAtMs > 0L } }
-    val availableCount = remember(allNodes) { allNodes.count { it.latencyMs > 0 } }
-    val unavailableCount = testedCount - availableCount
-    val untestedCount = allNodes.size - testedCount
-    val fastestLatency = remember(allNodes) { allNodes.mapNotNull { it.latencyMs.takeIf { ms -> ms > 0 } }.minOrNull() }
-    val testingCount = latencyTestingIds.size
 
-    // ---- Local controls: one tap each, survive rotation ----
-    // The speed-test dialog state lives here now (2026-12-04 polish):
-    // the top-bar bolt that needed the MallocGfwApp hoist is gone, and
-    // the only dialog entry is the action row's "测上下行" pill, which
-    // opens it preset to download. The one-tap latency nonce is local
-    // for the same reason — the action row's "测延迟" pill bumps it.
-    var speedTestDialogOpen by rememberSaveable { mutableStateOf(false) }
-    var speedTestDialogInitialType by rememberSaveable { mutableStateOf("latency") }
-    var oneTapLatencyNonce by rememberSaveable { mutableIntStateOf(0) }
-    // Bulk-test results panel (Throne pattern, research §2.7): opens by
-    // hand from the summary header ("查看测速结果"), or on its own when a
-    // bulk test started from the speed-test dialog finishes. Single-node
-    // tests (row bolt, group bolt) never set bulkTestPending, so they
-    // never auto-open the panel. bulkTestWasActive gates the completion:
-    // a Start whose nodes were all already testing / unsupported never
-    // observes an active run, so it must not auto-open on some later,
-    // unrelated test finishing.
-    var showBulkResults by rememberSaveable { mutableStateOf(false) }
-    // Plain remember, deliberately NOT saveable: after a rotation or
-    // process death the in-flight test is gone, and a restored "pending"
-    // flag would auto-open the panel when some later, unrelated test
-    // finishes. Missing one auto-open is harmless (the header's
-    // "查看测速结果" always opens it by hand); a stale auto-open is not.
-    var bulkTestPending by remember { mutableStateOf(false) }
-    var bulkTestWasActive by remember { mutableStateOf(false) }
+    // ---- Local controls ----
+    // The speed-test dialog's open state and the locate / one-tap
+    // latency triggers live in MallocGfwApp now (2026-12-04: the three
+    // actions moved into the fixed top bar next to "+", and the top bar
+    // is rendered by the scaffold, outside this screen). They arrive as
+    // parameters above and are observed with LaunchedEffect below.
+    // bulkTestingActive still gates the Hiddify pin release (below) —
+    // the results panel it used to auto-open is gone (user feedback
+    // 2026-12-04: results are read straight off the cards).
     val bulkTestingActive = latencyTestingIds.isNotEmpty() || downloadGroupId != null
-    LaunchedEffect(bulkTestingActive) {
-        if (bulkTestingActive) {
-            bulkTestWasActive = true
-        } else if (bulkTestWasActive && bulkTestPending) {
-            bulkTestWasActive = false
-            bulkTestPending = false
-            if (testedCount > 0) showBulkResults = true
-        }
-    }
     // Hiddify pin (research pattern 7): the just-tapped node keeps its
     // displayed index inside its section while latency results arrive and
     // re-sort around it. There is no sort/filter control anymore to clear
@@ -1814,32 +1772,44 @@ internal fun ServersScreen(
     val currentSection = currentServerSection(subscriptionSections, currentGroupId, selectedServerId)
     // Visible cards, in display order: fastest first, by measured speed
     // (Hiddify default sort — see sortSectionNodes). There is no search
-    // or filter anymore, so every node of the group is visible; the only
-    // thing that re-orders cards is new measurements.
-    val visible = remember(currentSection, pinnedNodeId, pinnedIndex) {
-        sortSectionNodes(
+    // anymore; the only filter is the top-bar "隐藏超时代理" switch
+    // below, and the only thing that re-orders cards is new measurements.
+    // FlClash computeHideTimeout (lib/common/compute.dart): a proxy is
+    // hidden only when it HAS a delay result that failed (delay <= 0);
+    // untested (delay null) always shows. Two guards FlClash also has:
+    // the selected proxy is never hidden, and a group is never emptied
+    // (if the filter would leave nothing, the whole group shows).
+    // Hopoint's delay <= 0 is "tested but no latency came back"
+    // (latencyTestedAtMs > 0 && latencyMs <= 0) — timeout, handshake
+    // refused and DNS failure all land here, exactly like FlClash's
+    // single int delay, which does not distinguish them either.
+    // Display filter only: sort + pin run first, unchanged.
+    val visible = remember(currentSection, pinnedNodeId, pinnedIndex, hideTimeoutProxies, selectedServerId) {
+        val sorted = sortSectionNodes(
             nodes = currentSection?.servers.orEmpty(),
             pinnedNodeId = pinnedNodeId,
             pinnedIndex = pinnedIndex,
         )
+        if (!hideTimeoutProxies) {
+            sorted
+        } else {
+            val filtered = sorted.filter { node ->
+                node.id == selectedServerId || node.latencyTestedAtMs <= 0L || node.latencyMs > 0
+            }
+            if (filtered.isEmpty() && sorted.isNotEmpty()) sorted else filtered
+        }
     }
-    // One-tap latency (FlClash bolt): the action row's "测延迟" pill
-    // bumps oneTapLatencyNonce (local state above). This runs the exact path the
-    // speed-test dialog's "延迟" Start runs — bulkTestPending arms the
-    // results panel's auto-open (the LaunchedEffect above), and
+    // One-tap latency (FlClash bolt): the top-bar "测延迟" button bumps
+    // oneTapLatencyNonce (hoisted in MallocGfwApp). This runs the exact
+    // path the speed-test dialog's "延迟" Start runs, and
     // onTestGroupLatency runs the batch probe. beginLatencyTest skips
     // nodes already in flight, so a tap during a run is a no-op; the
     // guard is the same one the dialog relies on, not a second copy.
-    // Empty group: nothing to test, no pending flag (a stale pending flag
-    // would auto-open the panel when some later, unrelated test ends).
-    // S8: same guard for the all-recently-tested case — arming the panel
-    // when the run will skip every node is the same stale-flag bug.
+    // S8: nodes tested within 15 minutes are skipped inside
+    // testGroupLatency itself — no guard is needed here, and results
+    // land straight on the cards (no results panel anymore).
     LaunchedEffect(oneTapLatencyNonce) {
         if (oneTapLatencyNonce > 0 && visible.isNotEmpty()) {
-            val nowMs = System.currentTimeMillis()
-            if (visible.any { it.latencyTestedAtMs <= nowMs - LATENCY_RECENT_SKIP_MS }) {
-                bulkTestPending = true
-            }
             onTestGroupLatency(visible.map { it.id }, false)
         }
     }
@@ -1861,11 +1831,18 @@ internal fun ServersScreen(
         gridScope.launch { gridState.animateScrollToItem(index) }
     }
 
+    // Top-bar locate (nonce from MallocGfwApp): the same scroll the old
+    // action row's locate button did. A nonce of 0 (initial) never
+    // fires; the button is dimmed in the top bar when the selected
+    // node is not in this group.
+    LaunchedEffect(locateNonce) {
+        if (locateNonce > 0) scrollToSelectedNode()
+    }
+
     // Which conditional states are shown: the loading gate replaces the
     // empty state, never both (research pattern 8).
     val showLoading = serversLoading && subscriptionSections.isEmpty()
     val showEmpty = !showLoading && allNodes.isEmpty()
-    val showUnsupported = unsupportedCount > 0
     // Records the tapped card's displayed index for the pin (research
     // pattern 7). Set before the select/detail action runs.
     fun pinRow(id: String) {
@@ -1873,12 +1850,12 @@ internal fun ServersScreen(
         pinnedIndex = visible.indexOfFirst { it.id == id }.takeIf { it >= 0 }
     }
 
-    // The page is a fixed column now (FlClash proxies tab): the status
-    // header and the chip bar stay put, only the grid scrolls. Gaps keep
-    // the old rhythm — a 20.dp bottom pad + 4.dp arrangement = the 24.dp
-    // section gap (better-layout: "Group with space, not lines") — except
-    // under the header, which uses 12.dp so the first grid row shows
-    // fully (user feedback 2026-12-04).
+    // The page is a fixed column now (FlClash proxies tab): the chip
+    // bar stays put, only the grid scrolls. The summary header is gone
+    // (user feedback 2026-12-04: its numbers now live on the cards), so
+    // the grid starts right under the top bar. Gaps keep the old rhythm
+    // — a 20.dp bottom pad + 4.dp arrangement = the 24.dp section gap
+    // (better-layout: "Group with space, not lines").
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1886,75 +1863,29 @@ internal fun ServersScreen(
             .padding(mainScreenPadding()),
         verticalArrangement = Arrangement.spacedBy(Spacing.XSmall),
     ) {
-        NodesStatusHeader(
-            testedCount = testedCount,
-            totalCount = totalCount,
-            availableCount = availableCount,
-            unavailableCount = unavailableCount,
-            untestedCount = untestedCount,
-            fastestLatencyMs = fastestLatency,
-            testingCount = testingCount,
-            downloadProgress = downloadProgress.takeIf { downloadGroupId != null },
-            onStopDownload = onStopGroupDownload,
-            onOpenBulkResults = { showBulkResults = true },
-            bulkResultsEnabled = testedCount > 0,
-            modifier = Modifier.padding(bottom = Spacing.Large),
-        )
         // FlClash (profiles.dart / navigation.dart): subscriptions live on
         // their own page (the 配置 bottom tab), never in the proxies body
         // — so neither the "订阅管理" row nor the "自动选择节点" row
         // (moved to Settings → 通用) is rendered here anymore.
-        // Hidden-nodes notice, demoted from a full card to a caption
-        // row directly under the status header: same exact text, Meta size,
-        // no card chrome. The count also lives in the summary card and
-        // in each group header's meta line (FlClash shows counts there).
-        if (showUnsupported) {
-            Text(
-                text = uiText(
-                    "$unsupportedCount 个节点因协议不受支持已隐藏（多为旧版本保存的 SSR / TUIC 等）。节点数据保留，未删除。",
-                    "$unsupportedCount node(s) are hidden because their protocol isn't supported (usually SSR / TUIC saved by an older build). Their data is kept, not deleted.",
-                    "$unsupportedCount узлов скрыто: протокол не поддерживается (обычно SSR / TUIC из старой версии). Данные сохранены.",
-                ),
-                color = TextSecondary,
-                fontSize = TypeScale.Meta,
-                lineHeight = TypeScale.MetaLine,
-                modifier = Modifier.padding(
-                    start = Spacing.TightGap,
-                    bottom = Spacing.XXLarge,
-                ),
-            )
-        }
+        // The hidden-nodes caption ("76 个节点因协议不支持已隐藏…") is
+        // gone (user feedback 2026-12-04): the nodes are still stored
+        // and still filtered out of the grid — the line just does not
+        // say so anymore.
         // FlClash proxies tab: the chip bar switches group; the grid
         // below shows only the current group's cards. The subscription
         // chip is gone (the 配置 tab already shows it — user feedback
-        // 2026-12-04); in its place a compact action row — locate +
-        // one-tap latency + download test — under the chips. One group
-        // only: no chips to switch, so only the action row shows.
-        // Hidden while the sections are still loading (no groups to
-        // switch between yet).
-        if (subscriptionSections.isNotEmpty()) {
-            Column(
+        // 2026-12-04). The action row is gone too: locate + one-tap
+        // latency + download test live in the top bar next to "+"
+        // (user feedback 2026-12-04), so with a single group there is
+        // no row at all here. Hidden while the sections are still
+        // loading (no groups to switch between yet).
+        if (subscriptionSections.size > 1) {
+            GroupChipBar(
+                groups = subscriptionSections.map { it.group },
+                currentGroupId = currentSection?.group?.id.orEmpty(),
+                onSelectGroup = onSelectGroup,
                 modifier = Modifier.padding(bottom = Spacing.XXLarge),
-                verticalArrangement = Arrangement.spacedBy(Spacing.Medium),
-            ) {
-                if (subscriptionSections.size > 1) {
-                    GroupChipBar(
-                        groups = subscriptionSections.map { it.group },
-                        currentGroupId = currentSection?.group?.id.orEmpty(),
-                        onSelectGroup = onSelectGroup,
-                    )
-                }
-                NodesActionRow(
-                    onLocateSelected = ::scrollToSelectedNode,
-                    locateEnabled = selectedServerId != null && visible.any { it.id == selectedServerId },
-                    onTestLatency = { oneTapLatencyNonce++ },
-                    onTestDownload = {
-                        speedTestDialogInitialType = "download"
-                        speedTestDialogOpen = true
-                    },
-                    onOpenSpeedTestSettings = onOpenSpeedTestSettings,
-                )
-            }
+            )
         }
         Box(modifier = Modifier.weight(1f)) {
             if (showLoading) {
@@ -2038,7 +1969,8 @@ internal fun ServersScreen(
                 )
             } else {
                 // FlClash proxies tab (tab.dart:260-268): 2 columns,
-                // 8.dp gaps, fixed 86.dp card height, per-group scroll
+                // 8.dp gaps, min 86.dp card height (grows by one line
+                // on cards with a measured download rate), per-group scroll
                 // memory. Cards re-order themselves as results land
                 // (sortSectionNodes, Hiddify default) — no style or sort
                 // menu: one fixed style, one fixed sort (user decision).
@@ -2075,36 +2007,13 @@ internal fun ServersScreen(
                 }
             }
         }
-        // F2 KeepTop footer (Hiddify KeepTopFooter): fixed at the page
-        // bottom, below the grid — never inside the scrolling grid, so it
-        // stays reachable. "重新测试" re-runs the batch probe over all
-        // subscription nodes (the same path the dialog's Start runs, so the
-        // results panel auto-opens when it finishes); the pool itself is
-        // rebuilt on the next connect, from these fresh results. Empty
-        // list: nothing to test, no pending flag (same guard as the
-        // one-tap path above).
-        KeepTopFooterCard(
-            enabled = keepTopEnabled,
-            count = keepTopCount,
-            poolSize = keepTopPoolSize,
-            strategy = loadBalanceStrategy,
-            retestEnabled = allNodes.isNotEmpty() && !bulkTestingActive,
-            onEnabledChange = onKeepTopEnabledChange,
-            onStrategyChange = onLoadBalanceStrategyChange,
-            onRetest = {
-                if (allNodes.isNotEmpty()) {
-                    bulkTestPending = true
-                    onTestGroupLatency(allNodes.map { it.id }, true)
-                }
-            },
-        )
     }
 
     if (speedTestDialogOpen) {
         NodesSpeedTestDialog(
             // The dialog always tests the current group's visible cards.
-            // Opened only from the action row's "测上下行" pill, preset
-            // to download (the pill sets initialTestType first).
+            // Opened only from the top-bar download button, preset to
+            // download (the button sets initialTestType first).
             initialTestType = speedTestDialogInitialType,
             nodes = visible,
             sizeMb = speedTestSizeMb,
@@ -2114,203 +2023,17 @@ internal fun ServersScreen(
             // every other caller dismisses in onSave; this one never did,
             // so after "开始测试" the dialog played its exit animation and
             // then stayed mounted invisible, with back/outside-tap
-            // swallowed by the frame's exit guard) and arms the results
-            // panel's auto-open for when this bulk test finishes.
+            // swallowed by the frame's exit guard).
             onTestLatency = { ids, forceRetest ->
-                // S8: only arm the results panel when the run will test
-                // at least one node — an all-skipped run must not leave a
-                // stale pending flag (same guard as the one-tap path).
-                // The dialog's ids are a subset of visible, so visible
-                // is the list to check them against.
-                val nowMs = System.currentTimeMillis()
-                if (forceRetest || ids.any { id ->
-                        visible.firstOrNull { it.id == id }
-                            ?.let { it.latencyTestedAtMs <= nowMs - LATENCY_RECENT_SKIP_MS } == true
-                    }
-                ) {
-                    bulkTestPending = true
-                }
-                speedTestDialogOpen = false
+                onSpeedTestDialogDismiss()
                 onTestGroupLatency(ids, forceRetest)
             },
             onTestDownload = { groupId, ids ->
-                bulkTestPending = true
-                speedTestDialogOpen = false
+                onSpeedTestDialogDismiss()
                 onTestGroupDownload(groupId, ids)
             },
             onOpenSpeedTestSettings = onOpenSpeedTestSettings,
-            onDismiss = { speedTestDialogOpen = false },
-        )
-    }
-
-    if (showBulkResults) {
-        BulkTestResultsPanel(
-            nodes = allNodes,
-            testingCount = testingCount,
-            selectedServerId = selectedServerId,
-            onSelectServer = onSelectServer,
-            onConnectFastest = { id ->
-                showBulkResults = false
-                onConnectFastest(id)
-            },
-            onDismiss = { showBulkResults = false },
-        )
-    }
-}
-
-/**
- * F2 KeepTop footer (Hiddify KeepTopFooter + ProxyModeSelectionWidget):
- * a plain-language line saying what the pool is doing right now, a switch,
- * the strategy picker and a "重新测试" button that re-measures the pool
- * data. The strategy labels are Hiddify's (Round robin / Consistent hash
- * / Sticky); the two strategies Xray has no native equivalent for say so
- * in the note underneath instead of pretending to be the real thing.
- * The pool itself is rebuilt on the next connect — the footer never claims
- * a switch or a strategy change has already taken effect mid-connection
- * (MallocGfwApp reconnects a running VPN when either changes).
- */
-@Composable
-private fun KeepTopFooterCard(
-    enabled: Boolean,
-    count: Int,
-    poolSize: Int,
-    strategy: LoadBalanceStrategy,
-    retestEnabled: Boolean,
-    onEnabledChange: (Boolean) -> Unit,
-    onStrategyChange: (LoadBalanceStrategy) -> Unit,
-    onRetest: () -> Unit,
-) {
-    SurfaceCard(
-        contentArrangement = Arrangement.spacedBy(Spacing.Medium),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
-        ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(Spacing.TightGap),
-            ) {
-                Text(
-                    text = uiText(
-                        "只留最快的 $count 个在跑",
-                        "Only the fastest $count stay running",
-                        "Только $count самых быстрых остаются в работе",
-                    ),
-                    color = TextPrimary,
-                    fontSize = TypeScale.CardTitle,
-                    lineHeight = TypeScale.CardTitleLine,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = when {
-                        !enabled -> uiText(
-                            "已关：只连当前选中的节点，不分流。",
-                            "Off: only the selected node is used, no balancing.",
-                            "Выкл.: используется только выбранный узел, без балансировки.",
-                        )
-                        poolSize >= 2 -> uiText(
-                            "正在用最快的 $poolSize 个节点分流，流量按所选策略走；下次连接时按最新测速结果重新选。",
-                            "Balancing across the fastest $poolSize nodes, using the strategy below; the pool is re-picked on the next connect from the latest results.",
-                            "Балансировка по $poolSize самым быстрым узлам по выбранной стратегии; пул пересобирается при следующем подключении по свежим замерам.",
-                        )
-                        else -> uiText(
-                            "只有 1 个节点有新鲜测速结果，暂用单节点连接；点“重新测试”测一轮，凑够 2 个就开始分流。",
-                            "Only one node has a fresh result, so this runs as a single node for now; tap “Test again” to measure a round — balancing starts once two nodes are measured.",
-                            "Свежий замер есть только у одного узла — пока одиночное подключение; нажмите «Проверить снова» — балансировка начнётся, когда будет измерено два узла.",
-                        )
-                    },
-                    color = TextSecondary,
-                    fontSize = TypeScale.Meta,
-                    lineHeight = TypeScale.MetaLine,
-                )
-            }
-            TogglePill(checked = enabled, onClick = { onEnabledChange(!enabled) })
-        }
-        if (enabled) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
-            ) {
-                LoadBalanceStrategy.entries.forEach { option ->
-                    KeepTopStrategyPill(
-                        text = when (option) {
-                            LoadBalanceStrategy.RoundRobin -> "Round robin"
-                            LoadBalanceStrategy.ConsistentHash -> "Consistent hash"
-                            LoadBalanceStrategy.Sticky -> "Sticky"
-                        },
-                        selected = option == strategy,
-                        onClick = { onStrategyChange(option) },
-                    )
-                }
-            }
-            if (!XrayConfigFactory.isNativeBalancerStrategy(strategy)) {
-                Text(
-                    text = uiText(
-                        "Xray 内核没有这个策略，实际按随机分流。",
-                        "Xray has no such strategy; traffic is balanced randomly.",
-                        "В Xray нет такой стратегии — трафик распределяется случайно.",
-                    ),
-                    color = TextSecondary,
-                    fontSize = TypeScale.Meta,
-                    lineHeight = TypeScale.MetaLine,
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .height(40.dp)
-                    .clip(Radius.PillShape)
-                    .background(if (retestEnabled) SurfaceHigh else ControlSurfaceColor)
-                    .then(if (retestEnabled) Modifier.clickable(onClick = onRetest) else Modifier)
-                    .padding(horizontal = Spacing.Large),
-                contentAlignment = Alignment.Center,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(Spacing.TightGap),
-                ) {
-                    Icon(
-                        Icons.Rounded.Sync,
-                        contentDescription = null,
-                        tint = if (retestEnabled) Primary else TextSecondary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Text(
-                        text = uiText("重新测试", "Test again", "Проверить снова"),
-                        color = if (retestEnabled) TextPrimary else TextSecondary,
-                        fontSize = TypeScale.Body,
-                        lineHeight = TypeScale.BodyLine,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** One strategy option: the group-chip selected style (Primary fill, accent text). */
-@Composable
-private fun KeepTopStrategyPill(
-    text: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .height(40.dp)
-            .clip(Radius.PillShape)
-            .background(if (selected) Primary else SurfaceHigh)
-            .clickable(onClick = onClick)
-            .padding(horizontal = Spacing.Large),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = text,
-            color = if (selected) AccentContentColor else TextSecondary,
-            fontSize = TypeScale.Body,
-            lineHeight = TypeScale.BodyLine,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
+            onDismiss = onSpeedTestDialogDismiss,
         )
     }
 }
@@ -2353,163 +2076,6 @@ private fun sortSectionNodes(
         }
     }
     return list
-}
-
-/**
- * Status summary at the top of the nodes page (Hiddify model): tested /
- * total with a progress bar, available / unavailable / untested counts,
- * fastest latency, and live test progress. The speed-test entries live
- * in the top bar (the bolt next to "+": tap = one-tap latency,
- * long-press = full dialog), not here.
- * Every number comes from the caller's state — nothing is fabricated.
- * Deliberately no mode chip: Hiddify's KeepTop card carries a run-mode
- * chip ("最快 N 个" / "全部" / "手动选的"), but Hopoint has no keep-top
- * run mode — the list shows every node, fastest first, so a chip here
- * would imply a second, competing setting.
- */
-@Composable
-private fun NodesStatusHeader(
-    testedCount: Int,
-    totalCount: Int,
-    availableCount: Int,
-    unavailableCount: Int,
-    untestedCount: Int,
-    fastestLatencyMs: Int?,
-    testingCount: Int,
-    downloadProgress: String?,
-    onStopDownload: () -> Unit,
-    /** Manual entry to the bulk-test results panel; hidden while nothing is tested yet. */
-    onOpenBulkResults: () -> Unit = {},
-    bulkResultsEnabled: Boolean = false,
-    modifier: Modifier = Modifier,
-) {
-    // Compact header (user feedback 2026-12-04: the card was so tall
-    // the first grid row only showed half): 12dp compact padding,
-    // one-step-smaller title, 3dp progress, compact results row.
-    // Every number is still shown — nothing was deleted to shrink it.
-    SurfaceCard(
-        compact = true,
-        contentArrangement = Arrangement.spacedBy(Spacing.Small),
-        modifier = modifier,
-    ) {
-        // The speed-test entry lives in the page's action row (locate +
-        // one-tap latency + download test): one test entry only, so the
-        // header carries no button anymore.
-        Column(
-            verticalArrangement = Arrangement.spacedBy(Spacing.TightGap),
-        ) {
-                Text(
-                    text = uiText("已测 $testedCount / 共 $totalCount", "Tested $testedCount / $totalCount", "Проверено: $testedCount из $totalCount"),
-                    color = TextPrimary,
-                    fontSize = TypeScale.CardTitle,
-                    lineHeight = TypeScale.CardTitleLine,
-                    fontWeight = FontWeight.Bold,
-                    style = TabularNumbers,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = buildString {
-                        append(uiText("可用 $availableCount", "Available $availableCount", "Доступно: $availableCount"))
-                        append(" · ")
-                        append(uiText("不可用 $unavailableCount", "Unavailable $unavailableCount", "Недоступно: $unavailableCount"))
-                        append(" · ")
-                        append(uiText("未测 $untestedCount", "Untested $untestedCount", "Не проверено: $untestedCount"))
-                        fastestLatencyMs?.let { append(" · ${uiText("最快", "Fastest", "Мин. задержка")} $it ms") }
-                    },
-                    color = TextSecondary,
-                    fontSize = TypeScale.Meta,
-                    lineHeight = TypeScale.MetaLine,
-                    style = TabularNumbers,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        // 3dp, not the M3 default 4dp: the header is already tall, and
-        // the bar is a status strip, not an interaction target.
-        // LinearProgressIndicator fixes its own height internally, so
-        // the clip on the 3dp box is what actually thins it.
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(3.dp)
-                .clip(CircleShape),
-        ) {
-            LinearProgressIndicator(
-                progress = { if (totalCount > 0) testedCount.toFloat() / totalCount else 0f },
-                modifier = Modifier.fillMaxWidth(),
-                color = Primary,
-                trackColor = SurfaceLow,
-            )
-        }
-        if (testingCount > 0) {
-            Text(
-                text = uiText("测速中 $testingCount 个…", "Testing $testingCount…", "Проверка: $testingCount…"),
-                color = Primary,
-                fontSize = TypeScale.Meta,
-                lineHeight = TypeScale.MetaLine,
-                fontWeight = FontWeight.SemiBold,
-                style = TabularNumbers,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-        if (downloadProgress != null) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
-            ) {
-                Text(
-                    text = uiText("下载测速 $downloadProgress", "Download test $downloadProgress", "Проверка загрузки $downloadProgress"),
-                    color = Primary,
-                    fontSize = TypeScale.Meta,
-                    lineHeight = TypeScale.MetaLine,
-                    fontWeight = FontWeight.SemiBold,
-                    style = TabularNumbers,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = uiText("停止", "Stop", "Стоп"),
-                    color = Error,
-                    fontSize = TypeScale.Meta,
-                    lineHeight = TypeScale.MetaLine,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier
-                        .heightIn(min = TouchTarget.Min)
-                        .clickable(onClick = onStopDownload)
-                        .padding(horizontal = Spacing.Medium, vertical = Spacing.Medium),
-                )
-            }
-        }
-        // Manual entry to the bulk-test results panel (Throne pattern):
-        // one centred row under the progress, shown only once a result
-        // exists. The auto-open on bulk-test completion covers the first
-        // run; this covers every later look (results from an earlier test,
-        // or a test that finished while the user was on another page).
-        if (bulkResultsEnabled) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(Radius.MediumShape)
-                    .clickable(onClick = onOpenBulkResults)
-                    .padding(vertical = Spacing.Medium),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = uiText("查看测速结果", "View test results", "Посмотреть результаты"),
-                    color = Primary,
-                    fontSize = TypeScale.Body,
-                    lineHeight = TypeScale.BodyLine,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)

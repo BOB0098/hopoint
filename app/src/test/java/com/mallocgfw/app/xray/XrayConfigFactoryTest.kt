@@ -589,8 +589,8 @@ class XrayConfigFactoryTest {
     private fun keepTopNode(id: String, name: String, frontId: String = "") =
         testNode().copy(id = id, name = name, preProxyNodeId = frontId)
 
-    private fun keepTopConfig(vararg members: ServerNode, strategy: LoadBalanceStrategy = LoadBalanceStrategy.RoundRobin) =
-        KeepTopConfig(members = members.toList(), strategy = strategy)
+    private fun keepTopConfig(vararg members: ServerNode) =
+        KeepTopConfig(members = members.toList(), strategy = LoadBalanceStrategy.RoundRobin)
 
     private fun JSONObject.outbounds(): List<JSONObject> =
         List(getJSONArray("outbounds").length()) { getJSONArray("outbounds").getJSONObject(it) }
@@ -643,18 +643,6 @@ class XrayConfigFactoryTest {
         assertTrue(rules.any { it.optString("balancerTag") == "proxy" && it.domainValues().contains("domain:play.googleapis.com") })
         // QUIC-drop copies point at the blackhole alone, never at the balancer.
         assertTrue(rules.filter { it.optString("outboundTag") == XrayConfigFactory.QUIC_FALLBACK_TAG }.none { it.has("balancerTag") })
-    }
-
-    @Test
-    fun keepTopStrategyMappingIsHonestAboutApproximations() {
-        // Only RoundRobin has a native Xray strategy; the other two run as
-        // random and say so in the log (XrayCoreManager) and on the nodes page.
-        assertEquals("roundRobin", XrayConfigFactory.balancerStrategyType(LoadBalanceStrategy.RoundRobin))
-        assertEquals("random", XrayConfigFactory.balancerStrategyType(LoadBalanceStrategy.ConsistentHash))
-        assertEquals("random", XrayConfigFactory.balancerStrategyType(LoadBalanceStrategy.Sticky))
-        assertTrue(XrayConfigFactory.isNativeBalancerStrategy(LoadBalanceStrategy.RoundRobin))
-        assertTrue(!XrayConfigFactory.isNativeBalancerStrategy(LoadBalanceStrategy.ConsistentHash))
-        assertTrue(!XrayConfigFactory.isNativeBalancerStrategy(LoadBalanceStrategy.Sticky))
     }
 
     @Test
