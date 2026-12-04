@@ -402,7 +402,7 @@ object XrayCoreManager {
                     LocalProxyRuntime.restore(localProxy)
                     result = attempt(fallback.json)
                 }
-                return result
+                return@withContext result
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {

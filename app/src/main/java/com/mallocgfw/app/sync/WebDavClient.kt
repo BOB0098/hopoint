@@ -298,4 +298,5 @@ internal fun parsePropfindHrefs(xml: String): List<String> {
         .map { it.trimEnd('/').substringAfterLast('/') }
         .filter { it.isNotEmpty() && it != "." && it != ".." }
         .distinct()
+        .toList()
 }

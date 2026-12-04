@@ -98,7 +98,7 @@ private const val PER_APP_TAB_ALL = "__all__"
  * them — no 16dp vertical dead space at the top/bottom of the group.
  * Text-content groups (licences, release notes) keep the default 16dp.
  */
-private val SettingsRowGroupPadding = PaddingValues(horizontal = Spacing.XLarge, vertical = 0.dp)
+internal val SettingsRowGroupPadding = PaddingValues(horizontal = Spacing.XLarge, vertical = 0.dp)
 
 /** Tabular figures for live-changing values (better-typography). */
 private val tabularNums = TextStyle(fontFeatureSettings = "tnum")
@@ -783,7 +783,7 @@ internal fun AdvancedSettingsScreen(
     onOpenMcp: () -> Unit,
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
-    onSaveWebDavConfig: (String, String, String) -> Unit = {},
+    onSaveWebDavConfig: (String, String, String) -> Unit = { _, _, _ -> },
     onClearWebDav: () -> Unit = {},
     onToggleWebDavAutoBackup: (Boolean) -> Unit = {},
     onTestWebDav: () -> Unit = {},

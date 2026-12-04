@@ -283,7 +283,7 @@ object NodeLatencyTester {
             "QUIC" in transport
     }
 
-    private suspend fun measureViaTemporaryXray(context: Context, node: ServerNode, testUrl: String, timeoutSeconds: Int): Int {
+    private suspend fun measureViaTemporaryXray(context: Context, node: ServerNode, testUrl: String = PROBE_URL, timeoutSeconds: Int = PROBE_TIMEOUT_SECONDS): Int {
         if (VpnServiceController.isActuallyRunning(context)) {
             error(tr("当前已连接 VPN，这类节点请先断开当前连接后再检测。", "VPN is connected. Disconnect first to test this kind of node.", "VPN подключён. Чтобы проверить такой узел, сначала отключитесь."))
         }
