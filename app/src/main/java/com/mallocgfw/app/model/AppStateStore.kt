@@ -72,10 +72,13 @@ object AppStateStore {
             if (raw == null) {
                 // A fresh install already has the current defaults: the one-time
                 // migration must not undo what this user changes later.
-                prefs.edit()
-                    .putBoolean(RuleSourceManager.DIRECT_DEFAULTS_MIGRATION, true)
-                    .putBoolean(REGION_DEFAULT_MIGRATION, true)
-                    .apply()
+                // NOTE: never chain putX().apply() — a null-returning Editor
+                // (e.g. the Paparazzi/Robolectric mock) NPEs on the second call.
+                // Write through a named editor and discard putX() results.
+                val editor = prefs.edit()
+                editor.putBoolean(RuleSourceManager.DIRECT_DEFAULTS_MIGRATION, true)
+                editor.putBoolean(REGION_DEFAULT_MIGRATION, true)
+                editor.apply()
                 return@synchronized LoadedAppState(defaults())
             }
             val parsed = runCatching {
@@ -84,17 +87,23 @@ object AppStateStore {
                 // Starting over must not silently destroy the user's nodes:
                 // keep the unreadable copy so it can be recovered.
                 android.util.Log.e("AppStateStore", "Saved state is unreadable; starting from defaults", error)
-                prefs.edit().putString(UNREADABLE_STATE_BACKUP_KEY, raw).apply()
+                val backupEditor = prefs.edit()
+                backupEditor.putString(UNREADABLE_STATE_BACKUP_KEY, raw)
+                backupEditor.apply()
                 defaults()
             }
             var normalized = parsed.normalized()
             if (!prefs.getBoolean(RuleSourceManager.DIRECT_DEFAULTS_MIGRATION, false)) {
                 normalized = normalized.copy(ruleSources = RuleSourceManager.enableDirectDefaults(normalized.ruleSources))
-                prefs.edit().putBoolean(RuleSourceManager.DIRECT_DEFAULTS_MIGRATION, true).apply()
+                val migrationEditor = prefs.edit()
+                migrationEditor.putBoolean(RuleSourceManager.DIRECT_DEFAULTS_MIGRATION, true)
+                migrationEditor.apply()
             }
             if (!prefs.getBoolean(REGION_DEFAULT_MIGRATION, false)) {
                 normalized = migrateEnglishRegion(normalized).normalized()
-                prefs.edit().putBoolean(REGION_DEFAULT_MIGRATION, true).apply()
+                val regionEditor = prefs.edit()
+                regionEditor.putBoolean(REGION_DEFAULT_MIGRATION, true)
+                regionEditor.apply()
             }
             val newlyHiddenUnsupportedNodeCount = normalized.servers.count { normalizedNode ->
                 normalizedNode.hiddenUnsupported &&
@@ -131,7 +140,9 @@ object AppStateStore {
 
     private fun writeState(context: Context, state: PersistedAppState) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(STATE_KEY, serializeState(state.normalized()).toString()).apply()
+        val editor = prefs.edit()
+        editor.putString(STATE_KEY, serializeState(state.normalized()).toString())
+        editor.apply()
     }
 
     private fun defaults(): PersistedAppState {
