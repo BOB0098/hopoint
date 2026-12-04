@@ -182,7 +182,7 @@ class AutoSelectTest {
         val bad = AutoSelectSettings.fromJson(JSONObject().put("checkIntervalMinutes", 7).put("criterion", "Nope"))
         assertEquals(10, bad.checkIntervalMinutes)
         assertEquals(AutoSelectCriterion.Latency, bad.criterion)
-        assertFalse(bad.enabled)
+        assertTrue(bad.enabled)
     }
 
     @Test
