@@ -24,7 +24,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.NightlightRound
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -41,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -61,7 +64,7 @@ import com.mallocgfw.app.ui.theme.TextSecondary
  * and the grid shows one group at a time. Metrics are FlClash's
  * (lib/views/proxies/group_tabs.dart + card.dart + common.dart, v0.9.5),
  * rendered in Hopoint's tokens: chip inset 16 / spacing 8 / side
- * padding 16 / fade 24, grid spacing 8 both axes, standard card 86dp.
+ * padding 16, grid spacing 8 both axes, standard card 86dp.
  */
 
 /**
@@ -71,8 +74,10 @@ import com.mallocgfw.app.ui.theme.TextSecondary
  * onPrimary text; the rest are SurfaceHigh with TextSecondary text.
  * The selected chip is auto-centered (FlClash _reveal: jump on first
  * layout, animate on later switches); when the strip can scroll, a
- * chevron lists every group with a check on the current one, and the
- * trailing edge fades 24dp.
+ * chevron lists every group with a check on the current one — the
+ * chevron is the scroll hint. There is no trailing-edge fade: the
+ * DstIn fade drew a solid black bar on light theme on a real phone
+ * (user feedback 2026-12-04).
  */
 @Composable
 internal fun GroupChipBar(
@@ -109,8 +114,7 @@ internal fun GroupChipBar(
         LazyRow(
             state = listState,
             modifier = Modifier
-                .weight(1f)
-                .endFade(24.dp),
+                .weight(1f),
             horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
             contentPadding = PaddingValues(
                 start = Spacing.XLarge,
@@ -175,6 +179,96 @@ internal fun GroupChipBar(
                     }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Compact one-row test/locate actions under the chip bar (user feedback
+ * 2026-12-04: the subscription chip duplicated the 配置 tab, and the
+ * top-bar bolt duplicated these same actions). One row, one height:
+ * locate (scrolls to the selected node) + one-tap latency + download
+ * test (opens the dialog preset to download). Shown even with a single
+ * group — then the chip bar above is hidden and this row is the only
+ * row. The top-bar bolt is gone; this row is the single speed-test
+ * entry on the page.
+ */
+@Composable
+internal fun NodesActionRow(
+    onLocateSelected: () -> Unit,
+    locateEnabled: Boolean,
+    onTestLatency: () -> Unit,
+    onTestDownload: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
+    ) {
+        // FlClash b3 locate (was the row-end button beside the chips):
+        // scrolls the grid to the selected node; dimmed when the
+        // selected node is not in this group.
+        CompactIconAction(
+            icon = Icons.Rounded.MyLocation,
+            tint = TextSecondary,
+            contentDescription = uiText("滚动到已选节点", "Scroll to selected node", "К выбранному узлу"),
+            onClick = onLocateSelected,
+            enabled = locateEnabled,
+        )
+        NodesActionPill(
+            icon = Icons.Rounded.Bolt,
+            text = uiText("测延迟", "Test latency", "Задержка"),
+            onClick = onTestLatency,
+        )
+        NodesActionPill(
+            icon = Icons.Rounded.Download,
+            text = uiText("测上下行", "Test speed", "Скорость"),
+            onClick = onTestDownload,
+        )
+    }
+}
+
+/**
+ * One action pill: same 40dp height, SurfaceHigh fill and Body SemiBold
+ * text as the group chips above, so the row reads as one family. The
+ * visible text names the action for TalkBack; the icon is decorative.
+ */
+@Composable
+private fun NodesActionPill(
+    icon: ImageVector,
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .height(40.dp)
+            .clip(Radius.PillShape)
+            .background(SurfaceHigh)
+            .clickable(onClick = onClick)
+            .padding(horizontal = Spacing.Large),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.TightGap),
+        ) {
+            Icon(
+                icon,
+                contentDescription = null,
+                tint = Primary,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = text,
+                color = TextPrimary,
+                fontSize = TypeScale.Body,
+                lineHeight = TypeScale.BodyLine,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -245,11 +339,16 @@ internal fun ServerGridCard(
             ) {
                 NodeAvatar(server = server, size = 28.dp)
             }
+            // Name one step down (Body 15sp -> Meta 13sp, user feedback
+            // 2026-12-04: names like "日本 4|@ripaojiedian" wrapped and
+            // still truncated in the small card). Still max 2 lines +
+            // ellipsis, and the full name is never edited — only the
+            // size changes; flag, protocol and latency are untouched.
             Text(
                 text = displayName,
                 color = TextPrimary,
-                fontSize = TypeScale.Body,
-                lineHeight = TypeScale.BodyLine,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
                 fontWeight = FontWeight.SemiBold,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,

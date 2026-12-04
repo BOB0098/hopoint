@@ -7,7 +7,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1566,27 +1565,16 @@ internal fun IconButtonCard(
     borderColor: Color = Color.Transparent,
     /** TalkBack name; null only when adjacent text already names the action. */
     contentDescription: String? = null,
-    /** Long-press action; null keeps the plain clickable. The label is
-     * announced by TalkBack as the long-press action's name. */
-    onLongClick: (() -> Unit)? = null,
-    onLongClickLabel: String? = null,
 ) {
     // 48dp hit area around the 38dp visual circle; background and border
-    // stay on the 38dp circle so the visual is unchanged.
-    val clickModifier = if (onLongClick != null) {
-        Modifier.combinedClickable(
-            onClick = onClick,
-            onLongClickLabel = onLongClickLabel,
-            onLongClick = onLongClick,
-        )
-    } else {
-        Modifier.clickable(onClick = onClick)
-    }
+    // stay on the 38dp circle so the visual is unchanged. (The
+    // long-press variant added for the nodes top-bar bolt went away
+    // with the bolt, 2026-12-04 polish — plain clickable again.)
     Box(
         modifier = Modifier
             .size(TouchTarget.Min)
             .clip(CircleShape)
-            .then(clickModifier),
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Box(

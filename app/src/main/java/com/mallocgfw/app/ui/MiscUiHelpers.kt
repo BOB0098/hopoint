@@ -36,10 +36,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -136,25 +132,6 @@ internal fun screenPadding(
 @Composable
 internal fun rememberRetainedLazyListState(): LazyListState {
     return rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
-}
-
-/**
- * Fades a horizontally scrolling row out at its trailing edge, so the user
- * can tell more content exists off-screen (better-layout: hint at hidden
- * content). The fade is drawn over the row's own bounds, so it stays fixed
- * at the edge while the content scrolls underneath it.
- */
-internal fun Modifier.endFade(width: Dp = 32.dp): Modifier = drawWithCache {
-    val fadeWidth = width.toPx()
-    val gradient = Brush.horizontalGradient(
-        colors = listOf(Color.Black, Color.Transparent),
-        startX = size.width - fadeWidth,
-        endX = size.width,
-    )
-    onDrawWithContent {
-        drawContent()
-        drawRect(brush = gradient, blendMode = BlendMode.DstIn)
-    }
 }
 
 /**

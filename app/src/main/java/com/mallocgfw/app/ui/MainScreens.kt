@@ -45,7 +45,6 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Star
@@ -77,6 +76,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -1650,15 +1650,6 @@ internal fun ServersScreen(
     serversLoading: Boolean = false,
     onSpeedTestSizeChange: (Int) -> Unit = {},
     onClearTestResults: (() -> Unit)? = null,
-    /** Speed-test dialog, hoisted so the top-bar bolt can open it; the
-     * dialog always tests the current group's visible rows. */
-    speedTestDialogOpen: Boolean = false,
-    onSpeedTestDialogChange: (Boolean) -> Unit = {},
-    /** One-tap latency (FlClash bolt): MallocGfwApp bumps this nonce on
-     * every bolt tap; the effect below runs the dialog's latency path for
-     * the same visible rows. Default 0 keeps other call sites
-     * (screenshots) unchanged. */
-    oneTapLatencyNonce: Int = 0,
     // P3 merge wiring: shared-transition scopes + key prefix ("servers"), null from any
     // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -1690,8 +1681,14 @@ internal fun ServersScreen(
     val testingCount = latencyTestingIds.size
 
     // ---- Local controls: one tap each, survive rotation ----
-    // (The speed-test dialog open state is hoisted to MallocGfwApp so the
-    // top-bar bolt can open it; see speedTestDialogOpen.)
+    // The speed-test dialog state lives here now (2026-12-04 polish):
+    // the top-bar bolt that needed the MallocGfwApp hoist is gone, and
+    // the only dialog entry is the action row's "测上下行" pill, which
+    // opens it preset to download. The one-tap latency nonce is local
+    // for the same reason — the action row's "测延迟" pill bumps it.
+    var speedTestDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var speedTestDialogInitialType by rememberSaveable { mutableStateOf("latency") }
+    var oneTapLatencyNonce by rememberSaveable { mutableIntStateOf(0) }
     // Bulk-test results panel (Throne pattern, research §2.7): opens by
     // hand from the summary header ("查看测速结果"), or on its own when a
     // bulk test started from the speed-test dialog finishes. Single-node
@@ -1753,8 +1750,8 @@ internal fun ServersScreen(
             pinnedIndex = pinnedIndex,
         )
     }
-    // One-tap latency (FlClash bolt): the top-bar bolt's tap bumps
-    // oneTapLatencyNonce in MallocGfwApp. This runs the exact path the
+    // One-tap latency (FlClash bolt): the action row's "测延迟" pill
+    // bumps oneTapLatencyNonce (local state above). This runs the exact path the
     // speed-test dialog's "延迟" Start runs — bulkTestPending arms the
     // results panel's auto-open (the LaunchedEffect above), and
     // onTestGroupLatency runs the batch probe. beginLatencyTest skips
@@ -1801,7 +1798,9 @@ internal fun ServersScreen(
     // The page is a fixed column now (FlClash proxies tab): the status
     // header and the chip bar stay put, only the grid scrolls. Gaps keep
     // the old rhythm — a 20.dp bottom pad + 4.dp arrangement = the 24.dp
-    // section gap (better-layout: "Group with space, not lines").
+    // section gap (better-layout: "Group with space, not lines") — except
+    // under the header, which uses 12.dp so the first grid row shows
+    // fully (user feedback 2026-12-04).
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1821,7 +1820,7 @@ internal fun ServersScreen(
             onStopDownload = onStopGroupDownload,
             onOpenBulkResults = { showBulkResults = true },
             bulkResultsEnabled = testedCount > 0,
-            modifier = Modifier.padding(bottom = Spacing.XXLarge),
+            modifier = Modifier.padding(bottom = Spacing.Large),
         )
         // FlClash (profiles.dart / navigation.dart): subscriptions live on
         // their own page (the 配置 bottom tab), never in the proxies body
@@ -1848,30 +1847,33 @@ internal fun ServersScreen(
             )
         }
         // FlClash proxies tab: the chip bar switches group; the grid
-        // below shows only the current group's cards. Hidden while the
-        // sections are still loading (no groups to switch between yet).
-        // The locate button at the end of the row is FlClash's top-bar
-        // locate icon (b3): it scrolls the grid to the selected node,
-        // which auto-sort may have pushed off-screen. It is dimmed when
-        // the selected node is not in this group (the user switched
-        // groups) — there is nothing to scroll to then.
+        // below shows only the current group's cards. The subscription
+        // chip is gone (the 配置 tab already shows it — user feedback
+        // 2026-12-04); in its place a compact action row — locate +
+        // one-tap latency + download test — under the chips. One group
+        // only: no chips to switch, so only the action row shows.
+        // Hidden while the sections are still loading (no groups to
+        // switch between yet).
         if (subscriptionSections.isNotEmpty()) {
-            Row(
+            Column(
                 modifier = Modifier.padding(bottom = Spacing.XXLarge),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(Spacing.Medium),
             ) {
-                GroupChipBar(
-                    groups = subscriptionSections.map { it.group },
-                    currentGroupId = currentSection?.group?.id.orEmpty(),
-                    onSelectGroup = onSelectGroup,
-                    modifier = Modifier.weight(1f),
-                )
-                CompactIconAction(
-                    icon = Icons.Rounded.MyLocation,
-                    tint = TextSecondary,
-                    contentDescription = uiText("滚动到已选节点", "Scroll to selected node", "К выбранному узлу"),
-                    onClick = ::scrollToSelectedNode,
-                    enabled = selectedServerId != null && visible.any { it.id == selectedServerId },
+                if (subscriptionSections.size > 1) {
+                    GroupChipBar(
+                        groups = subscriptionSections.map { it.group },
+                        currentGroupId = currentSection?.group?.id.orEmpty(),
+                        onSelectGroup = onSelectGroup,
+                    )
+                }
+                NodesActionRow(
+                    onLocateSelected = ::scrollToSelectedNode,
+                    locateEnabled = selectedServerId != null && visible.any { it.id == selectedServerId },
+                    onTestLatency = { oneTapLatencyNonce++ },
+                    onTestDownload = {
+                        speedTestDialogInitialType = "download"
+                        speedTestDialogOpen = true
+                    },
                 )
             }
         }
@@ -1997,8 +1999,10 @@ internal fun ServersScreen(
 
     if (speedTestDialogOpen) {
         NodesSpeedTestDialog(
-            // The dialog always tests the current group's visible cards
-            // (the top-bar bolt opens it with no group scope).
+            // The dialog always tests the current group's visible cards.
+            // Opened only from the action row's "测上下行" pill, preset
+            // to download (the pill sets initialTestType first).
+            initialTestType = speedTestDialogInitialType,
             nodes = visible,
             sizeMb = speedTestSizeMb,
             onSizeChange = onSpeedTestSizeChange,
@@ -2011,15 +2015,15 @@ internal fun ServersScreen(
             // panel's auto-open for when this bulk test finishes.
             onTestLatency = { ids ->
                 bulkTestPending = true
-                onSpeedTestDialogChange(false)
+                speedTestDialogOpen = false
                 onTestGroupLatency(ids)
             },
             onTestDownload = { groupId, ids ->
                 bulkTestPending = true
-                onSpeedTestDialogChange(false)
+                speedTestDialogOpen = false
                 onTestGroupDownload(groupId, ids)
             },
-            onDismiss = { onSpeedTestDialogChange(false) },
+            onDismiss = { speedTestDialogOpen = false },
         )
     }
 
@@ -2106,20 +2110,26 @@ private fun NodesStatusHeader(
     bulkResultsEnabled: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
+    // Compact header (user feedback 2026-12-04: the card was so tall
+    // the first grid row only showed half): 12dp compact padding,
+    // one-step-smaller title, 3dp progress, compact results row.
+    // Every number is still shown — nothing was deleted to shrink it.
     SurfaceCard(
-        contentArrangement = Arrangement.spacedBy(Spacing.Medium),
+        compact = true,
+        contentArrangement = Arrangement.spacedBy(Spacing.Small),
         modifier = modifier,
     ) {
-        // The speed-test entry moved to the top bar (the bolt next to "+"):
-        // one test entry only, so the header carries no button anymore.
+        // The speed-test entry lives in the page's action row (locate +
+        // one-tap latency + download test): one test entry only, so the
+        // header carries no button anymore.
         Column(
             verticalArrangement = Arrangement.spacedBy(Spacing.TightGap),
         ) {
                 Text(
                     text = uiText("已测 $testedCount / 共 $totalCount", "Tested $testedCount / $totalCount", "Проверено: $testedCount из $totalCount"),
                     color = TextPrimary,
-                    fontSize = TypeScale.SectionTitle,
-                    lineHeight = TypeScale.SectionTitleLine,
+                    fontSize = TypeScale.CardTitle,
+                    lineHeight = TypeScale.CardTitleLine,
                     fontWeight = FontWeight.Bold,
                     style = TabularNumbers,
                     maxLines = 1,
@@ -2142,12 +2152,23 @@ private fun NodesStatusHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-        LinearProgressIndicator(
-            progress = { if (totalCount > 0) testedCount.toFloat() / totalCount else 0f },
-            modifier = Modifier.fillMaxWidth(),
-            color = Primary,
-            trackColor = SurfaceLow,
-        )
+        // 3dp, not the M3 default 4dp: the header is already tall, and
+        // the bar is a status strip, not an interaction target.
+        // LinearProgressIndicator fixes its own height internally, so
+        // the clip on the 3dp box is what actually thins it.
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+                .clip(CircleShape),
+        ) {
+            LinearProgressIndicator(
+                progress = { if (totalCount > 0) testedCount.toFloat() / totalCount else 0f },
+                modifier = Modifier.fillMaxWidth(),
+                color = Primary,
+                trackColor = SurfaceLow,
+            )
+        }
         if (testingCount > 0) {
             Text(
                 text = uiText("测速中 $testingCount 个…", "Testing $testingCount…", "Проверка: $testingCount…"),
@@ -2198,7 +2219,6 @@ private fun NodesStatusHeader(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = TouchTarget.Min)
                     .clip(Radius.MediumShape)
                     .clickable(onClick = onOpenBulkResults)
                     .padding(vertical = Spacing.Medium),
