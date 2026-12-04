@@ -678,12 +678,14 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 /** Outbound-mode labels (same product words as the Home quick-settings sheet's picker). */
+@Composable
 private fun proxyModeTitle(mode: ProxyMode): String = when (mode) {
     ProxyMode.Smart -> uiText("智能分流", "Smart routing", "Умная маршрутизация")
     ProxyMode.Global -> uiText("全局代理", "Global proxy", "Глобальный прокси")
     ProxyMode.PerApp -> uiText("分应用代理", "Per-app proxy", "Прокси по приложениям")
 }
 
+@Composable
 private fun proxyModeDescription(mode: ProxyMode): String = when (mode) {
     ProxyMode.Smart -> uiText("按规则自动分流", "Routes by rules automatically", "Маршрутизация по правилам автоматически")
     ProxyMode.Global -> uiText("所有流量都走代理", "All traffic goes through the proxy", "Весь трафик идёт через прокси")

@@ -7,12 +7,11 @@ import com.mallocgfw.app.core.StateOps
 import com.mallocgfw.app.model.ConnectionStatus
 import com.mallocgfw.app.model.PersistedAppState
 import com.mallocgfw.app.model.ServerNode
-import kotlinx.coroutines.Channel
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.tryLock
 
 /**
  * S2/F1 — background monitoring (Hiddify `monitoring` product shape, Hopoint
@@ -117,7 +116,7 @@ object NodeMonitor {
     )
 
     /** A round already running (background worker vs foreground tick, or two ticks). */
-    private val roundMutex = Mutex()
+    private val roundRunning = AtomicBoolean(false)
 
     /**
      * One monitoring round: current group's nodes, fastest first, skipping
@@ -127,7 +126,7 @@ object NodeMonitor {
      * fine). Returns the counts; never throws — callers log and move on.
      */
     suspend fun runRound(context: Context): MonitorResult {
-        if (!roundMutex.tryLock()) {
+        if (!roundRunning.compareAndSet(false, true)) {
             return MonitorResult(skippedReason = "上一轮监测还在跑")
         }
         val startedAtMs = System.currentTimeMillis()
@@ -236,7 +235,7 @@ object NodeMonitor {
             )
             return result
         } finally {
-            roundMutex.unlock()
+            roundRunning.set(false)
         }
     }
 

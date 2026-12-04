@@ -2094,7 +2094,7 @@ internal fun ServersScreen(
             onRetest = {
                 if (allNodes.isNotEmpty()) {
                     bulkTestPending = true
-                    onTestGroupLatency(allNodes.map { it.id })
+                    onTestGroupLatency(allNodes.map { it.id }, true)
                 }
             },
         )

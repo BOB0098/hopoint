@@ -46,12 +46,13 @@ import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MenuAnchorType
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
@@ -437,7 +438,7 @@ internal fun DelayTestSettingsDialog(
                 },
                 onValueChange = {},
                 readOnly = true,
-                modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
                 singleLine = true,
                 textStyle = compactInputTextStyle(),
                 label = { CompactInputLabel(uiText("测速地址", "Test URL", "Адрес проверки")) },
@@ -455,7 +456,7 @@ internal fun DelayTestSettingsDialog(
                     unfocusedTextColor = TextPrimary,
                 ),
             )
-            ExposedDropdownMenu(
+            DropdownMenu(
                 expanded = presetMenuExpanded,
                 onDismissRequest = { presetMenuExpanded = false },
             ) {

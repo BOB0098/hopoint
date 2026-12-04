@@ -180,6 +180,7 @@ internal fun RuleSourceStatus.accent(): Color = when (this) {
  * messages. Anything unrecognised falls back to plain "failed" and the
  * detail page shows the raw message underneath.
  */
+@Composable
 internal fun latencyFailureShortLabel(error: String?): String {
     val text = error?.lowercase().orEmpty()
     return when {
