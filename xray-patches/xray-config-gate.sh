@@ -42,8 +42,11 @@ done
 (cd Xray-core && go build -o "$WORK/xray" ./main)
 
 # The generated configs reference geoip:/geosite: rules, and `xray -test`
-# loads the .dat files from the working directory — stage the ones the
-# app ships, so a missing-dat failure can never masquerade as a bad config.
+# resolves the .dat files via XRAY_LOCATION_ASSET — which defaults to the
+# directory of the xray binary, NOT the working directory (verified
+# 2026-12-04: without the variable it stat'ed $WORK/geoip.dat and all four
+# configs failed). Stage the ones the app ships in GATE_DIR and point the
+# variable at it, so a missing-dat failure can never masquerade as a bad config.
 GATE_DIR="$(mktemp -d)"
 trap 'rm -rf "$GATE_DIR"' EXIT
 cp "$ROOT/app/src/main/assets/xray/arm64-v8a/geoip.dat" "$GATE_DIR/"
@@ -58,7 +61,7 @@ fi
 fail=0
 for config in "${configs[@]}"; do
   cp "$config" "$GATE_DIR/config.json"
-  if (cd "$GATE_DIR" && "$WORK/xray" -test -config config.json); then
+  if (cd "$GATE_DIR" && XRAY_LOCATION_ASSET="$GATE_DIR" "$WORK/xray" -test -config config.json); then
     echo "PASS: $(basename "$config")"
   else
     echo "FAIL: $(basename "$config")" >&2
