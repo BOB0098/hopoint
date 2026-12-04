@@ -1803,35 +1803,6 @@ internal fun ServersScreen(
                             )
                         }
                     }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = TouchTarget.Min)
-                            .clip(Radius.MediumShape)
-                            .background(Primary)
-                            .clickable(onClick = onCreateLocalNode)
-                            .padding(vertical = Spacing.Medium),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = null,
-                                tint = AccentContentColor,
-                                modifier = Modifier.size(IconSize.Small),
-                            )
-                            Text(
-                                text = uiText("新建节点", "Add a node", "Добавить узел"),
-                                color = AccentContentColor,
-                                fontSize = TypeScale.Body,
-                                lineHeight = TypeScale.BodyLine,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
                 }
             }
         }
