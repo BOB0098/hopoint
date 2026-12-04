@@ -65,6 +65,7 @@ import com.mallocgfw.app.model.AppDnsMode
 import com.mallocgfw.app.model.AppLanguage
 import com.mallocgfw.app.model.AppLogLevel
 import com.mallocgfw.app.model.AppSettings
+import com.mallocgfw.app.model.AutoRegionMode
 import com.mallocgfw.app.model.ConnectionStatus
 import com.mallocgfw.app.model.DiagnosticStep
 import com.mallocgfw.app.model.ImportParser
@@ -90,6 +91,14 @@ import com.mallocgfw.app.xray.XrayCoreStatus
 
 private const val PER_APP_TAB_INSTALLED = "__installed__"
 private const val PER_APP_TAB_ALL = "__all__"
+
+/**
+ * FlClash grouped-list row container (FLCLASH-SETTINGS.md §6): rows sit
+ * flush inside the 28dp-corner container with hairline dividers between
+ * them — no 16dp vertical dead space at the top/bottom of the group.
+ * Text-content groups (licences, release notes) keep the default 16dp.
+ */
+private val SettingsRowGroupPadding = PaddingValues(horizontal = Spacing.XLarge, vertical = 0.dp)
 
 /** Tabular figures for live-changing values (better-typography). */
 private val tabularNums = TextStyle(fontFeatureSettings = "tnum")
@@ -214,7 +223,7 @@ internal fun PerAppScreen(
         }
         item(key = "perapp-mode") {
             // Two ways, at most one on: only the picked apps use the VPN, or all but the picked ones.
-            SettingsGroup(title = "模式") {
+            SettingsGroup(title = "模式", contentPadding = SettingsRowGroupPadding) {
                 SettingToggleRow(
                     title = "只代理选中的应用",
                     subtitle = "仅选中的应用进入 VPN，其余应用直接联网。",
@@ -223,7 +232,7 @@ internal fun PerAppScreen(
                         onModeChange(if (proxyMode == ProxyMode.PerApp) ProxyMode.Smart else ProxyMode.PerApp)
                     },
                 )
-                Spacer(Modifier.height(Spacing.Large))
+                GroupDivider(startIndent = 0.dp)
                 SettingToggleRow(
                     title = "选中的应用不走 VPN",
                     subtitle = "适合银行、支付和游戏等应用：选中的应用直接联网，其余应用照常代理。全局代理下也生效。",
@@ -506,14 +515,20 @@ internal fun SettingsScreen(
             AppTopBar(title = uiText("设置"), onBack = onBack)
         }
         item(key = "settings-doors") {
-            GroupedCard {
+            // One section mechanism, same as General/Advanced: untitled
+            // group (FlClash Tools' first group has no header), two
+            // navigation rows — the only rows in Settings that carry
+            // leading icons, because they navigate to sub-pages
+            // (FLCLASH-SETTINGS.md §7.3). The divider starts at the title
+            // edge, past the icon badge.
+            SettingsGroup(title = null, contentPadding = PaddingValues(0.dp)) {
                 ListRow(
                     title = uiText("通用", "General", "Общие"),
                     subtitle = uiText("语言、深色模式、关于", "Language, theme, about", "Язык, тема, о приложении"),
                     icon = Icons.Rounded.Tune,
                     onClick = onOpenGeneral,
                 )
-                GroupDivider()
+                GroupDivider(startIndent = ListRowIconTitleIndent)
                 ListRow(
                     title = uiText("高级", "Advanced", "Расширенные"),
                     subtitle = uiText("网络、路由、分应用代理", "Network, routing, per-app proxy", "Сеть, маршрутизация, прокси по приложениям"),
@@ -537,10 +552,37 @@ internal fun GeneralSettingsScreen(
     onLanguageChange: (AppLanguage) -> Unit,
     onToggleTheme: () -> Unit,
     onOpenAbout: () -> Unit,
+    onOpenAutoSelect: () -> Unit = {},
     onOpenSystemVpnSettings: () -> Unit = {},
 ) {
     var showAlwaysOnDialog by rememberSaveable { mutableStateOf(false) }
     var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
+
+    // Auto-select state for the nav row below (moved here from the Nodes
+    // page: it is a connection-behaviour setting, not a node-list action).
+    val autoSelectSubtitle = when {
+        !settings.autoSelect.enabled -> uiText(
+            "已关闭，手动选择节点。",
+            "Off — pick a node by hand.",
+            "Выкл. — узел выбирается вручную.",
+        )
+        settings.autoSelect.regionMode == AutoRegionMode.Preferred && settings.autoSelect.regions.isNotEmpty() ->
+            uiText(
+                "已启用 · 优先 ${settings.autoSelect.regions.joinToString("、")}",
+                "On · prefer ${settings.autoSelect.regions.joinToString(", ")}",
+                "Вкл. · сначала ${settings.autoSelect.regions.joinToString(", ")}",
+            )
+        settings.autoSelect.regionMode == AutoRegionMode.KeepCurrent -> uiText(
+            "已启用 · 保持当前地区",
+            "On · keep the current region",
+            "Вкл. · текущий регион",
+        )
+        else -> uiText(
+            "已启用 · 全部地区",
+            "On · all regions",
+            "Вкл. · все регионы",
+        )
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -558,8 +600,12 @@ internal fun GeneralSettingsScreen(
                 NoteBox(text = message)
             }
         }
+        // Everyday items first, grouped by function the way FlClash's
+        // General page groups its rows (FLCLASH-SETTINGS.md §2): language,
+        // appearance, connection behaviour, about last. Headers name the
+        // function, not the single row inside them.
         item(key = "general-language") {
-            SettingsGroup(title = uiText("语言")) {
+            SettingsGroup(title = uiText("语言"), contentPadding = SettingsRowGroupPadding) {
                 SettingActionRow(
                     title = uiText("界面语言"),
                     subtitle = if (settings.language == AppLanguage.System) {
@@ -573,7 +619,7 @@ internal fun GeneralSettingsScreen(
             }
         }
         item(key = "general-theme") {
-            SettingsGroup(title = uiText("深色模式")) {
+            SettingsGroup(title = uiText("外观", "Appearance", "Оформление"), contentPadding = SettingsRowGroupPadding) {
                 SettingToggleRow(
                     title = uiText("深色模式", "Dark mode", "Тёмная тема"),
                     subtitle = uiText(
@@ -586,8 +632,20 @@ internal fun GeneralSettingsScreen(
                 )
             }
         }
-        item(key = "general-always-on") {
-            SettingsGroup(title = uiText("开机自动连接", "Connect on boot", "Подключение при загрузке")) {
+        item(key = "general-connection") {
+            SettingsGroup(title = uiText("连接", "Connection", "Подключение"), contentPadding = SettingsRowGroupPadding) {
+                // Moved from the Nodes page (ServersScreen): auto-select is
+                // connection behaviour — FlClash General's Connection
+                // section (general.dart:412-417) holds the same kind of
+                // item. First in the section: it affects every connection,
+                // boot connect is set-once. A nav row with no leading icon:
+                // FlClash's General page carries no icons on any row (§7.3).
+                SettingNavRow(
+                    title = uiText("自动选择节点", "Auto-select node", "Автовыбор узла"),
+                    subtitle = autoSelectSubtitle,
+                    onClick = onOpenAutoSelect,
+                )
+                GroupDivider(startIndent = 0.dp)
                 SettingActionRow(
                     title = uiText("开机自动连接", "Connect on boot", "Подключение при загрузке"),
                     subtitle = uiText(
@@ -601,7 +659,7 @@ internal fun GeneralSettingsScreen(
             }
         }
         item(key = "general-about") {
-            SettingsGroup(title = uiText("关于", "About", "О приложении")) {
+            SettingsGroup(title = uiText("关于", "About", "О приложении"), contentPadding = SettingsRowGroupPadding) {
                 SettingActionRow(
                     title = uiText("关于 $APP_BRAND_NAME", "About $APP_BRAND_NAME", "О $APP_BRAND_NAME"),
                     subtitle = uiText(
@@ -687,28 +745,28 @@ internal fun AdvancedSettingsScreen(
             }
         }
         item(key = "advanced-network") {
-            SettingsGroup(title = uiText("网络", "Network", "Сеть")) {
+            SettingsGroup(title = uiText("网络", "Network", "Сеть"), contentPadding = SettingsRowGroupPadding) {
                 SettingActionRow(
                     title = "自定义 DNS",
                     subtitle = uiText("当前 ${settings.dnsSummary()}。", "Current ${uiText(settings.dnsSummary())}.", "Сейчас ${uiText(settings.dnsSummary())}."),
                     actionText = "编辑",
                     onAction = { showDnsDialog = true },
                 )
-                Spacer(Modifier.height(Spacing.Large))
+                GroupDivider(startIndent = 0.dp)
                 SettingActionRow(
                     title = uiText("按 Wi-Fi 自动连接或断开", "Auto by Wi-Fi", "Авто по Wi-Fi"),
                     subtitle = wifiRulesSummary(),
                     actionText = uiText("设置", "Set up", "Настроить"),
                     onAction = onOpenWifiRules,
                 )
-                Spacer(Modifier.height(Spacing.Large))
+                GroupDivider(startIndent = 0.dp)
                 SettingActionRow(
                     title = "快捷开关",
                     subtitle = "添加到系统下拉菜单。",
                     actionText = "添加",
                     onAction = { showQuickTileDialog = true },
                 )
-                Spacer(Modifier.height(Spacing.Large))
+                GroupDivider(startIndent = 0.dp)
                 SettingActionRow(
                     title = "Tailscale",
                     subtitle = if (settings.tailscaleEnabled) uiText("内网穿透与出口节点。", "Tailnet access and exit nodes.", "Доступ к tailnet и выходные узлы.") else uiText("未启用，点击进入设置。", "Not enabled — tap to set up.", "Не включено — нажмите для настройки."),
@@ -716,7 +774,7 @@ internal fun AdvancedSettingsScreen(
                     onAction = onOpenTailscale,
                 )
                 if (mcpRunning) {
-                    Spacer(Modifier.height(Spacing.Large))
+                    GroupDivider(startIndent = 0.dp)
                     SettingActionRow(
                         title = uiText("AI 远程控制（MCP）", "AI remote control (MCP)", "Удалённое управление ИИ (MCP)"),
                         subtitle = mcpSettingsSubtitle(),
@@ -727,21 +785,21 @@ internal fun AdvancedSettingsScreen(
             }
         }
         item(key = "advanced-rules") {
-            SettingsGroup(title = uiText("规则", "Rules", "Правила")) {
+            SettingsGroup(title = uiText("规则", "Rules", "Правила"), contentPadding = SettingsRowGroupPadding) {
                 SettingActionRow(
                     title = uiText("路由", "Routing", "Маршрутизация"),
                     subtitle = uiText("哪些网站直连、哪些走代理。", "Which sites go direct and which use the proxy.", "Какие сайты напрямую, а какие через прокси."),
                     actionText = uiText("进入", "Open", "Открыть"),
                     onAction = onOpenRules,
                 )
-                Spacer(Modifier.height(Spacing.Large))
+                GroupDivider(startIndent = 0.dp)
                 SettingActionRow(
                     title = uiText("分应用代理", "Per-app proxy", "Прокси по приложениям"),
                     subtitle = uiText("选哪些应用走代理。", "Choose which apps use the proxy.", "Выберите приложения, которые идут через прокси."),
                     actionText = uiText("进入", "Open", "Открыть"),
                     onAction = onOpenPerApp,
                 )
-                Spacer(Modifier.height(Spacing.Large))
+                GroupDivider(startIndent = 0.dp)
                 SettingActionRow(
                     title = "规则资源同步",
                     subtitle = if (syncInFlight) {
@@ -755,29 +813,35 @@ internal fun AdvancedSettingsScreen(
                 )
             }
         }
-        item(key = "advanced-interface") {
-            SettingsGroup(title = uiText("界面", "Interface", "Интерфейс")) {
+        item(key = "advanced-diagnostics") {
+            // Was "界面": these rows are logs, diagnostics and core build
+            // info, not interface settings. FlClash's equivalent is the
+            // "Logs and diagnostics" section (general.dart:421). The core
+            // assets info row stays here rather than moving to About:
+            // FlClash puts core links in About, but Hopoint users already
+            // find the build here, and moving it would change where it lives.
+            SettingsGroup(title = uiText("诊断", "Diagnostics", "Диагностика"), contentPadding = SettingsRowGroupPadding) {
                 SettingActionRow(
                     title = uiText("查看日志", "View logs", "Просмотр журналов"),
                     subtitle = uiText("本机保存的运行日志。", "Logs saved on this phone.", "Журналы, сохранённые на телефоне."),
                     actionText = uiText("查看", "Open", "Открыть"),
                     onAction = onViewLogs,
                 )
-                Spacer(Modifier.height(Spacing.Large))
+                GroupDivider(startIndent = 0.dp)
                 SettingActionRow(
                     title = uiText("系统诊断", "System diagnostics", "Системная диагностика"),
                     subtitle = uiText("故障分析与连接检查。", "Fault analysis and connection checks.", "Анализ неисправностей и проверка соединения."),
                     actionText = uiText("进入", "Open", "Открыть"),
                     onAction = onOpenDiagnostics,
                 )
-                Spacer(Modifier.height(Spacing.Large))
+                GroupDivider(startIndent = 0.dp)
                 SettingActionRow(
                     title = uiText("VPN 权限", "VPN permission", "Разрешение VPN"),
                     subtitle = uiText("系统 VPN 授权状态。", "System VPN authorization status.", "Статус разрешения системного VPN."),
                     actionText = uiText("进入", "Open", "Открыть"),
                     onAction = onOpenPermission,
                 )
-                Spacer(Modifier.height(Spacing.Large))
+                GroupDivider(startIndent = 0.dp)
                 SettingInfoRow(
                     title = "核心资产",
                     subtitle = buildString {
@@ -798,7 +862,7 @@ internal fun AdvancedSettingsScreen(
             }
         }
         item(key = "advanced-backup") {
-            SettingsGroup(title = uiText("备份与恢复", "Backup and restore", "Резервная копия")) {
+            SettingsGroup(title = uiText("备份与恢复", "Backup and restore", "Резервная копия"), contentPadding = SettingsRowGroupPadding) {
                 SettingDualActionRow(
                     title = uiText("配置备份", "Settings backup", "Копия настроек"),
                     subtitle = uiText(

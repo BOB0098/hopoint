@@ -179,8 +179,10 @@ internal fun GroupSectionHeader(
             Text(
                 text = uiText(section.group.name),
                 color = TextPrimary,
-                fontSize = TypeScale.CardTitle,
-                lineHeight = TypeScale.CardTitleLine,
+                // FlClash callout 16/21 (list.dart _GroupSummary): the
+                // group name is one step below the 17sp card title.
+                fontSize = TypeScale.ListTitle,
+                lineHeight = TypeScale.ListTitleLine,
                 fontWeight = FontWeight.ExtraBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

@@ -2,7 +2,6 @@ package com.mallocgfw.app.ui
 
 import androidx.compose.foundation.lazy.rememberLazyListState
 import app.cash.paparazzi.Paparazzi
-import com.mallocgfw.app.model.AutoSelectSettings
 import org.junit.Rule
 import org.junit.Test
 
@@ -47,8 +46,6 @@ class NodesScreenshotTest {
                     refreshingGroupIds = emptySet(),
                     onRefreshSubscriptionGroup = {},
                     onCreateLocalNode = {},
-                    autoSelect = AutoSelectSettings(),
-                    onOpenAutoSelect = {},
                     downloadTestingIds = emptySet(),
                     downloadGroupId = null,
                     downloadProgress = null,
@@ -87,8 +84,6 @@ class NodesScreenshotTest {
                     refreshingGroupIds = emptySet(),
                     onRefreshSubscriptionGroup = {},
                     onCreateLocalNode = {},
-                    autoSelect = AutoSelectSettings(),
-                    onOpenAutoSelect = {},
                     downloadTestingIds = emptySet(),
                     downloadGroupId = null,
                     downloadProgress = null,

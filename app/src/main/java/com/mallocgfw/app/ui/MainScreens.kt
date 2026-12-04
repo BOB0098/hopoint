@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -41,7 +42,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Dns
@@ -69,7 +69,8 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.LinearEasing
-import com.mallocgfw.app.ui.theme.PrimaryStrong
+import com.mallocgfw.app.ui.theme.Primary
+import com.mallocgfw.app.ui.theme.Background
 import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.IsLightTheme
 import com.mallocgfw.app.ui.theme.Success
@@ -1313,12 +1314,6 @@ internal fun ServersScreen(
     refreshingGroupIds: Set<String>,
     onRefreshSubscriptionGroup: (String) -> Unit,
     onCreateLocalNode: () -> Unit,
-    autoSelect: com.mallocgfw.app.model.AutoSelectSettings,
-    onOpenAutoSelect: () -> Unit,
-    /** Subscriptions entry under the summary card (simplify/nav): Me is
-     * gone, so subscription management is reached from here. Default
-     * no-op keeps any other call site compiling. */
-    onOpenSubscriptions: () -> Unit = {},
     downloadTestingIds: Set<String>,
     downloadGroupId: String?,
     downloadProgress: String?,
@@ -1347,9 +1342,6 @@ internal fun ServersScreen(
     // UiFormatting.kt) and by the legacy filter (normally "all"), so the
     // header describes the working set the list shows.
     val allNodes = remember(sections) { sections.flatMap { it.servers } }
-    // Subscriptions on this page (simplify/nav): how many subscription
-    // groups feed the list — the "订阅管理" row shows only when > 0.
-    val subscriptionCount = remember(sections) { sections.count { it.group.type == ServerGroupType.Subscription } }
     val hiddenCount = remember(sections) { sections.sumOf { it.hiddenUnsupportedNodeCount } }
     val totalCount = allNodes.size + hiddenCount
     // setNodeLatencies stamps latencyTestedAtMs on every attempt (success or
@@ -1469,7 +1461,6 @@ internal fun ServersScreen(
     val showNoMatch = !showLoading && !showEmpty && visibleTotal == 0 &&
         (search.isNotBlank() || filtersActive || filter != "all")
     val showUnsupported = unsupportedCount > 0
-    val showCount = allNodes.isNotEmpty()
     // Sections whose rows survive the local filters. A group that is
     // genuinely empty still shows (so it can be refreshed, deleted or
     // added to); a group emptied only by the filters hides, so the list
@@ -1509,9 +1500,7 @@ internal fun ServersScreen(
                     showLoading = showLoading,
                     showEmpty = showEmpty,
                     showUnsupported = showUnsupported,
-                    showCount = showCount,
                     showNoMatch = showNoMatch,
-                    showSubscriptions = subscriptionCount > 0,
                     showSearchControls = !showEmpty,
                 ),
             )
@@ -1524,9 +1513,9 @@ internal fun ServersScreen(
         pinnedIndex = visible.indexOfFirst { it.id == id }.takeIf { it >= 0 }
     }
 
-    // The list itself is dense (4.dp between rows); the header, the
-    // auto-select row and the controls each carry a 20.dp bottom pad so
-    // the gap between those groups is the 24.dp section gap
+    // The list itself is dense (4.dp between rows); the header and the
+    // controls each carry a 20.dp bottom pad so the gap between those
+    // groups is the 24.dp section gap
     // (better-layout: "Group with space, not lines" — 2x the 12.dp
     // gaps inside a group; here 20.dp pad + 4.dp arrangement = 24.dp).
     // Each section's rows item carries the same 20.dp bottom pad, so the
@@ -1560,42 +1549,15 @@ internal fun ServersScreen(
                 modifier = Modifier.padding(bottom = Spacing.XXLarge),
             )
         }
-        // Subscriptions live here now that Me is gone (simplify/nav,
-        // research §7.2): one row under the summary card, shown only
-        // when there is at least one subscription to manage (§7.8 — an
-        // entry with nothing to show stays hidden). With zero
-        // subscriptions the empty state below carries the add path
-        // (top "+" import / 新建节点); a subscription import lands on
-        // the Subscriptions screen, so the row appears after the first
-        // subscription exists.
-        if (subscriptionCount > 0) {
-            item(key = "servers-subscriptions") {
-                ListRow(
-                    title = uiText("订阅管理", "Subscriptions", "Подписки"),
-                    value = uiText("$subscriptionCount 个订阅", "$subscriptionCount subscriptions", "Подписок: $subscriptionCount"),
-                    icon = Icons.Rounded.Inventory2,
-                    onClick = onOpenSubscriptions,
-                    modifier = Modifier.padding(bottom = Spacing.XXLarge),
-                )
-            }
-        }
-        // Auto-select is one setting row, not a card competing with the
-        // list: a bare ListRow (its title already sits on the shared
-        // 32.dp text axis — 16.dp list padding + 16.dp row padding —
-        // the same axis as the card text above it).
-        item(key = "servers-auto-select") {
-            ListRow(
-                title = uiText("自动选择节点", "Auto-select node", "Автовыбор узла"),
-                value = if (autoSelect.enabled) uiText("已启用", "On", "Вкл.") else uiText("关闭", "Off", "Выкл."),
-                valueColor = if (autoSelect.enabled) Success else TextSecondary,
-                icon = Icons.Rounded.AutoAwesome,
-                onClick = onOpenAutoSelect,
-                modifier = Modifier.padding(bottom = Spacing.XXLarge),
-            )
-        }
-        // Search + the three one-tap controls are one control group:
-        // 8.dp between the controls inside it, 24.dp to the list below.
-        // No source dropdown: the FlClash sections replace it. No
+        // FlClash (profiles.dart / navigation.dart): subscriptions live on
+        // their own page, never in the proxies body — so neither the
+        // "订阅管理" row nor the "自动选择节点" row (moved to Settings →
+        // 通用, owned by the parallel agent) is rendered here anymore.
+        // The subscriptions entry is the top-bar button next to "+"
+        // (MainTopBar, AppScaffold.kt), one tap, always visible.
+        // Search + the four filter chips are one scrollable control
+        // group: 8.dp between the controls inside it, 24.dp to the list
+        // below. No source dropdown: the FlClash sections replace it. No
         // five-chip FilterRow either (it stays in CommonComponents.kt,
         // unused by this screen now).
         // Conditional visibility (research §7.8): with no nodes at all
@@ -1605,15 +1567,27 @@ internal fun ServersScreen(
         // the search blank, so hiding the field loses no typed query).
         if (!showEmpty) {
         item(key = "servers-search-controls") {
-            Column(
-                verticalArrangement = Arrangement.spacedBy(Spacing.ItemGap),
+            // FlClash group_tabs.dart:18-22,234-254 — the tab strip is
+            // ONE horizontally scrollable row with a 24px edge fade, so
+            // a chip is never sliced mid-glyph without a cue. Same fix
+            // here: the search field (fixed 240.dp — SearchField is
+            // fillMaxWidth and cannot size itself inside a scroll row)
+            // and the four chips share one scroll row, with a PageMargin
+            // spacer at the end so the last chip scrolls fully into
+            // view with breathing room. The fade shows only while there
+            // is more to scroll to (canScrollForward).
+            val toolbarScrollState = rememberScrollState()
+            Box(
                 modifier = Modifier.padding(bottom = Spacing.XXLarge),
             ) {
-                SearchField(search = search, placeholder = "搜索节点", onValueChange = onSearchChange)
                 Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    modifier = Modifier.horizontalScroll(toolbarScrollState),
                     horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Box(modifier = Modifier.width(240.dp)) {
+                        SearchField(search = search, placeholder = "搜索节点", onValueChange = onSearchChange)
+                    }
                     Box {
                         NodesDropdownControl(
                             label = fastestN?.let { uiText("最快 $it 个", "Fastest $it", "Быстрые: $it") } ?: uiText("最快", "Fastest", "Мин. задержка"),
@@ -1713,9 +1687,51 @@ internal fun ServersScreen(
                         selected = favoritesOnly,
                         onClick = { favoritesOnly = !favoritesOnly },
                     )
+                    // End padding inside the scroll row: the last chip
+                    // can stop a full page margin clear of the edge.
+                    Spacer(modifier = Modifier.width(Spacing.PageMargin))
+                }
+                if (toolbarScrollState.canScrollForward) {
+                    // Trailing edge fade (FlClash _fadeExtent 24.0):
+                    // transparent -> page background over the last 24.dp.
+                    // No click handling on this Box, so taps pass through
+                    // to the scrolling row beneath it.
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .fillMaxHeight()
+                            .width(24.dp)
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(Color.Transparent, Background),
+                                ),
+                            ),
+                    )
                 }
             }
         }
+        }
+        // Hidden-nodes notice, demoted from a full card to a caption
+        // row directly under the toolbar: same exact text, Meta size,
+        // no card chrome. The count also lives in the summary card and
+        // in each group header's meta line (FlClash shows counts there).
+        if (showUnsupported) {
+            item(key = "servers-unsupported") {
+                Text(
+                    text = uiText(
+                        "$unsupportedCount 个节点因协议不受支持已隐藏（多为旧版本保存的 SSR / TUIC 等）。节点数据保留，未删除。",
+                        "$unsupportedCount node(s) are hidden because their protocol isn't supported (usually SSR / TUIC saved by an older build). Their data is kept, not deleted.",
+                        "$unsupportedCount узлов скрыто: протокол не поддерживается (обычно SSR / TUIC из старой версии). Данные сохранены.",
+                    ),
+                    color = TextSecondary,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                    modifier = Modifier.padding(
+                        start = Spacing.TightGap,
+                        bottom = Spacing.XXLarge,
+                    ),
+                )
+            }
         }
         if (showLoading) {
             item(key = "servers-loading") {
@@ -1816,43 +1832,6 @@ internal fun ServersScreen(
                         }
                     }
                 }
-            }
-        }
-        if (showUnsupported) {
-            item(key = "servers-unsupported") {
-                // Said out loud: these nodes exist, are kept, and can't run here.
-                SurfaceCard(
-                    modifier = Modifier.padding(bottom = Spacing.XXLarge),
-                ) {
-                    Text(
-                        text = uiText(
-                            "$unsupportedCount 个节点因协议不受支持已隐藏（多为旧版本保存的 SSR / TUIC 等）。节点数据保留，未删除。",
-                            "$unsupportedCount node(s) are hidden because their protocol isn't supported (usually SSR / TUIC saved by an older build). Their data is kept, not deleted.",
-                            "$unsupportedCount узлов скрыто: протокол не поддерживается (обычно SSR / TUIC из старой версии). Данные сохранены.",
-                        ),
-                        color = TextSecondary,
-                        fontSize = TypeScale.Meta,
-                        lineHeight = TypeScale.MetaLine,
-                    )
-                }
-            }
-        }
-        if (showCount) {
-            item(key = "servers-count") {
-                Text(
-                    text = buildString {
-                        append(uiText("共 $visibleTotal 个节点", "$visibleTotal nodes", "Узлов: $visibleTotal"))
-                        if (filtersActive) append(" · ${uiText("已筛选", "Filtered", "С фильтром")}")
-                    },
-                    color = TextSecondary,
-                    fontSize = TypeScale.Meta,
-                    lineHeight = TypeScale.MetaLine,
-                    style = TabularNumbers,
-                    modifier = Modifier.padding(
-                        start = Spacing.TightGap,
-                        bottom = Spacing.Medium,
-                    ),
-                )
             }
         }
         if (showNoMatch) {
@@ -2063,31 +2042,26 @@ private fun sortSectionNodes(
  * Lazy-list index of a section's sticky header, as a pure function of
  * which conditional items are shown — locate() scrolls to exactly this.
  *
- * Item order: 0 status header, 1 subscriptions row (only when there is
- * at least one subscription), 2 auto-select row, 3 search + controls
- * (hidden when the empty state shows), then one slot each for loading /
- * empty / unsupported / count / no-match (only when shown), then 2 items
- * per displayed section: header + rows. So header(sectionIndex) =
- * 2 + (subscriptions row) + (search + controls) + (conditional items
- * shown) + sectionIndex * 2.
+ * Item order: 0 status header, 1 search + controls (hidden when the
+ * empty state shows), 2 hidden-nodes caption (only when some nodes are
+ * hidden), then one slot each for loading / empty / no-match (only when
+ * shown), then 2 items per displayed section: header + rows. So
+ * header(sectionIndex) = 1 + (search + controls) + (caption) +
+ * (conditional items shown) + sectionIndex * 2.
  */
 private fun serversSectionHeaderIndex(
     sectionIndex: Int,
     showLoading: Boolean,
     showEmpty: Boolean,
     showUnsupported: Boolean,
-    showCount: Boolean,
     showNoMatch: Boolean,
-    showSubscriptions: Boolean,
     showSearchControls: Boolean,
 ): Int {
-    var index = 2
-    if (showSubscriptions) index++
+    var index = 1
     if (showSearchControls) index++
+    if (showUnsupported) index++
     if (showLoading) index++
     if (showEmpty) index++
-    if (showUnsupported) index++
-    if (showCount) index++
     if (showNoMatch) index++
     return index + sectionIndex * 2
 }

@@ -2817,6 +2817,11 @@ fun MallocGfwApp(
                     onSelectTab = ::goToMain,
                     onToggleTheme = ::toggleThemeMode,
                     onOpenScan = ::scanSubscriptionQr,
+                    // Nodes top bar: the "订阅" button next to "+" opens
+                    // the subscriptions screen (FlClash Profiles is a
+                    // top-level tab; Hopoint keeps 3 bottom tabs, so the
+                    // top bar is the equivalent always-visible entry).
+                    onOpenSubscriptions = { navigateSecondary(AppScreen.Subscriptions) },
                     onBack = ::onBack,
                     updateBadge = updateBadge,
                     openedFrom = screenHistory.lastOrNull(),
@@ -2924,9 +2929,6 @@ fun MallocGfwApp(
                             refreshingGroupIds = subscriptionRefreshInFlight.keys,
                             onRefreshSubscriptionGroup = ::refreshSubscription,
                             onCreateLocalNode = ::openLocalNodeBuilder,
-                            autoSelect = appSettings.autoSelect,
-                            onOpenAutoSelect = { navigateSecondary(AppScreen.AutoSelect) },
-                            onOpenSubscriptions = { navigateSecondary(AppScreen.Subscriptions) },
                             downloadTestingIds = downloadTestInFlight.keys,
                             downloadGroupId = downloadGroupId,
                             downloadProgress = downloadGroupProgress,
@@ -3233,6 +3235,12 @@ fun MallocGfwApp(
                             onLanguageChange = ::updateLanguage,
                             onToggleTheme = ::toggleThemeMode,
                             onOpenAbout = { navigateSecondary(AppScreen.About) },
+                            // ONE-HUNK wiring for the flclash-settings move:
+                            // the auto-select row now lives in General and
+                            // re-uses the existing AutoSelect route (already
+                            // reached from the Nodes page, which the parallel
+                            // flclash-nodes agent is removing it from).
+                            onOpenAutoSelect = { navigateSecondary(AppScreen.AutoSelect) },
                         )
 
                         AppScreen.SettingsAdvanced -> AdvancedSettingsScreen(

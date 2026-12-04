@@ -6,6 +6,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.layout.Arrangement
@@ -30,6 +32,7 @@ import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FloatingActionButton
@@ -502,15 +505,24 @@ internal fun SubscriptionsScreen(
                 // P3-B (FLIP): the placement spring glides rows on insert /
                 // delete / reorder; fade in on add (Card token), shorter fade
                 // out on delete (60% of enter, Exit easing).
+                // FlClash profiles.dart:503 — card radius AppCorner.xl
+                // (24); the nearest P1 token is Radius.XLarge (22dp).
                 SurfaceCard(
-                    modifier = Modifier.animateItem(
-                        placementSpec = motionSpring(),
-                        fadeInSpec = motionSpec(MotionDuration.Card),
-                        fadeOutSpec = motionSpec(
-                            MotionDuration.Card * MotionDuration.ExitRatioNumerator / MotionDuration.ExitRatioDenominator,
-                            MotionEasing.Exit,
-                        ),
-                    ),
+                    shape = Radius.XLargeShape,
+                    modifier = Modifier
+                        .animateItem(
+                            placementSpec = motionSpring(),
+                            fadeInSpec = motionSpec(MotionDuration.Card),
+                            fadeOutSpec = motionSpec(
+                                MotionDuration.Card * MotionDuration.ExitRatioNumerator / MotionDuration.ExitRatioDenominator,
+                                MotionEasing.Exit,
+                            ),
+                        )
+                        // FlClash profiles.dart:500 — ContextMenuRegion:
+                        // long-press opens the same overflow menu as ⋮.
+                        .pointerInput(Unit) {
+                            detectTapGestures(onLongPress = { menuOpen = true })
+                        },
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -522,25 +534,24 @@ internal fun SubscriptionsScreen(
                             Text(
                                 text = uiText(subscription.name),
                                 color = TextPrimary,
-                                fontSize = TypeScale.ListTitle,
-                                lineHeight = TypeScale.ListTitleLine,
+                                // FlClash profiles.dart:371 — headline
+                                // 17sp semibold.
+                                fontSize = TypeScale.CardTitle,
+                                lineHeight = TypeScale.CardTitleLine,
                                 fontWeight = FontWeight.SemiBold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                // This line keeps only sync time and source
-                                // type, at 13sp (the scale floor is 12sp)
-                                // with tabular digits.
+                                // FlClash profiles.dart:388-400,412-418 —
+                                // subtitle is node count + relative
+                                // last-update time; traffic already has its
+                                // own usage block below the row, and the
+                                // source type (link/file/snapshot) is
+                                // visible in the overflow menu items.
                                 text = listOf(
+                                    uiText("${subscription.nodes} 个节点", "${subscription.nodes} nodes", "Узлов: ${subscription.nodes}"),
                                     uiText(formatRelativeSyncTime(subscription.updatedAtMs, subscription.updatedAt, nowMs)),
-                                    uiText(
-                                        when {
-                                            subscription.sourceUrl == null -> "文件导入"
-                                            subscription.autoUpdate -> "订阅链接"
-                                            else -> "快照"
-                                        },
-                                    ),
                                 ).joinToString(" · "),
                                 color = TextSecondary,
                                 fontSize = TypeScale.Meta,
@@ -550,29 +561,40 @@ internal fun SubscriptionsScreen(
                                 style = tabularNums,
                             )
                         }
-                        if (refreshing || failed) {
+                        // FlClash profiles.dart:402-420 — the trailing is
+                        // a state, not a second value column: a 24dp
+                        // spinner while this row refreshes, the failed
+                        // pill on failure, else the 24dp check badge on
+                        // the active subscription (profiles.dart:520,
+                        // SelectionBadge size 24, glyph = size − 6).
+                        if (refreshing) {
+                            CircularProgressIndicator(
+                                color = Primary,
+                                strokeWidth = 3.dp,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        } else if (failed) {
                             StatusPill(
-                                text = if (refreshing) "刷新中" else subscription.status,
-                                color = if (refreshing) Primary else Error,
-                                background = (if (refreshing) Primary else Error).copy(alpha = 0.12f),
+                                text = subscription.status,
+                                color = Error,
+                                background = Error.copy(alpha = 0.12f),
                                 compact = true,
                             )
-                        } else {
-                            // Trailing numeric state (better-layout "Order by
-                            // importance"): the node count reads as a value
-                            // column instead of hiding inside the 12sp meta
-                            // string. 15sp SemiBold sits below the 16sp title.
-                            Text(
-                                text = uiText("${subscription.nodes} 个节点", "${subscription.nodes} nodes", "Узлов: ${subscription.nodes}"),
-                                color = TextSecondary,
-                                fontSize = TypeScale.Body,
-                                lineHeight = TypeScale.BodyLine,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = TextAlign.End,
-                                style = tabularNums,
-                            )
+                        } else if (subscription.id == activeSubscriptionId) {
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(Primary),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    Icons.Rounded.Check,
+                                    contentDescription = uiText("当前订阅", "Current subscription", "Текущая подписка"),
+                                    tint = AccentContentColor,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
                         }
                         // One visible entry point (⋮) for the secondary
                         // actions that used to be a 5-action FlowRow under

@@ -192,6 +192,13 @@ internal fun GroupedCard(
 
 @Composable
 internal fun GroupDivider(startIndent: Dp = 16.dp) {
+    // Default 16dp: the divider starts at the title edge of a row that
+    // carries its own 16dp start padding (ListRow, RuleSourceCard inside
+    // an unpadded GroupedCard). Rows inside a SettingsGroup sit in the
+    // container's 16dp padding already, so those call sites pass
+    // startIndent = 0.dp; icon rows pass ListRowIconTitleIndent (58dp).
+    // FlClash: the hairline starts where the title starts, not at the
+    // container edge (list_row_separator.dart).
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -201,7 +208,12 @@ internal fun GroupDivider(startIndent: Dp = 16.dp) {
     )
 }
 
-/** Small caption shown above a grouped card, like iOS section headers. */
+/** Small caption shown above a grouped card, like iOS section headers.
+ * FlClash list header (prism_ui list.dart:91-97, typography.dart:14):
+ * 17sp semibold in onSurfaceVariant, 6dp between header and first row.
+ * The header carries the section gap: the LazyColumn's 24dp SectionGap
+ * plus this 12dp top inset puts the header text 36dp below the previous
+ * group — the Hopoint-token adaptation of FlClash listSectionGap 35dp. */
 @Composable
 internal fun SectionLabel(
     text: String,
@@ -216,20 +228,33 @@ internal fun SectionLabel(
             // The old 6dp start put labels at x=22 while every card
             // edge sits at x=16. End stays 4dp: trailing controls sit
             // slightly inside the card's right edge.
-            .padding(end = Spacing.XSmall, top = Spacing.Small),
+            .padding(end = Spacing.XSmall, top = Spacing.Large),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             text = uiText(text),
             color = TextSecondary,
-            fontSize = TypeScale.Meta,
-            lineHeight = TypeScale.MetaLine,
+            fontSize = TypeScale.CardTitle,
+            lineHeight = TypeScale.CardTitleLine,
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
         )
         trailing?.invoke()
     }
 }
+
+/** Tinted badge box behind a ListRow icon (iOS-Settings-style badge).
+ * FlClash's leading slot is a bare 24dp glyph (metrics.dart:104); Hopoint
+ * keeps its established 30dp tinted badge instead — the divider indent
+ * below is derived from it so the hairline still starts at the title edge. */
+internal val RowIconBoxSize = 30.dp
+
+/**
+ * Title edge of an icon ListRow, for [GroupDivider]: 16dp row padding +
+ * 30dp icon badge + 12dp gap. Plain rows (no icon) need no indent — the
+ * container's 16dp padding already puts the divider at their title edge.
+ */
+internal val ListRowIconTitleIndent: Dp = Spacing.XLarge + RowIconBoxSize + Spacing.Large
 
 /** Tinted rounded-square icon used at the start of list rows. */
 @Composable
@@ -239,7 +264,7 @@ internal fun RowIcon(
 ) {
     Box(
         modifier = Modifier
-            .size(30.dp)
+            .size(RowIconBoxSize)
             .clip(Radius.SmallShape)
             .background(tint.copy(alpha = if (IsLightTheme) 0.12f else 0.20f)),
         contentAlignment = Alignment.Center,
@@ -248,7 +273,13 @@ internal fun RowIcon(
     }
 }
 
-/** Standard grouped-list row: icon · title/subtitle · value · chevron or trailing. */
+/** Standard grouped-list row: icon · title/subtitle · value · chevron or trailing.
+ * FlClash row rhythm (prism_ui metrics.dart:82-99, list_row.dart): min
+ * 44dp, single-line 53dp (22 title + 2×15.5), two-line 62dp
+ * (22 + 20 + 2×10); title 17sp/22, subtitle 15sp/20. The 10dp vertical
+ * padding plus the min heights centre single-line content at exactly
+ * 15.5dp top/bottom, so both heights land without per-row arithmetic.
+ * Icons only on rows that navigate to a sub-page (FlClash §7.3). */
 @Composable
 internal fun ListRow(
     title: String,
@@ -268,14 +299,11 @@ internal fun ListRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = TouchTarget.Min)
+            .heightIn(min = if (subtitle.isNullOrBlank()) SettingRowOneLineMinHeight else SettingRowTwoLineMinHeight)
             .then(if (onClick != null) Modifier.clickable(enabled = enabled, onClick = onClick) else Modifier)
-            // Uniform 10dp vertical (was 11dp with a subtitle, 14dp
-            // without): single-line rows are governed by the 48dp
-            // height floor either way, so the padding change itself is
-            // visually neutral there; the visible change in this row
-            // is the value treatment below.
-            .padding(horizontal = Spacing.XLarge, vertical = 10.dp),
+            // Uniform 10dp vertical: with the min heights above, a
+            // single-line row is 53dp and a two-line row 62dp.
+            .padding(horizontal = Spacing.XLarge, vertical = SettingRowVerticalPadding),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
@@ -284,8 +312,8 @@ internal fun ListRow(
             Text(
                 text = uiText(title),
                 color = if (enabled) titleColor else TextSecondary,
-                fontSize = TypeScale.ListTitle,
-                lineHeight = TypeScale.ListTitleLine,
+                fontSize = TypeScale.CardTitle,
+                lineHeight = TypeScale.CardTitleLine,
                 fontWeight = FontWeight.Medium,
                 // Two lines: longer translations (Russian) wrap instead of being cut off.
                 maxLines = 2,
@@ -295,11 +323,10 @@ internal fun ListRow(
                 Text(
                     text = uiText(subtitle),
                     color = TextSecondary,
-                    fontSize = TypeScale.Meta,
-                    lineHeight = TypeScale.MetaLine,
+                    fontSize = TypeScale.Body,
+                    lineHeight = TypeScale.BodyLine,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
                 )
             }
         }
@@ -334,15 +361,40 @@ internal fun ListRow(
     }
 }
 
+/**
+ * FlClash grouped-list row rhythm (prism_ui metrics.dart:82-99,
+ * list_row.dart): min 44dp, single-line 53dp (22 title + 2×15.5),
+ * two-line 62dp (22 + 20 + 2×10). Hopoint's type scale already holds both
+ * sizes: title 17sp/22 ([TypeScale.CardTitle]), subtitle 15sp/20
+ * ([TypeScale.Body]). Rows carry 10dp vertical padding; the min heights
+ * centre single-line content at exactly 15.5dp top/bottom. The 44dp
+ * minimum is subsumed by the 53/62dp heights.
+ */
+private val SettingRowOneLineMinHeight = 53.dp
+private val SettingRowTwoLineMinHeight = 62.dp
+private val SettingRowVerticalPadding = 10.dp
+
+/**
+ * One FlClash grouped-list section: a 17sp semibold header in
+ * onSurfaceVariant, then the rows in a single 28dp-corner container
+ * ([CardRadius] is the nearest P1 token to FlClash AppCorner.listGroup
+ * 26dp) with hairline dividers between rows — no cards, no collapsible
+ * groups, no coloured headers (FLCLASH-SETTINGS.md §6).
+ * [title] null renders an untitled group (FlClash Tools' first group).
+ * Row groups pass [contentPadding] with vertical 0 so rows sit flush to
+ * the container like FlClash's; the default keeps the old 16dp padding
+ * for text-content groups (licences, release notes).
+ */
 @Composable
 internal fun SettingsGroup(
-    title: String,
+    title: String?,
+    contentPadding: PaddingValues = PaddingValues(Spacing.XLarge),
     contentArrangement: Arrangement.Vertical = Arrangement.Top,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
-        SectionLabel(title)
-        SurfaceCard(contentArrangement = contentArrangement, content = content)
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
+        if (title != null) SectionLabel(title)
+        SurfaceCard(contentPadding = contentPadding, contentArrangement = contentArrangement, content = content)
     }
 }
 
@@ -353,7 +405,10 @@ internal fun SettingRow(
     checked: Boolean,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = TouchTarget.Min),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = if (subtitle.isBlank()) SettingRowOneLineMinHeight else SettingRowTwoLineMinHeight)
+            .padding(vertical = SettingRowVerticalPadding),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -380,7 +435,11 @@ internal fun SettingToggleRow(
     enabled: Boolean = true,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = TouchTarget.Min).alpha(if (enabled) 1f else 0.5f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = if (subtitle.isBlank()) SettingRowOneLineMinHeight else SettingRowTwoLineMinHeight)
+            .alpha(if (enabled) 1f else 0.5f)
+            .padding(vertical = SettingRowVerticalPadding),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -395,7 +454,9 @@ internal fun SettingToggleRow(
 /**
  * A navigation row in the [SettingToggleRow] shape: title/subtitle on the
  * left, a chevron on the right. Used where one sheet opens another
- * (quick settings -> Smart Routing, Smart Routing -> Rules).
+ * (quick settings -> Smart Routing, Smart Routing -> Rules). No leading
+ * icon: FlClash's General page carries no icons on any row (§7.3) — icons
+ * live only on the Tools/Advanced navigation rows.
  */
 @Composable
 internal fun SettingNavRow(
@@ -404,7 +465,11 @@ internal fun SettingNavRow(
     onClick: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = TouchTarget.Min).clickable(onClick = onClick),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = if (subtitle.isBlank()) SettingRowOneLineMinHeight else SettingRowTwoLineMinHeight)
+            .clickable(onClick = onClick)
+            .padding(vertical = SettingRowVerticalPadding),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -431,7 +496,10 @@ internal fun SettingActionRow(
     badge: Boolean = false,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = TouchTarget.Min),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = if (subtitle.isBlank()) SettingRowOneLineMinHeight else SettingRowTwoLineMinHeight)
+            .padding(vertical = SettingRowVerticalPadding),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -459,7 +527,10 @@ internal fun SettingDualActionRow(
     onSecondaryAction: () -> Unit,
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth().heightIn(min = TouchTarget.Min),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = if (subtitle.isBlank()) SettingRowOneLineMinHeight else SettingRowTwoLineMinHeight)
+            .padding(vertical = SettingRowVerticalPadding),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -479,7 +550,7 @@ internal fun SettingInfoRow(
     title: String,
     subtitle: String,
     ) {
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = Spacing.XSmall)) {
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = SettingRowVerticalPadding)) {
         SettingTitle(title)
         SettingSubtitle(subtitle)
     }
@@ -490,8 +561,8 @@ private fun SettingTitle(title: String) {
     Text(
         text = uiText(title),
         color = TextPrimary,
-        fontSize = TypeScale.ListTitle,
-        lineHeight = TypeScale.ListTitleLine,
+        fontSize = TypeScale.CardTitle,
+        lineHeight = TypeScale.CardTitleLine,
         fontWeight = FontWeight.Medium,
     )
 }
@@ -502,9 +573,8 @@ private fun SettingSubtitle(subtitle: String) {
     Text(
         text = uiText(subtitle),
         color = TextSecondary,
-        fontSize = TypeScale.Meta,
-        lineHeight = TypeScale.MetaLine,
-        modifier = Modifier.padding(top = 2.dp),
+        fontSize = TypeScale.Body,
+        lineHeight = TypeScale.BodyLine,
     )
 }
 
@@ -865,6 +935,9 @@ internal fun SurfaceCard(
     shape: RoundedCornerShape = RoundedCornerShape(CardRadius),
     /** Gap between direct children; [Arrangement.Top] (no gap) by default. */
     contentArrangement: Arrangement.Vertical = Arrangement.Top,
+    /** Inner padding. Row groups ([SettingsGroup]) pass vertical 0 so rows
+     * sit flush to the container, FlClash-style; text content keeps 16dp. */
+    contentPadding: PaddingValues = PaddingValues(Spacing.XLarge),
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Surface(
@@ -878,7 +951,7 @@ internal fun SurfaceCard(
         Column(
             modifier = Modifier
                 .background(background ?: SolidColor(SurfaceTone), shape)
-                .padding(if (compact) Spacing.Large else Spacing.XLarge),
+                .padding(if (compact) PaddingValues(Spacing.Large) else contentPadding),
             verticalArrangement = contentArrangement,
             content = content,
         )

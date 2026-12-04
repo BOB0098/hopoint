@@ -35,6 +35,7 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.NightlightRound
@@ -105,6 +106,8 @@ internal fun AppScaffold(
     onToggleTheme: () -> Unit,
     onOpenScan: () -> Unit,
     onOpenImport: () -> Unit = { onSelectTab(MainTab.Import) },
+    /** Nodes top bar: the "订阅" button next to "+". Default no-op keeps other call sites compiling. */
+    onOpenSubscriptions: () -> Unit = {},
     onBack: () -> Unit = {},
     updateBadge: Boolean = false,
     /** The page this one was opened from, for pages reachable from more than one tab. */
@@ -129,6 +132,7 @@ internal fun AppScaffold(
                         screen = screen,
                         onOpenScan = onOpenScan,
                         onOpenImport = onOpenImport,
+                        onOpenSubscriptions = onOpenSubscriptions,
                         onBack = onBack,
                     )
                 }
@@ -241,6 +245,7 @@ internal fun FixedMainTopBar(
     screen: AppScreen,
     onOpenScan: () -> Unit,
     onOpenImport: () -> Unit,
+    onOpenSubscriptions: () -> Unit = {},
     onBack: () -> Unit,
 ) {
     Box(
@@ -252,6 +257,7 @@ internal fun FixedMainTopBar(
             screen = screen,
             onOpenScan = onOpenScan,
             onOpenImport = onOpenImport,
+            onOpenSubscriptions = onOpenSubscriptions,
             onBack = onBack,
         )
     }
@@ -263,6 +269,7 @@ internal fun MainTopBar(
     screen: AppScreen,
     onOpenScan: () -> Unit,
     onOpenImport: () -> Unit,
+    onOpenSubscriptions: () -> Unit = {},
     onBack: () -> Unit = {},
 ) {
     val title = when (screen) {
@@ -319,14 +326,27 @@ internal fun MainTopBar(
                     contentDescription = uiText("扫码导入", "Scan to import", "Сканировать"),
                     onClick = onOpenScan,
                 )
-                AppScreen.Servers -> IconButtonCard(
-                    icon = Icons.Rounded.Add,
-                    // TalkBack name (was unnamed).
-                    contentDescription = uiText("添加节点", "Add node", "Добавить узел"),
-                    onClick = onOpenImport,
-                    tint = AccentContentColor,
-                    background = Primary,
-                )
+                AppScreen.Servers -> {
+                    // Subscriptions entry (FlClash Profiles is an
+                    // always-visible top-level tab): a neutral button
+                    // left of the green "+", one tap, always visible.
+                    // Chosen over a "+" menu because a menu would demote
+                    // the add action behind an extra tap; the "+" stays
+                    // the rightmost, primary action.
+                    IconButtonCard(
+                        icon = Icons.Rounded.Inventory2,
+                        contentDescription = uiText("订阅管理", "Subscriptions", "Подписки"),
+                        onClick = onOpenSubscriptions,
+                    )
+                    IconButtonCard(
+                        icon = Icons.Rounded.Add,
+                        // TalkBack name (was unnamed).
+                        contentDescription = uiText("添加节点", "Add node", "Добавить узел"),
+                        onClick = onOpenImport,
+                        tint = AccentContentColor,
+                        background = Primary,
+                    )
+                }
                 else -> Unit
             }
         }
