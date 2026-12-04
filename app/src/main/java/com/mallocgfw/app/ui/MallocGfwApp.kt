@@ -20,7 +20,6 @@ import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionLayout
 import androidx.compose.animation.SharedTransitionScope
-import androidx.compose.animation.rememberSharedContentState
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -179,7 +178,7 @@ internal fun Modifier.sharedElementOrSelf(
     if (key == null || scope == null || visibilityScope == null) return this
     val state = scope.rememberSharedContentState(key = key)
     return with(scope) {
-        sharedElement(state = state, animatedVisibilityScope = visibilityScope)
+        sharedElement(sharedContentState = state, animatedVisibilityScope = visibilityScope)
     }
 }
 
@@ -350,6 +349,10 @@ fun MallocGfwApp(
     val ruleUpdateInFlight = remember { mutableStateMapOf<String, Boolean>() }
     val subscriptionRefreshInFlight = remember { mutableStateMapOf<String, Boolean>() }
     var preloadedDefaultServerSections by remember { mutableStateOf<List<ServerSection>>(emptyList()) }
+    // Loading gate for the nodes screen: false until the first async warm
+    // lands, so the screen never flashes its empty state first. The screen
+    // agent reads this as serversLoading = !serverSectionsWarmed.
+    var serverSectionsWarmed by remember { mutableStateOf(false) }
     var serverPreloadRevision by remember { mutableIntStateOf(0) }
 
     fun warmServerSections() {
@@ -367,6 +370,7 @@ fun MallocGfwApp(
             }
             if (serverPreloadRevision == revision) {
                 preloadedDefaultServerSections = warmed
+                serverSectionsWarmed = true
             }
         }
     }
@@ -1022,9 +1026,12 @@ fun MallocGfwApp(
         }
     }
 
-    /** A group with no state yet (e.g. after restoring a backup): open only if it holds the node in use. */
-    fun isServerGroupExpanded(groupId: String): Boolean = expandedGroups[groupId]
-        ?: (groupId == (servers.firstOrNull { it.id == selectedServerId }?.groupId ?: ImportParser.LOCAL_GROUP_ID))
+    /** A group with no explicit state yet is expanded: a beginner sees the
+     * nodes immediately instead of a row of closed headers. Collapsing is
+     * one tap and is remembered in [expandedGroups] until the group is
+     * removed or a backup is restored (which clears the map, so a fresh
+     * state shows everything again). */
+    fun isServerGroupExpanded(groupId: String): Boolean = expandedGroups[groupId] ?: true
 
     fun onBack() {
         if (screen == AppScreen.Launch || screen == AppScreen.Onboarding) return
@@ -2889,10 +2896,13 @@ LaunchedEffect(Unit) {
                             downloadGroupId = downloadGroupId,
                             downloadProgress = downloadGroupProgress,
                             speedTestSizeMb = appSettings.speedTestSizeMb,
+                            onSpeedTestSizeChange = { size -> AppController.edit { StateOps.setSpeedTestOptions(it, size, appSettings.speedTestServer) } },
+                            onClearTestResults = { AppController.edit { StateOps.clearTestResults(it) } },
+                            serversLoading = !serverSectionsWarmed,
                             onTestGroupDownload = ::testGroupDownload,
                             onStopGroupDownload = ::stopGroupDownload,
                             // P3 merge wiring: threads the shared-transition scopes into
-                            // ServersScreen -> GroupSectionCard -> ServerCard ("servers"
+                            // ServersScreen -> GroupSectionRows -> ServerCard ("servers"
                             // prefix matches nodeDetailSharedPrefix on the detail side).
                             sharedTransitionScope = this@SharedTransitionLayout,
                             animatedVisibilityScope = this@AnimatedContent,
@@ -3004,6 +3014,10 @@ LaunchedEffect(Unit) {
                             onEditLocalNode = { selectedServer?.id?.let(::openLocalNodeEditor) },
                             onDeleteNode = ::removeServerNode,
                             onDeleteGroup = ::removeSubscriptionGroup,
+                            onToggleFavorite = { id ->
+                                AppController.edit { StateOps.toggleFavorite(it, id) }
+                                warmServerSections()
+                            },
                             sharedTransitionScope = this@SharedTransitionLayout,
                             animatedVisibilityScope = this@AnimatedContent,
                             sharedKeyPrefix = nodeDetailSharedPrefix,

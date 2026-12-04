@@ -864,6 +864,19 @@ object StateOps {
             },
         )
 
+    /**
+     * Clears every saved test result (latency + download) for all servers,
+     * backing the speed-test dialog's red "清除已保存的结果" action
+     * (Hiddify pattern 2). Only the four measurement fields reset;
+     * favorite, stable, groups and everything else are untouched.
+     */
+    fun clearTestResults(state: PersistedAppState): PersistedAppState =
+        state.copy(
+            servers = state.servers.map {
+                it.copy(latencyMs = 0, latencyTestedAtMs = 0, downloadBps = 0, downloadTestedAtMs = 0)
+            },
+        )
+
     fun setAutoSelect(state: PersistedAppState, settings: com.mallocgfw.app.model.AutoSelectSettings): PersistedAppState =
         state.copy(settings = state.settings.copy(autoSelect = settings.normalized()))
 

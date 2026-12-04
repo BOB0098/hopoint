@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.stickyHeader
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
@@ -33,12 +36,16 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
@@ -49,7 +56,10 @@ import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.ui.draw.clip
 import androidx.compose.animation.core.Animatable
@@ -79,13 +89,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import com.mallocgfw.app.model.ConnectionStatus
 import com.mallocgfw.app.model.ProxyMode
@@ -102,6 +115,18 @@ import com.mallocgfw.app.ui.theme.TextSecondary
 import com.mallocgfw.app.xray.NodeLatencyTester
 import com.mallocgfw.app.xray.VpnRuntimeSnapshot
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * Tabular figures for values that change (better-typography: "Tabular
+ * numbers on changing values"): the connection timer, the up/down rates and
+ * latencies. Every digit keeps one width, so a ticking timer or a changing
+ * rate never shoves the text beside it. The face is the system default
+ * (Roboto carries "tnum"); where a face lacks it this is a harmless no-op.
+ * Applied through Text's `style` parameter — the explicit fontSize /
+ * fontWeight arguments still win, only fontFeatureSettings comes from here.
+ */
+private val TabularNumbers = TextStyle(fontFeatureSettings = "tnum")
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -200,13 +225,17 @@ internal fun HomeScreen(
     val connected = connectionStatus == ConnectionStatus.Connected ||
         connectionStatus == ConnectionStatus.Disconnecting
 
+    // Groups are 24.dp apart (better-layout: "Group with space, not
+    // lines" — the gap between groups is at least 2x the 12.dp gap within
+    // one), so the hero, the speed card and the node card read as three
+    // separate groups instead of one continuous stack.
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(padding),
         state = listState,
         contentPadding = mainScreenPadding(),
-        verticalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item(key = "home-connect") {
             ConnectHero(
@@ -267,6 +296,8 @@ internal fun HomeScreen(
             }
         }
         item(key = "home-current-node-card") {
+            // Intra-group 8.dp (label to card) against the 24.dp between
+            // groups: the label belongs to this card, the gaps say so.
             Column(
                 modifier = Modifier.animateItem(placementSpec = spring(stiffness = Spring.StiffnessMediumLow)),
                 verticalArrangement = Arrangement.spacedBy(Spacing.Medium),
@@ -330,20 +361,29 @@ private fun ConnectHero(
         null
     }
     val accent = Primary
+    // The hero is a compact control now, not a poster: the circle was
+    // 212.dp on a 360.dp phone (hero block 318.dp tall, ~45% of the first
+    // viewport) and the node card sat below the fold. The block is now
+    // 220.dp (12 top + 136 circle + 8 + 36 title + 4 + 20 subtitle + 4
+    // bottom), 98.dp shorter, so the node card is reachable without
+    // scrolling on a normal phone. Density, not cramming: the 24.dp group
+    // gaps around it stay.
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = Spacing.XXXLarge, bottom = Spacing.Small),
+            .padding(top = Spacing.Large, bottom = Spacing.TightGap),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // The hero scales with the available width (adaptive §1): full
-        // size on phones, shrunk on a 320.dp-wide screen instead of
-        // crowding the first viewport. 160/212 is kept as a fraction.
+        // The hero scales with the available width (adaptive: "Hold
+        // structure until it breaks"): 40% of the width, capped at 136.dp,
+        // so at 320.dp it is 128.dp instead of clipping or crowding the
+        // first viewport. All inner geometry is a fraction of heroSize, so
+        // the glow, rings, face and icon shrink in proportion.
         BoxWithConstraints(
             modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            val heroSize = minOf(maxWidth * 0.62f, 212.dp)
+            val heroSize = minOf(maxWidth * 0.40f, 136.dp)
             val heroScale = heroSize / 212.dp
             Box(
                 modifier = Modifier
@@ -428,7 +468,7 @@ private fun ConnectHero(
             fontSize = TypeScale.Hero,
             lineHeight = TypeScale.HeroLine,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(top = Spacing.XLarge),
+            modifier = Modifier.padding(top = Spacing.Medium),
         )
         ConnectionSubtitle(
             connectionStatus = connectionStatus,
@@ -473,6 +513,7 @@ private fun ConnectionSubtitle(
         color = TextSecondary,
         fontSize = TypeScale.Body,
         lineHeight = TypeScale.BodyLine,
+        style = TabularNumbers,
         modifier = Modifier.padding(top = Spacing.XSmall),
     )
 }
@@ -531,7 +572,7 @@ private fun HomeStatsCard(
                 subtitle = downloadSubtitle,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(end = Spacing.XLarge),
+                    .padding(end = Spacing.Medium),
             )
             Box(
                 modifier = Modifier
@@ -546,7 +587,7 @@ private fun HomeStatsCard(
                 subtitle = uploadSubtitle,
                 modifier = Modifier
                     .weight(1f)
-                    .padding(start = Spacing.XLarge),
+                    .padding(start = Spacing.Medium),
             )
             // P3-A: the retest control is a real spinner only while a
             // latency test is actually in flight (latencyTesting); the
@@ -587,12 +628,20 @@ private fun StatCell(
             Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(IconSize.Small))
             Eyebrow(label)
         }
+        // The rate is the card's metric, not another 17.sp label: 20.sp Bold
+        // (better-typography: "Type scale with semantic names" + "Heading
+        // sizes descend" — status title 30 Bold, rate 20 Bold, node name 16
+        // Bold, section label 13 SemiBold, caption 12). 23.sp was measured
+        // first and rejected: "44.0 KB/s" is ~103.dp at 23.sp and the cell
+        // is only ~96.dp wide at 320.dp, so it would ellipsize; at 20.sp
+        // it is ~90.dp and fits. Tabular figures keep it from jittering.
         Text(
             text = value,
             color = TextPrimary,
-            fontSize = TypeScale.CardTitle,
-            lineHeight = TypeScale.CardTitleLine,
-            fontWeight = FontWeight.SemiBold,
+            fontSize = TypeScale.SectionTitle,
+            lineHeight = TypeScale.SectionTitleLine,
+            fontWeight = FontWeight.Bold,
+            style = TabularNumbers,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 2.dp),
@@ -634,13 +683,22 @@ private fun CurrentNodeCard(
             )
             return@GroupedCard
         }
+        // The name column is the flex child (better-layout: "Truncated
+        // value needs a way back" + "Order by importance"): it already had
+        // weight(1f) with the latency + chevron trailing, but the fixed
+        // siblings crowded it — 16.dp side padding, 12.dp gaps, a 40.dp
+        // avatar left ~149.dp for the name on a 360.dp phone, so names
+        // truncated to "VLESS-1…". Padding 12, gaps 8 and a 36.dp avatar
+        // hand the name ~173.dp (+24.dp, +16%). The row still opens the
+        // node list, and the detail view still shows the full name — that
+        // is the way back for the truncated value.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(onClick = onOpenServers)
-                .padding(horizontal = Spacing.XLarge, vertical = Spacing.ContentPadding),
+                .padding(horizontal = Spacing.ContentPadding, vertical = Spacing.Medium),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.ItemGap),
         ) {
             // P3-A: avatar + name are the shared pair with the detail
             // header (keys "node-avatar-<prefix>-<id>" / "node-<prefix>-<id>").
@@ -653,7 +711,7 @@ private fun CurrentNodeCard(
                     animatedVisibilityScope = animatedVisibilityScope,
                 ),
             ) {
-                NodeAvatar(server = server)
+                NodeAvatar(server = server, size = 36.dp)
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
@@ -664,7 +722,7 @@ private fun CurrentNodeCard(
                     color = TextPrimary,
                     fontSize = TypeScale.ListTitle,
                     lineHeight = TypeScale.ListTitleLine,
-                    fontWeight = FontWeight.SemiBold,
+                    fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.sharedElementOrSelf(
@@ -738,11 +796,15 @@ private fun NodeQuickAction(
         // Decorative: the action text beside it is the accessible name.
         Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(IconSize.Small))
         Spacer(modifier = Modifier.width(Spacing.Small))
+        // 13.sp Medium read as a caption, not an action — the three actions
+        // are the card's controls (better-typography: body text starts at
+        // 16.sp; 15.sp is this scale's body step and keeps all three labels
+        // on one line). The row already clears the 48.dp touch target.
         Text(
             text = uiText(text),
             color = TextPrimary,
-            fontSize = TypeScale.Meta,
-            lineHeight = TypeScale.MetaLine,
+            fontSize = TypeScale.Body,
+            lineHeight = TypeScale.BodyLine,
             fontWeight = FontWeight.Medium,
         )
     }
@@ -781,15 +843,24 @@ internal fun NodeAvatar(server: ServerNode, size: androidx.compose.ui.unit.Dp = 
     }
 }
 
-/** Latency coloured by quality: green < 200ms, amber < 500ms, red beyond. */
+/**
+ * Latency coloured by quality (peer-research tiers, Hiddify/FlClash):
+ * green < 800ms, amber < 1500ms, red beyond. The old <400/<1000 cutoffs
+ * are superseded by the research.
+ */
 @Composable
-internal fun LatencyText(latencyMs: Int, testing: Boolean = false) {
+internal fun LatencyText(
+    latencyMs: Int,
+    testing: Boolean = false,
+    fontSize: TextUnit = TypeScale.Meta,
+    lineHeight: TextUnit = TypeScale.MetaLine,
+) {
     val color = when {
         testing || latencyMs <= 0 -> TextSecondary
         // A real request through the node (handshake included), not a bare
         // TCP connect: a good node is a few hundred milliseconds.
-        latencyMs < 400 -> Success
-        latencyMs < 1000 -> Warning
+        latencyMs < 800 -> Success
+        latencyMs < 1500 -> Warning
         else -> Error
     }
     Text(
@@ -799,9 +870,10 @@ internal fun LatencyText(latencyMs: Int, testing: Boolean = false) {
             else -> "--"
         },
         color = color,
-        fontSize = TypeScale.Meta,
-        lineHeight = TypeScale.MetaLine,
+        fontSize = fontSize,
+        lineHeight = lineHeight,
         fontWeight = FontWeight.SemiBold,
+        style = TabularNumbers,
         maxLines = 1,
     )
 }
@@ -814,6 +886,10 @@ internal fun ServersScreen(
     sections: List<ServerSection>,
     isGroupExpanded: (String) -> Boolean,
     selectedServerId: String,
+    // Legacy five-chip filter ("all"/"asia"/"latency"/"favorites"/"fast"):
+    // sections already reflect it, and the chips are gone, so in practice
+    // this is always "all". Kept for call-site compatibility
+    // (MallocGfwApp passes it).
     filter: String,
     search: String,
     onFilterChange: (String) -> Unit,
@@ -821,10 +897,15 @@ internal fun ServersScreen(
     onSelectServer: (String) -> Unit,
     onOpenServerDetail: (String) -> Unit,
     onToggleGroup: (String) -> Unit,
+    // Retained for call-site compatibility: the new ServerCard has no row
+    // long-press anymore — favourite lives on the detail screen.
     onToggleFavorite: (String) -> Unit,
     latencyTestingIds: Set<String>,
     onTestLatency: (String) -> Unit,
     onTestGroupLatency: (List<String>) -> Unit,
+    // Retained for call-site compatibility: node delete lives on the
+    // detail screen now (the old row offered it via the card's delete
+    // action, which the new ServerCard removes).
     onDeleteServer: (String) -> Unit,
     onDeleteSubscriptionGroup: (String) -> Unit,
     refreshingGroupIds: Set<String>,
@@ -840,6 +921,10 @@ internal fun ServersScreen(
     onStopGroupDownload: () -> Unit,
     /** Nodes hidden because the bundled core can't run them (saved by an older build). */
     unsupportedCount: Int = 0,
+    /** True until the first warmServerSections() lands (MallocGfwApp). */
+    serversLoading: Boolean = false,
+    onSpeedTestSizeChange: (Int) -> Unit = {},
+    onClearTestResults: (() -> Unit)? = null,
     // P3 merge wiring: shared-transition scopes + key prefix ("servers"), null from any
     // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -848,62 +933,425 @@ internal fun ServersScreen(
 ) {
     // Dialog targets survive rotation: only the ids are saved, the
     // objects are resolved back from the current sections (scan 1.13).
-    var pendingDeleteServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDeleteGroupId by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingDownloadGroupId by rememberSaveable { mutableStateOf<String?>(null) }
-    val pendingDeleteServer = sections.flatMap { it.servers }.firstOrNull { it.id == pendingDeleteServerId }
     val pendingDeleteGroup = sections.map { it.group }.firstOrNull { it.id == pendingDeleteGroupId }
-    val pendingDownloadSection = sections.firstOrNull { it.group.id == pendingDownloadGroupId }
 
+    // ---- Status header: every number from real state (no fabricated counts) ----
+    // sections arrive already filtered by the search text (groupedServers in
+    // UiFormatting.kt) and by the legacy filter (normally "all"), so the
+    // header describes the working set the list shows.
+    val allNodes = remember(sections) { sections.flatMap { it.servers } }
+    val hiddenCount = remember(sections) { sections.sumOf { it.hiddenUnsupportedNodeCount } }
+    val totalCount = allNodes.size + hiddenCount
+    // setNodeLatencies stamps latencyTestedAtMs on every attempt (success or
+    // failure): tested = stamped, available = a latency came back,
+    // unavailable = stamped but no latency, untested = never stamped.
+    val testedCount = remember(allNodes) { allNodes.count { it.latencyTestedAtMs > 0L } }
+    val availableCount = remember(allNodes) { allNodes.count { it.latencyMs > 0 } }
+    val unavailableCount = testedCount - availableCount
+    val untestedCount = allNodes.size - testedCount
+    val fastestLatency = remember(allNodes) { allNodes.mapNotNull { it.latencyMs.takeIf { ms -> ms > 0 } }.minOrNull() }
+    val testingCount = latencyTestingIds.size
+
+    // ---- Local controls: one tap each, survive rotation ----
+    var fastestN by rememberSaveable { mutableStateOf<Int?>(null) }
+    var regionFilter by rememberSaveable { mutableStateOf<String?>(null) }
+    var sortKey by rememberSaveable { mutableStateOf("latency") }
+    var favoritesOnly by rememberSaveable { mutableStateOf(false) }
+    var showSpeedTestDialog by rememberSaveable { mutableStateOf(false) }
+    var speedTestDialogGroupId by rememberSaveable { mutableStateOf<String?>(null) }
+    var fastestMenuOpen by remember { mutableStateOf(false) }
+    var regionMenuOpen by remember { mutableStateOf(false) }
+    var sortMenuOpen by remember { mutableStateOf(false) }
+
+    // Hiddify pin (research pattern 7): the just-tapped node keeps its
+    // displayed index inside its section while latency results arrive and
+    // re-sort around it. Cleared whenever the user explicitly changes the
+    // sort or any filter (including the search text).
+    var pinnedNodeId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pinnedIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+    LaunchedEffect(sortKey, fastestN, regionFilter, favoritesOnly, search) {
+        pinnedNodeId = null
+        pinnedIndex = null
+    }
+
+    val regionOptions = remember(allNodes) {
+        allNodes.groupingBy { regionKeyOf(it) }.eachCount().toList().sortedBy { it.first }
+    }
+    // The fastest-N control promises the N fastest overall, so it is
+    // applied globally before the rows are split back into sections.
+    val filteredNodeIds = remember(allNodes, fastestN, regionFilter, favoritesOnly) {
+        var list = allNodes
+        if (favoritesOnly) list = list.filter { it.favorite }
+        regionFilter?.let { region -> list = list.filter { regionKeyOf(it) == region } }
+        fastestN?.let { n ->
+            // Only nodes with a measured latency can rank: untested nodes
+            // are not in the fastest N — switch back to 全部 to see them.
+            list = list.filter { it.latencyMs > 0 }.sortedBy { it.latencyMs }.take(n)
+        }
+        list.map { it.id }.toSet()
+    }
+    // Visible rows per section, in display order. Sorting is per section:
+    // "默认" keeps the subscription order the sections arrived in.
+    val visibleBySection = remember(sections, filteredNodeIds, sortKey, pinnedNodeId, pinnedIndex) {
+        sections.associate { section ->
+            section.group.id to sortSectionNodes(
+                nodes = section.servers.filter { it.id in filteredNodeIds },
+                sortKey = sortKey,
+                pinnedNodeId = pinnedNodeId,
+                pinnedIndex = pinnedIndex,
+            )
+        }
+    }
+    val visibleTotal = remember(visibleBySection) { visibleBySection.values.sumOf { it.size } }
+    // The default sort is latency, so a changed sort counts as filtering.
+    val filtersActive = fastestN != null || regionFilter != null || favoritesOnly || sortKey != "latency"
+    val clearAllFilters: () -> Unit = {
+        fastestN = null
+        regionFilter = null
+        favoritesOnly = false
+        // Back to the initial sort (latency), not the draft's "default":
+        // the draft defaulted to subscription order, this page to latency.
+        sortKey = "latency"
+        pinnedNodeId = null
+        pinnedIndex = null
+        onSearchChange("")
+    }
+    val sortLabel = when (sortKey) {
+        "name" -> uiText("按名称", "By name", "По имени")
+        "latency" -> uiText("按延迟", "By latency", "По задержке")
+        else -> uiText("默认", "Default", "По умолчанию")
+    }
+
+    // Which conditional items are shown (in this fixed order): the loading
+    // gate replaces the empty state, never both (research pattern 8).
+    val showLoading = serversLoading && sections.isEmpty()
+    val showEmpty = !showLoading && allNodes.isEmpty() && search.isBlank() && filter == "all"
+    // No-match covers the search case too: search is applied upstream, so
+    // a search that matches nothing leaves allNodes empty — the draft's
+    // literal condition (visible empty + allNodes non-empty) would show a
+    // blank list there instead.
+    val showNoMatch = !showLoading && !showEmpty && visibleTotal == 0 &&
+        (search.isNotBlank() || filtersActive || filter != "all")
+    val showUnsupported = unsupportedCount > 0
+    val showCount = allNodes.isNotEmpty()
+    // Sections whose rows survive the local filters. A group that is
+    // genuinely empty still shows (so it can be refreshed, deleted or
+    // added to); a group emptied only by the filters hides, so the list
+    // never shows a row of empty headers under an active filter.
+    val displayedSections = remember(sections, visibleBySection, filtersActive, search) {
+        sections.filter { section ->
+            val visible = visibleBySection[section.group.id].orEmpty()
+            visible.isNotEmpty() || (!filtersActive && search.isBlank())
+        }
+    }
+    // Nodes the speed-test dialog runs on: the scoped group's visible
+    // rows when opened from a section header menu, else all visible rows.
+    val speedTestNodes = remember(visibleBySection, speedTestDialogGroupId) {
+        val groupId = speedTestDialogGroupId
+        if (groupId != null) visibleBySection[groupId].orEmpty() else visibleBySection.values.flatten()
+    }
+
+    val listScope = rememberCoroutineScope()
+    fun locateGroup(groupId: String) {
+        val sectionIndex = displayedSections.indexOfFirst { it.group.id == groupId }
+        if (sectionIndex < 0) return
+        if (!isGroupExpanded(groupId)) onToggleGroup(groupId)
+        // The rows item always exists (collapsed = zero height), so the
+        // header index below is stable across expand/collapse — no need to
+        // wait for the expand recomposition before scrolling.
+        listScope.launch {
+            listState.scrollToItem(
+                serversSectionHeaderIndex(
+                    sectionIndex = sectionIndex,
+                    showLoading = showLoading,
+                    showEmpty = showEmpty,
+                    showUnsupported = showUnsupported,
+                    showCount = showCount,
+                    showNoMatch = showNoMatch,
+                ),
+            )
+        }
+    }
+    // Records the tapped row's displayed index for the pin (research
+    // pattern 7). Set before the select/detail action runs.
+    fun pinRow(visible: List<ServerNode>, id: String) {
+        pinnedNodeId = id
+        pinnedIndex = visible.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+    }
+
+    // The list itself is dense (4.dp between rows); the header, the
+    // auto-select row and the controls each carry a 20.dp bottom pad so
+    // the gap between those groups is the 24.dp section gap
+    // (better-layout: "Group with space, not lines" — 2x the 12.dp
+    // gaps inside a group; here 20.dp pad + 4.dp arrangement = 24.dp).
+    // Each section's rows item carries the same 20.dp bottom pad, so the
+    // gap between sections is 24.dp too.
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(padding),
         state = listState,
         contentPadding = mainScreenPadding(),
-        verticalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XSmall),
     ) {
-        item(key = "servers-auto-select") {
-            AutoSelectCard(settings = autoSelect, onOpen = onOpenAutoSelect)
-        }
-        item(key = "servers-search") {
-            SearchField(search = search, placeholder = "搜索节点", onValueChange = onSearchChange)
-        }
-        item(key = "servers-filter") {
-            FilterRow(
-                filter = filter,
-                onFilterChange = onFilterChange,
+        item(key = "servers-status") {
+            NodesStatusHeader(
+                testedCount = testedCount,
+                totalCount = totalCount,
+                availableCount = availableCount,
+                unavailableCount = unavailableCount,
+                untestedCount = untestedCount,
+                fastestLatencyMs = fastestLatency,
+                testingCount = testingCount,
+                downloadProgress = downloadProgress.takeIf { downloadGroupId != null },
+                onStopDownload = onStopGroupDownload,
+                onOpenSpeedTest = {
+                    speedTestDialogGroupId = null
+                    showSpeedTestDialog = true
+                },
+                speedTestEnabled = allNodes.isNotEmpty(),
+                modifier = Modifier.padding(bottom = Spacing.XXLarge),
             )
         }
-        if (sections.isEmpty() && search.isBlank() && filter == "all") {
+        // Auto-select is one setting row, not a card competing with the
+        // list: a bare ListRow (its title already sits on the shared
+        // 32.dp text axis — 16.dp list padding + 16.dp row padding —
+        // the same axis as the card text above it).
+        item(key = "servers-auto-select") {
+            ListRow(
+                title = uiText("自动选择节点", "Auto-select node", "Автовыбор узла"),
+                value = if (autoSelect.enabled) uiText("已启用", "On", "Вкл.") else uiText("关闭", "Off", "Выкл."),
+                valueColor = if (autoSelect.enabled) Success else TextSecondary,
+                icon = Icons.Rounded.AutoAwesome,
+                onClick = onOpenAutoSelect,
+                modifier = Modifier.padding(bottom = Spacing.XXLarge),
+            )
+        }
+        // Search + the three one-tap controls are one control group:
+        // 8.dp between the controls inside it, 24.dp to the list below.
+        // No source dropdown: the FlClash sections replace it. No
+        // five-chip FilterRow either (it stays in CommonComponents.kt,
+        // unused by this screen now).
+        item(key = "servers-search-controls") {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(Spacing.ItemGap),
+                modifier = Modifier.padding(bottom = Spacing.XXLarge),
+            ) {
+                SearchField(search = search, placeholder = "搜索节点", onValueChange = onSearchChange)
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
+                ) {
+                    Box {
+                        NodesDropdownControl(
+                            label = fastestN?.let { uiText("最快 $it 个", "Fastest $it", "Быстрые: $it") } ?: uiText("最快", "Fastest", "Мин. задержка"),
+                            active = fastestN != null,
+                            onClick = { fastestMenuOpen = true },
+                        )
+                        DropdownMenu(expanded = fastestMenuOpen, onDismissRequest = { fastestMenuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text(uiText("全部", "All", "Все")) },
+                                leadingIcon = if (fastestN == null) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, tint = Primary) }
+                                } else {
+                                    null
+                                },
+                                onClick = { fastestN = null; fastestMenuOpen = false },
+                            )
+                            listOf(10, 20, 50).forEach { n ->
+                                DropdownMenuItem(
+                                    text = { Text(uiText("最快 $n 个", "Fastest $n", "Быстрые: $n")) },
+                                    leadingIcon = if (fastestN == n) {
+                                        { Icon(Icons.Rounded.Check, contentDescription = null, tint = Primary) }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = { fastestN = n; fastestMenuOpen = false },
+                                )
+                            }
+                        }
+                    }
+                    Box {
+                        NodesDropdownControl(
+                            label = regionFilter ?: uiText("地区", "Region", "Регион"),
+                            active = regionFilter != null,
+                            onClick = { regionMenuOpen = true },
+                        )
+                        DropdownMenu(expanded = regionMenuOpen, onDismissRequest = { regionMenuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text(uiText("全部地区", "All regions", "Все регионы")) },
+                                leadingIcon = if (regionFilter == null) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, tint = Primary) }
+                                } else {
+                                    null
+                                },
+                                onClick = { regionFilter = null; regionMenuOpen = false },
+                            )
+                            regionOptions.forEach { (region, count) ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "$region ($count)",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    leadingIcon = if (regionFilter == region) {
+                                        { Icon(Icons.Rounded.Check, contentDescription = null, tint = Primary) }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = { regionFilter = region; regionMenuOpen = false },
+                                )
+                            }
+                        }
+                    }
+                    Box {
+                        NodesDropdownControl(
+                            label = "${uiText("排序", "Sort", "Сортировка")}：$sortLabel",
+                            active = sortKey != "latency",
+                            onClick = { sortMenuOpen = true },
+                        )
+                        DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                            listOf(
+                                "default" to uiText("默认", "Default", "По умолчанию"),
+                                "name" to uiText("按名称", "By name", "По имени"),
+                                "latency" to uiText("按延迟", "By latency", "По задержке"),
+                            ).forEach { (key, label) ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = label,
+                                            color = if (sortKey == key) Primary else TextPrimary,
+                                            fontWeight = if (sortKey == key) FontWeight.Bold else FontWeight.Medium,
+                                        )
+                                    },
+                                    leadingIcon = if (sortKey == key) {
+                                        { Icon(Icons.Rounded.Check, contentDescription = null, tint = Primary) }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = { sortKey = key; sortMenuOpen = false },
+                                )
+                            }
+                        }
+                    }
+                    ChoiceChip(
+                        text = uiText("收藏", "Favourites", "Избранное"),
+                        selected = favoritesOnly,
+                        onClick = { favoritesOnly = !favoritesOnly },
+                    )
+                }
+            }
+        }
+        if (showLoading) {
+            item(key = "servers-loading") {
+                // Loading gate (research pattern 8, MikuRay's
+                // hasLoadedData): sections have not arrived yet — show a
+                // spinner and never flash the empty state.
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = Spacing.XXLarge),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.Medium, Alignment.CenterHorizontally),
+                ) {
+                    CircularProgressIndicator(color = Primary)
+                    Text(
+                        text = uiText("加载中…", "Loading…", "Загрузка…"),
+                        color = TextSecondary,
+                        fontSize = TypeScale.Body,
+                        lineHeight = TypeScale.BodyLine,
+                    )
+                }
+            }
+        }
+        if (showEmpty) {
             item(key = "servers-empty") {
-                SurfaceCard {
-                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.TightGap)) {
-                        Text(
-                            text = uiText("暂无节点", "No nodes yet", "Пока нет узлов"),
-                            color = TextPrimary,
-                            fontSize = TypeScale.CardTitle,
-                            lineHeight = TypeScale.CardTitleLine,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = uiText(
-                                "导入订阅或手动添加节点后，这里会列出全部线路。",
-                                "Import a subscription or add a node manually and it will show up here.",
-                                "Импортируйте подписку или добавьте узел вручную — он появится здесь.",
-                            ),
-                            color = TextSecondary,
-                            fontSize = TypeScale.Meta,
-                            lineHeight = TypeScale.MetaLine,
-                        )
+                SurfaceCard(
+                    contentArrangement = Arrangement.spacedBy(Spacing.Large),
+                    modifier = Modifier.padding(bottom = Spacing.XXLarge),
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(Radius.MediumShape)
+                                .background(Primary.copy(alpha = if (IsLightTheme) 0.12f else 0.20f)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Dns,
+                                contentDescription = null,
+                                tint = Primary,
+                                modifier = Modifier.size(IconSize.Standard),
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(Spacing.TightGap),
+                        ) {
+                            Text(
+                                text = uiText("暂无节点", "No nodes yet", "Пока нет узлов"),
+                                color = TextPrimary,
+                                fontSize = TypeScale.CardTitle,
+                                lineHeight = TypeScale.CardTitleLine,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = uiText(
+                                    "导入订阅或手动添加节点后，这里会列出全部线路。",
+                                    "Import a subscription or add a node manually and it will show up here.",
+                                    "Импортируйте подписку или добавьте узел вручную — он появится здесь.",
+                                ),
+                                color = TextSecondary,
+                                fontSize = TypeScale.Meta,
+                                lineHeight = TypeScale.MetaLine,
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = TouchTarget.Min)
+                            .clip(Radius.MediumShape)
+                            .background(Primary)
+                            .clickable(onClick = onCreateLocalNode)
+                            .padding(vertical = Spacing.Medium),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = AccentContentColor,
+                                modifier = Modifier.size(IconSize.Small),
+                            )
+                            Text(
+                                text = uiText("新建节点", "Add a node", "Добавить узел"),
+                                color = AccentContentColor,
+                                fontSize = TypeScale.Body,
+                                lineHeight = TypeScale.BodyLine,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
             }
         }
-        if (unsupportedCount > 0) {
+        if (showUnsupported) {
             item(key = "servers-unsupported") {
                 // Said out loud: these nodes exist, are kept, and can't run here.
-                SurfaceCard {
+                SurfaceCard(
+                    modifier = Modifier.padding(bottom = Spacing.XXLarge),
+                ) {
                     Text(
                         text = uiText(
                             "$unsupportedCount 个节点因协议不受支持已隐藏（多为旧版本保存的 SSR / TUIC 等）。节点数据保留，未删除。",
@@ -917,58 +1365,143 @@ internal fun ServersScreen(
                 }
             }
         }
-        items(sections, key = { it.group.id }) { section ->
-            GroupSectionCard(
-                section = section,
-                expanded = isGroupExpanded(section.group.id),
-                selectedServerId = selectedServerId,
-                onToggleGroup = { onToggleGroup(section.group.id) },
-                onSelectServer = onSelectServer,
-                onOpenServerDetail = onOpenServerDetail,
-                onToggleFavorite = onToggleFavorite,
-                latencyTestingIds = latencyTestingIds,
-                onTestLatency = onTestLatency,
-                onTestGroupLatency = onTestGroupLatency,
-                onDeleteServer = { pendingDeleteServerId = it.id },
-                onDeleteGroup = { pendingDeleteGroupId = it.id },
-                refreshing = refreshingGroupIds.contains(section.group.id),
-                onRefreshGroup = { onRefreshSubscriptionGroup(section.group.id) },
-                onCreateLocalNode = onCreateLocalNode,
-                downloadTestingIds = downloadTestingIds,
-                downloadProgress = downloadProgress.takeIf { downloadGroupId == section.group.id },
-                onTestGroupDownload = { pendingDownloadGroupId = section.group.id },
-                onStopGroupDownload = onStopGroupDownload,
-                sharedTransitionScope = sharedTransitionScope,
-                animatedVisibilityScope = animatedVisibilityScope,
-                sharedKeyPrefix = sharedKeyPrefix,
-            )
+        if (showCount) {
+            item(key = "servers-count") {
+                Text(
+                    text = buildString {
+                        append(uiText("共 $visibleTotal 个节点", "$visibleTotal nodes", "Узлов: $visibleTotal"))
+                        if (filtersActive) append(" · ${uiText("已筛选", "Filtered", "С фильтром")}")
+                    },
+                    color = TextSecondary,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                    style = TabularNumbers,
+                    modifier = Modifier.padding(
+                        start = Spacing.TightGap,
+                        bottom = Spacing.Medium,
+                    ),
+                )
+            }
+        }
+        if (showNoMatch) {
+            item(key = "servers-empty-filter") {
+                SurfaceCard(
+                    contentArrangement = Arrangement.spacedBy(Spacing.Large),
+                ) {
+                    Text(
+                        text = uiText("没有匹配的节点", "No matching nodes", "Подходящих узлов нет"),
+                        color = TextPrimary,
+                        fontSize = TypeScale.CardTitle,
+                        lineHeight = TypeScale.CardTitleLine,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = uiText(
+                            "换个关键词，或清除筛选再试。",
+                            "Try a different keyword, or clear the filters.",
+                            "Попробуйте другой запрос или сбросьте фильтры.",
+                        ),
+                        color = TextSecondary,
+                        fontSize = TypeScale.Meta,
+                        lineHeight = TypeScale.MetaLine,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = TouchTarget.Min)
+                            .clip(Radius.MediumShape)
+                            .background(SurfaceLow)
+                            .clickable(onClick = clearAllFilters)
+                            .padding(vertical = Spacing.Medium),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = uiText("清除筛选", "Clear filters", "Сбросить фильтры"),
+                            color = Primary,
+                            fontSize = TypeScale.Body,
+                            lineHeight = TypeScale.BodyLine,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+        // FlClash collapsible sections (research pattern 3): one
+        // stickyHeader + one rows item per section, groups flat (no
+        // nesting). The header gets no animateItem; the rows item glides
+        // with the P3 placement spring.
+        displayedSections.forEach { section ->
+            val visible = visibleBySection[section.group.id].orEmpty()
+            val expanded = isGroupExpanded(section.group.id)
+            stickyHeader(key = "servers-group-header-${section.group.id}") {
+                GroupSectionHeader(
+                    section = section,
+                    expanded = expanded,
+                    selectedServerId = selectedServerId,
+                    latencyTestingIds = latencyTestingIds,
+                    refreshing = refreshingGroupIds.contains(section.group.id),
+                    downloadProgress = downloadProgress.takeIf { downloadGroupId == section.group.id },
+                    onToggleGroup = { onToggleGroup(section.group.id) },
+                    onLocateGroup = { locateGroup(section.group.id) },
+                    onTestGroupLatency = { onTestGroupLatency(section.servers.map { it.id }) },
+                    onOpenSpeedTest = {
+                        speedTestDialogGroupId = section.group.id
+                        showSpeedTestDialog = true
+                    },
+                    onStopGroupDownload = onStopGroupDownload,
+                    onRefreshGroup = { onRefreshSubscriptionGroup(section.group.id) },
+                    onDeleteGroup = { pendingDeleteGroupId = it.id },
+                    onCreateLocalNode = onCreateLocalNode,
+                )
+            }
+            item(key = "servers-group-rows-${section.group.id}") {
+                GroupSectionRows(
+                    section = section,
+                    servers = visible,
+                    expanded = expanded,
+                    selectedServerId = selectedServerId,
+                    latencyTestingIds = latencyTestingIds,
+                    onSelectServer = { id ->
+                        pinRow(visible, id)
+                        onSelectServer(id)
+                    },
+                    onOpenServerDetail = { id ->
+                        pinRow(visible, id)
+                        onOpenServerDetail(id)
+                    },
+                    onTestLatency = onTestLatency,
+                    downloadTestingIds = downloadTestingIds,
+                    sharedTransitionScope = sharedTransitionScope,
+                    animatedVisibilityScope = animatedVisibilityScope,
+                    sharedKeyPrefix = sharedKeyPrefix,
+                    modifier = Modifier
+                        .animateItem(
+                            placementSpec = motionSpring(),
+                            fadeInSpec = motionSpec(MotionDuration.Card),
+                            fadeOutSpec = motionSpec(
+                                MotionDuration.Card * MotionDuration.ExitRatioNumerator / MotionDuration.ExitRatioDenominator,
+                                MotionEasing.Exit,
+                            ),
+                        )
+                        .padding(bottom = Spacing.XXLarge),
+                )
+            }
         }
     }
 
-    pendingDeleteServer?.let { server ->
-        ConfirmDeleteDialog(
-            title = "删除节点",
-            message = uiText(
-                "确认删除本地节点“${server.name}”？删除后需要重新导入才能恢复。",
-                "Delete local node \"${server.name}\"? You will need to import it again to restore it.", "Удалить локальный узел «${server.name}»? Чтобы восстановить его, понадобится импортировать заново.",
-            ),
-            confirmText = "删除",
-            onConfirm = {
-                onDeleteServer(server.id)
-                pendingDeleteServerId = null
-            },
-            onDismiss = { pendingDeleteServerId = null },
-        )
-    }
-
-    pendingDownloadSection?.let { section ->
-        GroupDownloadDialog(
-            section = section,
+    if (showSpeedTestDialog) {
+        NodesSpeedTestDialog(
+            nodes = speedTestNodes,
             sizeMb = speedTestSizeMb,
-            onDismiss = { pendingDownloadGroupId = null },
-            onStart = { ids ->
-                pendingDownloadGroupId = null
-                onTestGroupDownload(section.group.id, ids)
+            onSizeChange = onSpeedTestSizeChange,
+            onClearResults = onClearTestResults,
+            onTestLatency = onTestGroupLatency,
+            onTestDownload = onTestGroupDownload,
+            // Also clears the group scope, so the next open from the
+            // status header tests all visible nodes again.
+            onDismiss = {
+                showSpeedTestDialog = false
+                speedTestDialogGroupId = null
             },
         )
     }
@@ -988,6 +1521,256 @@ internal fun ServersScreen(
             onDismiss = { pendingDeleteGroupId = null },
         )
     }
+}
+
+/**
+ * Sorts one section's visible rows. "default" keeps the subscription order
+ * the sections arrived in; "name" is alphabetical; "latency" puts
+ * untested nodes (latencyMs <= 0) last. A pinned node (just tapped) is
+ * moved back to its recorded display index, so latency results re-sort
+ * around it instead of flinging it away (Hiddify pin, research pattern 7).
+ */
+private fun sortSectionNodes(
+    nodes: List<ServerNode>,
+    sortKey: String,
+    pinnedNodeId: String?,
+    pinnedIndex: Int?,
+): List<ServerNode> {
+    var list = when (sortKey) {
+        "name" -> nodes.sortedBy { it.name.lowercase() }
+        "latency" -> nodes.sortedWith(compareBy({ it.latencyMs <= 0 }, { it.latencyMs }))
+        else -> nodes
+    }
+    if (pinnedNodeId != null && pinnedIndex != null) {
+        val current = list.indexOfFirst { it.id == pinnedNodeId }
+        if (current >= 0 && current != pinnedIndex) {
+            val mutable = list.toMutableList()
+            val node = mutable.removeAt(current)
+            mutable.add(pinnedIndex.coerceIn(0, mutable.size), node)
+            list = mutable
+        }
+    }
+    return list
+}
+
+/**
+ * Lazy-list index of a section's sticky header, as a pure function of
+ * which conditional items are shown — locate() scrolls to exactly this.
+ *
+ * Item order (fixed): 0 status header, 1 auto-select row, 2 search +
+ * controls, then one slot each for loading / empty / unsupported /
+ * count / no-match (only when shown), then 2 items per displayed
+ * section: header + rows. So header(sectionIndex) =
+ * 3 + (conditional items shown) + sectionIndex * 2.
+ */
+private fun serversSectionHeaderIndex(
+    sectionIndex: Int,
+    showLoading: Boolean,
+    showEmpty: Boolean,
+    showUnsupported: Boolean,
+    showCount: Boolean,
+    showNoMatch: Boolean,
+): Int {
+    var index = 3
+    if (showLoading) index++
+    if (showEmpty) index++
+    if (showUnsupported) index++
+    if (showCount) index++
+    if (showNoMatch) index++
+    return index + sectionIndex * 2
+}
+
+/**
+ * Status summary at the top of the nodes page (Hiddify model): tested /
+ * total with a progress bar, available / unavailable / untested counts,
+ * fastest latency, live test progress, and the speed-test entry.
+ * Every number comes from the caller's state — nothing is fabricated.
+ * Deliberately no mode chip: Hiddify's KeepTop card carries a run-mode
+ * chip ("最快 N 个" / "全部" / "手动选的"), but Hopoint has no keep-top
+ * run mode — the fastest-N choice lives in the toolbar dropdown below,
+ * so a chip here would imply a second, competing setting.
+ */
+@Composable
+private fun NodesStatusHeader(
+    testedCount: Int,
+    totalCount: Int,
+    availableCount: Int,
+    unavailableCount: Int,
+    untestedCount: Int,
+    fastestLatencyMs: Int?,
+    testingCount: Int,
+    downloadProgress: String?,
+    onStopDownload: () -> Unit,
+    onOpenSpeedTest: () -> Unit,
+    speedTestEnabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    SurfaceCard(
+        contentArrangement = Arrangement.spacedBy(Spacing.Medium),
+        modifier = modifier,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(Spacing.TightGap),
+            ) {
+                Text(
+                    text = uiText("已测 $testedCount / 共 $totalCount", "Tested $testedCount / $totalCount", "Проверено: $testedCount из $totalCount"),
+                    color = TextPrimary,
+                    fontSize = TypeScale.SectionTitle,
+                    lineHeight = TypeScale.SectionTitleLine,
+                    fontWeight = FontWeight.Bold,
+                    style = TabularNumbers,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = buildString {
+                        append(uiText("可用 $availableCount", "Available $availableCount", "Доступно: $availableCount"))
+                        append(" · ")
+                        append(uiText("不可用 $unavailableCount", "Unavailable $unavailableCount", "Недоступно: $unavailableCount"))
+                        append(" · ")
+                        append(uiText("未测 $untestedCount", "Untested $untestedCount", "Не проверено: $untestedCount"))
+                        fastestLatencyMs?.let { append(" · ${uiText("最快", "Fastest", "Мин. задержка")} $it ms") }
+                    },
+                    color = TextSecondary,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                    style = TabularNumbers,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            // The speed-test entry: one tap, always at the top — Hiddify's
+            // floating test button, docked in the header instead of buried
+            // in a per-group menu.
+            Box(
+                modifier = Modifier
+                    .heightIn(min = TouchTarget.Min)
+                    .clip(Radius.MediumShape)
+                    .background(if (speedTestEnabled) Primary else SurfaceLow)
+                    .clickable(enabled = speedTestEnabled, onClick = onOpenSpeedTest)
+                    .padding(horizontal = Spacing.XLarge, vertical = Spacing.Medium),
+                contentAlignment = Alignment.Center,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Speed,
+                        contentDescription = null,
+                        tint = if (speedTestEnabled) AccentContentColor else TextSecondary,
+                        modifier = Modifier.size(IconSize.Small),
+                    )
+                    Text(
+                        text = uiText("测速", "Test", "Проверить"),
+                        color = if (speedTestEnabled) AccentContentColor else TextSecondary,
+                        fontSize = TypeScale.Body,
+                        lineHeight = TypeScale.BodyLine,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        LinearProgressIndicator(
+            progress = { if (totalCount > 0) testedCount.toFloat() / totalCount else 0f },
+            modifier = Modifier.fillMaxWidth(),
+            color = Primary,
+            trackColor = SurfaceLow,
+        )
+        if (testingCount > 0) {
+            Text(
+                text = uiText("测速中 $testingCount 个…", "Testing $testingCount…", "Проверка: $testingCount…"),
+                color = Primary,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                fontWeight = FontWeight.SemiBold,
+                style = TabularNumbers,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        if (downloadProgress != null) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
+            ) {
+                Text(
+                    text = uiText("下载测速 $downloadProgress", "Download test $downloadProgress", "Проверка загрузки $downloadProgress"),
+                    color = Primary,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                    fontWeight = FontWeight.SemiBold,
+                    style = TabularNumbers,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = uiText("停止", "Stop", "Стоп"),
+                    color = Error,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .heightIn(min = TouchTarget.Min)
+                        .clickable(onClick = onStopDownload)
+                        .padding(horizontal = Spacing.Medium, vertical = Spacing.Medium),
+                )
+            }
+        }
+    }
+}
+
+/** One dropdown control in the nodes toolbar: current value + caret, 48.dp tall. */
+@Composable
+private fun NodesDropdownControl(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .heightIn(min = TouchTarget.Min)
+            .clip(Radius.MediumShape)
+            .background(if (active) Primary.copy(alpha = if (IsLightTheme) 0.10f else 0.20f) else SurfaceTone)
+            .clickable(onClick = onClick)
+            .padding(horizontal = Spacing.Large, vertical = Spacing.Medium),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.TightGap),
+        ) {
+            Text(
+                text = label,
+                color = if (active) Primary else TextPrimary,
+                fontSize = TypeScale.Body,
+                lineHeight = TypeScale.BodyLine,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 160.dp),
+            )
+            Icon(
+                imageVector = Icons.Rounded.ExpandMore,
+                contentDescription = null,
+                tint = if (active) Primary else TextSecondary,
+                modifier = Modifier.size(IconSize.Small),
+            )
+        }
+    }
+}
+
+/** Region bucket for the filter: the stored import-time region, or "未标注". */
+private fun regionKeyOf(node: ServerNode): String {
+    val region = node.region.trim()
+    return if (region.isBlank() || region == "未知" || region == "未标注") "未标注" else region
 }
 
 @OptIn(ExperimentalSharedTransitionApi::class)
@@ -1013,6 +1796,8 @@ internal fun NodeDetailScreen(
     onEditLocalNode: () -> Unit,
     onDeleteNode: (String) -> Unit,
     onDeleteGroup: (String) -> Unit,
+    /** Visible favourite toggle (research: no hidden long-press gestures). Null until wired at the call site. */
+    onToggleFavorite: ((String) -> Unit)? = null,
     onTestDownload: () -> Unit = {},
     downloadTesting: Boolean = false,
     // P3-A: shared-transition scopes + key prefix captured when the detail
@@ -1275,6 +2060,26 @@ internal fun NodeDetailScreen(
                 },
             )
         }
+        // Favourite is a labelled row with text, not an icon-only mystery
+        // (and not a hidden long-press on the list row, which the new
+        // ServerCard no longer offers): the row names the action and shows
+        // the current state. Shown only once the call site wires the toggle.
+        if (server != null && onToggleFavorite != null) {
+            item(key = "detail-favorite") {
+                GroupedCard {
+                    ListRow(
+                        title = uiText("收藏节点", "Favourite node", "В избранное"),
+                        subtitle = uiText("收藏后可在节点页用“收藏”筛选快速找到它", "Find it fast with the Favourites filter on the nodes page", "Быстрый поиск через фильтр «Избранное» на странице узлов"),
+                        value = if (server.favorite) uiText("已收藏", "Favourited", "В избранном") else uiText("未收藏", "Not favourited", "Не в избранном"),
+                        valueColor = if (server.favorite) Primary else TextSecondary,
+                        icon = Icons.Rounded.Star,
+                        iconTint = if (server.favorite) Primary else TextSecondary,
+                        showChevron = false,
+                        onClick = { onToggleFavorite.invoke(server.id) },
+                    )
+                }
+            }
+        }
         if (server != null) {
             item(key = "detail-download") {
                 CompactOutlinedActionButton(
@@ -1446,73 +2251,6 @@ internal fun PreProxyNodePickerScreen(
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-/** Which nodes of a group to download-test: all, the lowest-latency ten, or the favourites. */
-@Composable
-private fun GroupDownloadDialog(
-    section: ServerSection,
-    sizeMb: Int,
-    onDismiss: () -> Unit,
-    onStart: (List<String>) -> Unit,
-) {
-    val all = section.servers
-    val byLatency = all.filter { it.latencyMs > 0 && it.stable }.sortedBy { it.latencyMs }.take(10)
-    val favorites = all.filter { it.favorite }
-    // Dialog choice survives rotation (scan 1.13).
-    var choice by rememberSaveable { mutableStateOf(if (all.size > 10 && byLatency.isNotEmpty()) "top" else "all") }
-    val chosen = when (choice) {
-        "top" -> byLatency
-        "favorites" -> favorites
-        else -> all
-    }
-    ChoiceDialogFrame(
-        icon = Icons.Rounded.Speed,
-        title = uiText("测下载速度", "Test download speed", "Проверить загрузку"),
-        subtitle = uiText(
-            "依次经每个节点下载测试文件，每个最多 $sizeMb MB、约 10 秒。",
-            "Downloads a test file through each node in turn: at most $sizeMb MB and about 10 s each.",
-            "По очереди качает тестовый файл через каждый узел: до $sizeMb МБ и ~10 с на узел.",
-        ),
-        note = uiText(
-            "最多用掉约 ${chosen.size * sizeMb} MB 流量，用时约 ${(chosen.size * 12 + 59) / 60} 分钟。当前版本不支持的节点会跳过。",
-            "Uses up to about ${chosen.size * sizeMb} MB and takes about ${(chosen.size * 12 + 59) / 60} min. Nodes run by the compatibility core are skipped.",
-            "До ~${chosen.size * sizeMb} МБ трафика и ~${(chosen.size * 12 + 59) / 60} мин. Узлы ядра совместимости пропускаются.",
-        ),
-        canSave = chosen.isNotEmpty(),
-        saveText = uiText("开始测速", "Start", "Начать"),
-        onDismiss = onDismiss,
-        onSave = { onStart(chosen.map { it.id }) },
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            ChoiceOptionCard(
-                icon = Icons.Rounded.Speed,
-                title = uiText("全部 ${all.size} 个", "All ${all.size}", "Все ${all.size}"),
-                subtitle = uiText("这个分组里显示的全部节点", "Every node shown in this group", "Все показанные узлы группы"),
-                selected = choice == "all",
-                onClick = { choice = "all" },
-            )
-            if (byLatency.isNotEmpty() && all.size > byLatency.size) {
-                ChoiceOptionCard(
-                    icon = Icons.Rounded.Speed,
-                    title = uiText("延迟最低的 ${byLatency.size} 个", "Lowest-latency ${byLatency.size}", "${byLatency.size} с мин. задержкой"),
-                    subtitle = uiText("按最近的延迟结果挑选，省流量", "By the latest latency results; saves data", "По последним задержкам; экономит трафик"),
-                    selected = choice == "top",
-                    badge = uiText("推荐", "Recommended", "Рекомендуется"),
-                    onClick = { choice = "top" },
-                )
-            }
-            if (favorites.isNotEmpty() && favorites.size < all.size) {
-                ChoiceOptionCard(
-                    icon = Icons.Rounded.Star,
-                    title = uiText("收藏的 ${favorites.size} 个", "${favorites.size} favourites", "Избранные: ${favorites.size}"),
-                    subtitle = uiText("只测收藏的节点", "Only the favourite nodes", "Только избранные узлы"),
-                    selected = choice == "favorites",
-                    onClick = { choice = "favorites" },
-                )
             }
         }
     }

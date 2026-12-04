@@ -1,9 +1,7 @@
 package com.mallocgfw.app.ui
 
-import android.graphics.BitmapFactory
-import android.graphics.drawable.Icon
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,11 +25,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddCircle
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Star
-import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Favorite
@@ -42,6 +37,7 @@ import androidx.compose.animation.ExperimentalSharedTransitionApi
 import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.NightlightRound
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Security
@@ -64,18 +60,16 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.mallocgfw.app.R
 import com.mallocgfw.app.model.AppScreen
 import com.mallocgfw.app.model.ConnectionStatus
 import com.mallocgfw.app.model.MainTab
@@ -93,7 +87,6 @@ import com.mallocgfw.app.ui.theme.Surface as SurfaceTone
 import com.mallocgfw.app.ui.theme.SurfaceLow
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
-import com.mallocgfw.app.ui.theme.Warning
 import com.mallocgfw.app.xray.NodeLatencyTester
 import java.util.Locale
 
@@ -161,11 +154,16 @@ private val TabBarBottomMargin = Spacing.Medium
  * The selected-row highlight (P0 L3). One computation for the concept;
  * the LiquidGlassTabBar lens keeps its own stronger fill because it
  * sits over a live glass backdrop, not a flat row — see the note there.
+ * Alphas are the strongest tint under which the latency tiers still
+ * pass the 3:1 large-text bar on the selected row: light 8% (Success
+ * 3.06 / Warning 3.10 / Error 3.57), dark 16% (7.42 / 7.25 / 4.61).
+ * At 12% light the Success tier fell to 2.92:1. The name stays
+ * TextPrimary Bold on it (16.56:1 light, 11.45:1 dark).
  * TODO(P1): promote to UiTokens.SelectedRowBackgroundColor (UiTokens.kt
  * is P1-owned; this batch cannot add the token).
  */
 internal val SelectedRowBackgroundColor: Color
-    get() = Primary.copy(alpha = if (IsLightTheme) 0.06f else 0.12f)
+    get() = Primary.copy(alpha = if (IsLightTheme) 0.08f else 0.16f)
 
 /** Import lives behind the "+" on the Nodes tab, so it highlights Nodes. */
 private val VisibleTabs = listOf(
@@ -200,7 +198,11 @@ private fun FloatingTabBar(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(start = Spacing.XXLarge, end = Spacing.XXLarge, bottom = TabBarBottomMargin),
+            // 16dp, not 20dp: the pill's edges sit on the shared page
+            // margin (better-layout, "Align to shared edges" +
+            // "Inset buttons from the edges"), so the bar lines up with
+            // the cards and titles above it. Pill grows 8dp wider.
+            .padding(start = Spacing.XLarge, end = Spacing.XLarge, bottom = TabBarBottomMargin),
     )
 }
 
@@ -282,18 +284,10 @@ internal fun MainTopBar(
             IconButtonCard(icon = Icons.AutoMirrored.Rounded.ArrowBack, onClick = onBack)
             Spacer(modifier = Modifier.width(Spacing.ContentPadding))
         }
-        if (screen == AppScreen.Home) {
-            Image(
-                painter = painterResource(R.drawable.ic_launcher_foreground),
-                // Decorative: the brand title beside it carries the meaning.
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                // No scale(): the mark renders at its asset size inside
-                // the slot, so it cannot paint over the title.
-                modifier = Modifier.size(IconSize.Large),
-            )
-            Spacer(modifier = Modifier.width(Spacing.Small))
-        }
+        // No brand mark here: Home used to carry a 30dp launcher icon plus
+        // a 6dp gap, so its title started at x=52 while the other three
+        // tabs start at x=16 (better-layout, "Align to shared edges").
+        // The brand name itself is the title, so nothing is lost.
         Text(
             title,
             color = TextPrimary,
@@ -377,6 +371,16 @@ internal fun AppTopBar(
     )
 }
 
+/**
+ * Display-only staleness rule for a row's latency (research pattern 6):
+ * a measured latency older than this is shown faded with a moon icon,
+ * never as if it were fresh. No engine freshness window exists for
+ * display, and AutoSelect's window is tied to its check-interval setting
+ * (AutoSelect.kt: freshMs comes from checkIntervalMinutes), so 24h is the
+ * stable, explainable rule. The row is the only place that needs it.
+ */
+internal const val NodeLatencyStaleAfterMs = 24L * 60L * 60L * 1000L
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun ServerCard(
@@ -384,18 +388,13 @@ internal fun ServerCard(
     selected: Boolean,
     latencyTesting: Boolean,
     onClick: () -> Unit,
-    onOpenDetail: () -> Unit,
-    onToggleFavorite: () -> Unit,
     onTestLatency: () -> Unit,
-    onDelete: (() -> Unit)? = null,
     downloadTesting: Boolean = false,
     // P3-A: shared-transition scopes + key prefix ("servers"), null until
     // the caller threads them through. See sharedElementOrSelf in
-    // MallocGfwApp.kt. NOTE: ServerCard is only rendered by GroupSectionCard
-    // (ServerGroupComponents.kt, workstream B's file), which does not yet
-    // pass these through from ServersScreen — until that one-line
-    // pass-through lands, the Servers-row side of the pair stays inert and
-    // only the Home-card side animates. The detail side is already wired.
+    // MallocGfwApp.kt. ServerCard is rendered by GroupSectionRows
+    // (ServerGroupComponents.kt), which passes these through from
+    // ServersScreen, so the Servers-row side of the pair animates.
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     sharedKeyPrefix: String? = null,
@@ -406,34 +405,67 @@ internal fun ServerCard(
     val flag = leadingFlagEmoji(server.name)
     // The avatar already shows a leading flag; don't repeat it in the name.
     val displayName = flag?.let { server.name.removePrefix(it).trimStart() }?.ifBlank { null } ?: server.name
+    // Subtitle order (research pattern 5: safety label first, then
+    // protocol, then status words): 不安全 → protocol → region → 收藏 →
+    // 前置/备用. Region only when known and not already obvious from a
+    // flag in the name.
     val subtitle = buildList {
+        // Plaintext transport, in words (see isPlaintextTransport below).
+        if (isPlaintextTransport(server)) add(uiText("不安全"))
         server.protocol.takeIf { it.isNotBlank() }?.let { add(protocolDisplayName(it)) }
-        // Region only when known and not already obvious from a flag in the name.
         server.region.takeIf { it.isNotBlank() && it != "未标注" && flag == null }?.let { add(uiText(it)) }
+        // Favourite is a word in the subtitle now, not a row icon.
+        if (server.favorite) add(uiText("收藏"))
         if (highlightedPreProxy) add(uiText("前置"))
         if (fallbackConfigured) add(uiText(if (fallbackUnsupported) "备用不可用" else "备用"))
     }.joinToString(" · ")
+    // Stale when a measurement exists but is older than the display rule
+    // above. latencyTestedAtMs == 0 (never stamped, e.g. a legacy save)
+    // counts as stale: its age is unknown, so it must not read as fresh.
+    val isStaleLatency = server.latencyMs > 0 &&
+        System.currentTimeMillis() - server.latencyTestedAtMs > NodeLatencyStaleAfterMs
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            // Hiddify fixes the row at 72dp; Hopoint uses a minimum so a
+            // 2-line name grows the row instead of clipping — the
+            // deviation is deliberate (better-layout, "Plan for growth
+            // and clipping").
+            .heightIn(min = 72.dp)
+            .clip(Radius.LargeShape)
             .background(if (selected) SelectedRowBackgroundColor else Color.Transparent)
+            // Selected is unmistakable three ways, not one faint tint:
+            // filled background + 1.dp Primary border + check avatar
+            // (better-accessibility 1.4.1: never colour alone). The name
+            // stays TextPrimary Bold — Primary text on the tint fails
+            // 4.5:1 in light (3.01:1 measured), so it is not used.
+            .border(
+                width = 1.dp,
+                color = if (selected) Primary else Color.Transparent,
+                shape = Radius.LargeShape,
+            )
             .clickable(onClick = onClick)
-            .padding(start = Spacing.XLarge, end = Spacing.ContentPadding, top = Spacing.ContentPadding, bottom = Spacing.ContentPadding),
+            .semantics { this.selected = selected }
+            .padding(start = Spacing.ContentPadding, end = Spacing.ContentPadding, top = Spacing.Medium, bottom = Spacing.Medium),
         verticalAlignment = Alignment.CenterVertically,
+        // 12.dp, not 8.dp, between the row's children: the avatar is
+        // 40.dp now and the latency column is capped at 88.dp, so the
+        // name column keeps its width from the two-line wrap instead
+        // of the gaps (better-layout, "Plan for growth and clipping").
         horizontalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
     ) {
         if (selected) {
             Box(
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(40.dp)
                     .clip(CircleShape)
                     .background(Primary),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
                     Icons.Rounded.Check,
-                    // Decorative: the selected background and primary name
-                    // already mark the row as selected.
+                    // Decorative: the selected background, border and
+                    // bold name already mark the row as selected.
                     contentDescription = null,
                     tint = AccentContentColor,
                     modifier = Modifier.size(IconSize.Standard),
@@ -450,17 +482,21 @@ internal fun ServerCard(
                     animatedVisibilityScope = animatedVisibilityScope,
                 ),
             ) {
-                NodeAvatar(server = server, size = 32.dp)
+                NodeAvatar(server = server, size = 40.dp)
             }
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = displayName,
-                color = if (selected) Primary else TextPrimary,
-                fontSize = TypeScale.Body,
-                lineHeight = TypeScale.BodyLine,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
+                color = TextPrimary,
+                fontSize = TypeScale.ListTitle,
+                lineHeight = TypeScale.ListTitleLine,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                // Two lines, not one: a long name wraps instead of
+                // cutting its identifying tail to "TROJAN-…" — the way
+                // back for a still-long name is the detail screen,
+                // which shows the full name.
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
                 // P3-A: name side of the shared pair ("node-<prefix>-<id>").
                 modifier = Modifier.sharedElementOrSelf(
@@ -473,11 +509,11 @@ internal fun ServerCard(
                 Text(
                     text = subtitle,
                     color = TextSecondary,
-                    fontSize = TypeScale.Tiny,
-                    lineHeight = TypeScale.TinyLine,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 1.dp),
+                    modifier = Modifier.padding(top = 2.dp),
                 )
             }
         }
@@ -486,12 +522,82 @@ internal fun ServerCard(
                 .clip(Radius.SmallShape)
                 .clickable(onClick = onTestLatency)
                 .heightIn(min = TouchTarget.Min)
-                .widthIn(min = TouchTarget.Min)
-                .padding(horizontal = Spacing.Small, vertical = Spacing.Small),
+                // Cap: the widest honest values ("9999 ms" at
+                // SectionTitle, "12.5 MB/s" at Tiny) plus the 16.dp
+                // padding fit in 88.dp. Anything wider would squeeze
+                // the node name, so it ellipsizes inside the cap
+                // instead of growing.
+                .widthIn(min = TouchTarget.Min, max = 88.dp)
+                .padding(horizontal = Spacing.Medium, vertical = Spacing.Small),
             contentAlignment = Alignment.Center,
         ) {
+            // Latency states (research patterns 4 and 6): never blank.
+            // Testing shows LatencyText's "…" — in progress is honest.
+            // Fresh shows the number; stale keeps the last number faded
+            // with a moon; untested shows a bolt + "待测速" (the user's
+            // 2026-12-04 11:12 wording, never "--"); failed shows a red
+            // "失败". Every state taps through to onTestLatency — the
+            // whole trailing box is the tap target (min 48.dp).
             Column(horizontalAlignment = Alignment.End) {
-                LatencyText(latencyMs = server.latencyMs, testing = latencyTesting)
+                when {
+                    latencyTesting -> LatencyText(
+                        latencyMs = server.latencyMs,
+                        testing = true,
+                        fontSize = TypeScale.SectionTitle,
+                        lineHeight = TypeScale.SectionTitleLine,
+                    )
+                    server.latencyMs > 0 && !isStaleLatency -> LatencyText(
+                        latencyMs = server.latencyMs,
+                        fontSize = TypeScale.SectionTitle,
+                        lineHeight = TypeScale.SectionTitleLine,
+                    )
+                    server.latencyMs > 0 -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.XSmall),
+                    ) {
+                        // Hiddify resting state: keep the last latency
+                        // at 0.55 alpha + a moon icon beside it.
+                        Box(modifier = Modifier.alpha(0.55f)) {
+                            LatencyText(
+                                latencyMs = server.latencyMs,
+                                fontSize = TypeScale.SectionTitle,
+                                lineHeight = TypeScale.SectionTitleLine,
+                            )
+                        }
+                        Icon(
+                            Icons.Rounded.NightlightRound,
+                            // Decorative: the faded number is the
+                            // information; the moon only marks it stale.
+                            contentDescription = null,
+                            tint = TextSecondary,
+                            modifier = Modifier.size(IconSize.Small),
+                        )
+                    }
+                    server.latencyTestedAtMs > 0L -> Text(
+                        text = uiText("失败", "Failed", "Ошибка"),
+                        color = Error,
+                        fontSize = TypeScale.Meta,
+                        lineHeight = TypeScale.MetaLine,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                    )
+                    else -> {
+                        Icon(
+                            Icons.Rounded.Bolt,
+                            contentDescription = uiText("测速", "Test latency", "Проверить"),
+                            tint = Primary,
+                            modifier = Modifier.size(IconSize.Standard),
+                        )
+                        Text(
+                            text = uiText("待测速", "Not tested yet", "Не проверено"),
+                            color = TextSecondary,
+                            fontSize = TypeScale.Meta,
+                            lineHeight = TypeScale.MetaLine,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
+                    }
+                }
                 // The last download test, under the latency.
                 when {
                     downloadTesting -> DownloadSpeedText(null, testing = true)
@@ -499,21 +605,19 @@ internal fun ServerCard(
                 }
             }
         }
-        CompactIconAction(
-            icon = if (server.favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder,
-            tint = if (server.favorite) Warning else TextSecondary.copy(alpha = 0.7f),
-            onClick = onToggleFavorite,
-        )
-        // Opens the node's detail page (no menu behind it), so it reads as a way in.
-        CompactIconAction(
-            icon = Icons.Rounded.ChevronRight,
-            tint = TextSecondary.copy(alpha = 0.7f),
-            onClick = onOpenDetail,
-        )
-        if (onDelete != null) {
-            CompactIconAction(icon = Icons.Rounded.Delete, tint = Error, onClick = onDelete)
-        }
     }
+}
+
+/**
+ * True only for a transport with no encryption of its own without TLS:
+ * VLESS and Trojan send plaintext when [ServerNode.security] is none.
+ * Shadowsocks, VMess ("auto"), Hysteria2 and the rest encrypt at the
+ * protocol layer, so their "NONE" is not "not secure" and gets no label.
+ */
+internal fun isPlaintextTransport(server: ServerNode): Boolean {
+    val protocol = server.protocol.trim().uppercase(Locale.ROOT)
+    if (protocol != "VLESS" && protocol != "TROJAN") return false
+    return server.security.trim().uppercase(Locale.ROOT) in setOf("", "NONE")
 }
 
 /** A download test result: the speed, "failed", or "testing…". */
@@ -529,6 +633,12 @@ internal fun DownloadSpeedText(bytesPerSecond: Long?, testing: Boolean = false) 
         fontSize = TypeScale.Tiny,
         lineHeight = TypeScale.TinyLine,
         maxLines = 1,
+        // Tabular digits (better-typography, "Tabular numbers on
+        // changing values"): the speed re-renders as it is measured,
+        // and proportional digits would jitter the column width.
+        // Ellipsis pairs with the 88dp cap on the latency column.
+        overflow = TextOverflow.Ellipsis,
+        style = TextStyle(fontFeatureSettings = "tnum"),
     )
 }
 

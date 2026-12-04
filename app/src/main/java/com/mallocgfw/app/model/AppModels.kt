@@ -490,7 +490,10 @@ data class AppSettings(
     val autoSelect: AutoSelectSettings = AutoSelectSettings(),
 )
 
-const val DEFAULT_SPEED_TEST_SIZE_MB = 10
+/** First-run default: 5 MB ranks download speed fine (each node is capped
+ * at ~10 s anyway) at half the data cost of the old 10 MB; the dialog and
+ * Settings still offer up to 100 MB. */
+const val DEFAULT_SPEED_TEST_SIZE_MB = 5
 val SpeedTestSizeOptionsMb = listOf(5, 10, 25, 50, 100)
 
 object SpeedTestServers {
