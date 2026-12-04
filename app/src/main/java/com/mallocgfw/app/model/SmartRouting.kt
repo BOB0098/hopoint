@@ -156,10 +156,15 @@ object SmartRouting {
             switchLines = switchLines,
             alwaysOnLines = alwaysOnLines,
             dormantNote = if (globalMode) {
+                // D10: the DNS switch is not a rule switch — changing DNS
+                // reconnects the VPN at once (updateDnsSettings) and
+                // applies in global mode too, so the note must not claim
+                // it waits for rule mode. Matches the footnote below the
+                // preview ("DNS 改动会立即重连一次").
                 Triple(
-                    "全局代理已开：下面的开关在切回规则模式后才生效。",
-                    "Global proxy is on: the switches below only take effect back in rule mode.",
-                    "Глобальный прокси включён: переключатели ниже вступят в силу после возврата в режим правил.",
+                    "全局代理已开：规则开关在切回规则模式后才生效；DNS 改动立即生效。",
+                    "Global proxy is on: the rule switches only take effect back in rule mode; a DNS change applies right away.",
+                    "Глобальный прокси включён: переключатели правил вступят в силу после возврата в режим правил; смена DNS применяется сразу.",
                 )
             } else {
                 null

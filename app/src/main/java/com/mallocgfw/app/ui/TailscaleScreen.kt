@@ -14,8 +14,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -56,6 +58,10 @@ internal fun TailscaleScreen(
     onLogout: () -> Unit,
 ) {
     val authKey = settings.tailscaleAuthKey
+    // D5: logging out removes the device server-side and clears the saved
+    // key — a destructive, one-tap action until now. Confirm first, like
+    // the delete-source / restore-backup / reset-settings dialogs do.
+    var showLogoutConfirm by rememberSaveable { mutableStateOf(false) }
     // Not keyed on the saved value: every keystroke is saved, and a blank value
     // is stored as the official URL, so keying would refill the field with it
     // as soon as the user clears it to type their own server.
@@ -339,7 +345,32 @@ internal fun TailscaleScreen(
             }
         }
         item {
-            OutlinedActionButton(text = "退出并移除此设备", onClick = onLogout)
+            OutlinedActionButton(text = "退出并移除此设备", onClick = { showLogoutConfirm = true })
         }
+    }
+    if (showLogoutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLogoutConfirm = false },
+            title = { Text(uiText("退出 Tailscale 并移除此设备？", "Log out of Tailscale and remove this device?", "Выйти из Tailscale и удалить это устройство?")) },
+            text = {
+                Text(
+                    uiText(
+                        "设备将从 Tailnet 移除，须用新的密钥重新登录才能再用 Tailscale。已存的密钥也会一并清除。",
+                        "This device will be removed from the tailnet; you'll need a new key to sign in again. The saved key is cleared too.",
+                        "Устройство будет удалено из tailnet; для повторного входа понадобится новый ключ. Сохранённый ключ тоже будет удалён.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showLogoutConfirm = false; onLogout() }) {
+                    Text(uiText("退出并移除", "Log out & remove", "Выйти и удалить"), color = Error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutConfirm = false }) {
+                    Text(uiText("取消", "Cancel", "Отмена"))
+                }
+            },
+        )
     }
 }

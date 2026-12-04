@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ExpandLess
@@ -91,6 +92,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import com.mallocgfw.app.model.AutoSelectEngine
 import com.mallocgfw.app.model.ConnectionStatus
 import com.mallocgfw.app.model.ProxyMode
 import com.mallocgfw.app.model.RuleSourceItem
@@ -112,6 +114,7 @@ import com.mallocgfw.app.ui.theme.Primary
 import com.mallocgfw.app.ui.theme.Secondary
 import com.mallocgfw.app.ui.theme.SurfaceHigh
 import com.mallocgfw.app.ui.theme.TextSecondary
+import com.mallocgfw.app.xray.AutoSelectRunner
 import com.mallocgfw.app.xray.NodeLatencyTester
 import com.mallocgfw.app.xray.VpnRuntimeSnapshot
 import kotlinx.coroutines.Dispatchers
@@ -199,9 +202,18 @@ internal fun HomeScreen(
     var showQuickSettings by rememberSaveable { mutableStateOf(false) }
     var showSmartRouting by rememberSaveable { mutableStateOf(false) }
     var showConnectionHealth by rememberSaveable { mutableStateOf(false) }
-    // F5: fastest tested node in the store — the same data the nodes
-    // page sorts by; no new measurement, no new data source.
-    val fastestServer = remember(servers) { servers.filter { it.latencyMs > 0 }.minByOrNull { it.latencyMs } }
+    // A4: fastest by the same aperture pickBeforeConnect uses (fresh,
+    // stable, in the pool, runnable, unhidden) — not the raw lowest
+    // latencyMs, which could be days old or belong to a node the pool
+    // would never pick. Recomputed when the nodes or the auto-select
+    // settings change; a result that ages past the window drops out on
+    // the next recomposition. A9: the membership test is the one
+    // evaluate() uses; it reads whether the VPN is running, so
+    // connectionStatus is a remember key.
+    val context = LocalContext.current
+    val fastestServer = remember(servers, appSettings.autoSelect, connectionStatus) {
+        AutoSelectEngine.fastestFresh(servers, appSettings.autoSelect, AutoSelectRunner.usable(context))
+    }
     // TOP-1: the Smart Routing sheet reads the live rule sources so its
     // switches and preview always show the real state (also if the user
     // changed the same sources in the Rules page).
@@ -310,6 +322,10 @@ internal fun HomeScreen(
                     hint = currentRouteHint,
                     latencyTesting = latencyTesting,
                     latencyProvisional = latencyProvisional,
+                    fastestServer = fastestServer,
+                    failureFreshMs = AutoSelectEngine.freshMs(appSettings.autoSelect),
+                    autoSelectEnabled = appSettings.autoSelect.enabled,
+                    onSwitchToFastest = onSwitchToFastest,
                     onOpenImport = onOpenImport,
                     onOpenDetail = onOpenNodeDetail,
                     onOpenConnectionHealth = { showConnectionHealth = true },
@@ -778,6 +794,9 @@ private fun HomeStatsCard(
 /** Rows shown in the home live-connections card: the busiest first, so a phone with hundreds of open sockets still renders a short list. */
 private const val MAX_HOME_LIVE_CONNECTIONS = 20
 
+/** B5: a tap with no test behind it holds its card still for this long, then the pin releases. */
+private const val PIN_IDLE_TIMEOUT_MS = 5_000L
+
 /**
  * a2: live connections on Home (FlClash `ConnectionsTableCard`, connections
  * tab: source, target, protocol, rule, exit, up/down, duration — here as
@@ -786,7 +805,7 @@ private const val MAX_HOME_LIVE_CONNECTIONS = 20
  * The data is the real [ConnectionMonitor] feed, the same source the Stats
  * screen reads: cumulative bytes per connection, turned into live per-second
  * rates from consecutive snapshots ([liveConnectionRates]). The monitor only
- * runs while the VPN is up; this card only keeps it on the 1s poll while it
+ * runs while the VPN is up; this card only keeps it on the 3s poll while it
  * is composed (touch every 3s, the 6s live hold — the Stats screen's exact
  * contract), so an idle Home costs the monitor its 30s background cadence
  * and nothing more. When the VPN is off, or nothing is connected yet, the
@@ -1290,6 +1309,14 @@ private fun CurrentNodeCard(
     hint: String?,
     latencyTesting: Boolean,
     latencyProvisional: Boolean = false,
+    // §5.1.4 (Hiddify's canSwitchToFastest): the fastest known node
+    // and the switch that takes it, for the one-tap offer below.
+    // A4: how fresh a failure must be to count (the shared auto-select
+    // window); an old failure is not an offer, it is the next round's job.
+    fastestServer: ServerNode? = null,
+    failureFreshMs: Long = Long.MAX_VALUE,
+    autoSelectEnabled: Boolean = true,
+    onSwitchToFastest: ((String) -> Unit)? = null,
     onOpenImport: () -> Unit,
     onOpenDetail: () -> Unit,
     // F5: connection-health entry (Hiddify's connection_health_sheet).
@@ -1381,6 +1408,29 @@ private fun CurrentNodeCard(
                 contentDescription = null,
                 tint = TextSecondary,
                 modifier = Modifier.size(IconSize.Small),
+            )
+        }
+        // §5.1.4 (Hiddify's canSwitchToFastest): automatic selection is
+        // off, the node in use failed, and a faster node is known — offer
+        // one tap to switch to it, on the existing path
+        // (onSwitchToFastest → connectOrSwitchServer). The row only
+        // mounts when all of it holds, so it takes no space on a normal
+        // day. The "failed" test is the same one the connection-health
+        // sheet uses; the same offer lives there too. A4: both sides must
+        // be fresh — fastestServer is already filtered to fresh results,
+        // and the failure here must be inside the same window, so a
+        // days-old failure can't raise the offer.
+        if (!autoSelectEnabled && onSwitchToFastest != null && fastestServer != null &&
+            fastestServer.id != server.id && fastestServer.latencyMs > 0 &&
+            server.latencyMs <= 0 && server.latencyTestedAtMs > 0L &&
+            System.currentTimeMillis() - server.latencyTestedAtMs <= failureFreshMs
+        ) {
+            GroupDivider(startIndent = Spacing.XLarge)
+            ListRow(
+                title = uiText("用最快的", "Switch to fastest", "Перейти на самый быстрый"),
+                subtitle = fastestServer.name,
+                icon = Icons.Rounded.Bolt,
+                onClick = { onSwitchToFastest(fastestServer.id) },
             )
         }
         if (onOpenConnectionHealth != null) {
@@ -1523,6 +1573,14 @@ internal fun ServersScreen(
      * Default off keeps the screenshot tests compiling.
      */
     hideTimeoutProxies: Boolean = false,
+    /**
+     * B4: how fresh a latency result must be to rank with the fresh ones
+     * (sortSectionNodes demotes older results; the speed-test dialog's
+     * "fastest N" only counts fresh ones). The shared auto-select window
+     * from the call site; default (no window) keeps the screenshot tests
+     * compiling unchanged.
+     */
+    freshMs: Long = Long.MAX_VALUE,
     // P3 merge wiring: shared-transition scopes + key prefix ("servers"), null from any
     // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -1553,8 +1611,18 @@ internal fun ServersScreen(
     // re-sort around it. There is no sort/filter control anymore to clear
     // it with, so the pin releases when the test run ends instead, and the
     // row takes its true speed position.
-    var pinnedNodeId by rememberSaveable { mutableStateOf<String?>(null) }
-    var pinnedIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+    // B5: the pin lives for one gesture / one run (Hiddify:
+    // "Cleared by a new connection or sort"), not forever. It used to be
+    // rememberSaveable — surviving rotation, group switches and
+    // subscription refreshes, where its index is meaningless — and only
+    // released when a batch run ended, while background writers (monitor,
+    // auto-select) re-sort without ever touching bulkTestingActive. The
+    // extra releases (group change, another node selected, the pinned
+    // node's own result landing, idle timeout) live below, next to the
+    // group state they read.
+    var pinnedNodeId by remember { mutableStateOf<String?>(null) }
+    var pinnedIndex by remember { mutableStateOf<Int?>(null) }
+    var pinnedAtMs by remember { mutableStateOf(0L) }
     // The pin holds while a test run is in flight (bulkTestingActive stays
     // true until the last node of the run finishes — every id is marked
     // in-flight up front) and releases the moment the run ends, so the
@@ -1586,11 +1654,12 @@ internal fun ServersScreen(
     // refused and DNS failure all land here, exactly like FlClash's
     // single int delay, which does not distinguish them either.
     // Display filter only: sort + pin run first, unchanged.
-    val visible = remember(currentSection, pinnedNodeId, pinnedIndex, hideTimeoutProxies, selectedServerId) {
+    val visible = remember(currentSection, pinnedNodeId, pinnedIndex, hideTimeoutProxies, selectedServerId, freshMs) {
         val sorted = sortSectionNodes(
             nodes = currentSection?.servers.orEmpty(),
             pinnedNodeId = pinnedNodeId,
             pinnedIndex = pinnedIndex,
+            freshMs = freshMs,
         )
         if (!hideTimeoutProxies) {
             sorted
@@ -1610,9 +1679,15 @@ internal fun ServersScreen(
     // S8: nodes tested within 15 minutes are skipped inside
     // testGroupLatency itself — no guard is needed here, and results
     // land straight on the cards (no results panel anymore).
+    // B1 (FlClash delayTestPageGroup reads groupsProvider, never the
+    // hide-filtered visibleGroupsState): the input is the current
+    // group's FULL list, not the display-filtered `visible` — otherwise
+    // a timed-out node that the switch hides would never be re-tested
+    // and could never come back. Hide only filters rendering.
     LaunchedEffect(oneTapLatencyNonce) {
-        if (oneTapLatencyNonce > 0 && visible.isNotEmpty()) {
-            onTestGroupLatency(visible.map { it.id }, false)
+        val allIds = currentSection?.servers.orEmpty().map { it.id }
+        if (oneTapLatencyNonce > 0 && allIds.isNotEmpty()) {
+            onTestGroupLatency(allIds, false)
         }
     }
     // Per-group scroll memory (FlClash ProxiesTabView PageStorageKey):
@@ -1620,6 +1695,40 @@ internal fun ServersScreen(
     // and across rotation.
     val gridGroupId = currentSection?.group?.id.orEmpty()
     val gridState = rememberSaveable(key = "servers-grid-$gridGroupId", saver = LazyGridState.Saver) { LazyGridState() }
+
+    // B5: the rest of the pin's lifetime (Hiddify: cleared by a new
+    // connection or sort — here the equivalents are a group change and
+    // another node becoming selected). An index from another group's list
+    // is meaningless, and the pin only ever applies to the selected node.
+    // The pinned node's own result landing ends the gesture too: its
+    // position is final then, so it takes its true place while the rest
+    // keeps sorting around it. Last, an idle timeout: a tap with no test
+    // behind it must not freeze the card forever while background writes
+    // re-sort around it. (During a run the timeout stays out of the way:
+    // the run-end release above owns that case.)
+    LaunchedEffect(gridGroupId) {
+        pinnedNodeId = null
+        pinnedIndex = null
+    }
+    LaunchedEffect(selectedServerId) {
+        if (pinnedNodeId != null && selectedServerId != pinnedNodeId) {
+            pinnedNodeId = null
+            pinnedIndex = null
+        }
+    }
+    val pinnedTestedAtMs = currentSection?.servers?.firstOrNull { it.id == pinnedNodeId }?.latencyTestedAtMs
+    LaunchedEffect(pinnedNodeId, pinnedTestedAtMs) {
+        if (pinnedNodeId != null && pinnedTestedAtMs != null && pinnedTestedAtMs > pinnedAtMs) {
+            pinnedNodeId = null
+            pinnedIndex = null
+        }
+    }
+    LaunchedEffect(pinnedNodeId, bulkTestingActive) {
+        if (pinnedNodeId == null || bulkTestingActive) return@LaunchedEffect
+        delay(PIN_IDLE_TIMEOUT_MS)
+        pinnedNodeId = null
+        pinnedIndex = null
+    }
 
     // b3 (FlClash proxies.dart:169 top-bar locate icon → tab.dart:79
     // scrollToGroupSelected → common.dart:57 selectedRowOffset):
@@ -1650,6 +1759,7 @@ internal fun ServersScreen(
     fun pinRow(id: String) {
         pinnedNodeId = id
         pinnedIndex = visible.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+        pinnedAtMs = System.currentTimeMillis()
     }
 
     // The page is a fixed column now (FlClash proxies tab): the chip
@@ -1813,11 +1923,16 @@ internal fun ServersScreen(
 
     if (speedTestDialogOpen) {
         NodesSpeedTestDialog(
-            // The dialog always tests the current group's visible cards.
+            // The dialog tests the current group's FULL list (B1: same
+            // rule as the one-tap bolt above — the hide-timeout switch
+            // filters rendering only, never the test input, so a hidden
+            // timed-out node can be re-tested and come back). The dialog
+            // still only counts the nodes that will actually run.
             // Opened only from the top-bar download button; download-only
             // since 2026-12-04 (latency is the top-bar bolt's one tap).
-            nodes = visible,
+            nodes = currentSection?.servers.orEmpty(),
             sizeMb = speedTestSizeMb,
+            freshMs = freshMs,
             onSizeChange = onSpeedTestSizeChange,
             onClearResults = onClearTestResults,
             // Start dismisses the dialog (the ChoiceDialogFrame pattern:
@@ -1837,10 +1952,15 @@ internal fun ServersScreen(
 
 /**
  * Sorts one section's visible rows by measured speed — the Hiddify
- * default (ProxiesSort 延迟): tested nodes first by latency ascending,
- * then by measured download speed descending when latencies tie, then by
- * name for a stable order; untested nodes (latencyMs <= 0) last, in
- * subscription order. Only real measurements rank: there is no per-node
+ * default (ProxiesSort 延迟). Groups, in order: fresh tested nodes by
+ * latency ascending, then by measured download speed descending when
+ * latencies tie, then by name for a stable order; stale tested nodes
+ * next (same inner order — they are measurements, just old); never
+ * tested nodes after that; failed nodes (tested, latencyMs <= 0) last.
+ * The two tail groups keep subscription order: the sort is stable and
+ * the comparator returns 0 inside them, so a failed node no longer
+ * outranks a never-tested one just because it still carries an old
+ * download speed. Only real measurements rank: there is no per-node
  * upload measurement in this app (the engine has no upload test), so
  * download speed is the only speed key and nothing is fabricated. The
  * list re-sorts itself as results land, so after a speed test the
@@ -1849,20 +1969,45 @@ internal fun ServersScreen(
  * its recorded display index, so latency results re-sort around it
  * instead of flinging it away (Hiddify pin, research pattern 7); the pin
  * releases when the test run ends (ServersScreen).
+ *
+ * B4: a stale latency is demoted below fresh ones — a 3-day-old 100 ms
+ * no longer outranks a just-measured 500 ms. [freshMs] is the shared
+ * auto-select window (A3/A4), not a new one; the default (no window)
+ * keeps the old behaviour for callers that don't pass settings.
+ * B7: failed sorts after never-tested, and the tail keeps subscription
+ * order — the old comparator's downloadBps/name tie-breaks let a failed
+ * node outrank a never-tested one and said "subscription order" while
+ * doing name order.
  */
 private fun sortSectionNodes(
     nodes: List<ServerNode>,
     pinnedNodeId: String?,
     pinnedIndex: Int?,
+    nowMs: Long = System.currentTimeMillis(),
+    freshMs: Long = Long.MAX_VALUE,
 ): List<ServerNode> {
-    var list = nodes.sortedWith(
-        compareBy(
-            { it.latencyMs <= 0 },
-            { it.latencyMs },
-            { -(it.downloadBps.coerceAtLeast(0L)) },
-            { it.name.lowercase() },
-        ),
-    )
+    var list = nodes.sortedWith(Comparator { a, b ->
+        // B7 group rank: 0 fresh tested, 1 stale tested, 2 never tested,
+        // 3 failed. Inside the tested groups the old keys apply
+        // (latency, then download, then name); inside the tail groups the
+        // comparator returns 0 and the stable sort keeps subscription
+        // order.
+        fun rank(node: ServerNode): Int = when {
+            node.latencyMs > 0 && nowMs - node.latencyTestedAtMs <= freshMs -> 0
+            node.latencyMs > 0 -> 1
+            node.latencyTestedAtMs == 0L -> 2
+            else -> 3
+        }
+        val rankA = rank(a)
+        val rankB = rank(b)
+        if (rankA != rankB) return@Comparator rankA - rankB
+        if (rankA > 1) return@Comparator 0
+        val byLatency = a.latencyMs.compareTo(b.latencyMs)
+        if (byLatency != 0) return@Comparator byLatency
+        val byDownload = b.downloadBps.coerceAtLeast(0L).compareTo(a.downloadBps.coerceAtLeast(0L))
+        if (byDownload != 0) return@Comparator byDownload
+        a.name.lowercase().compareTo(b.name.lowercase())
+    })
     if (pinnedNodeId != null && pinnedIndex != null) {
         val current = list.indexOfFirst { it.id == pinnedNodeId }
         if (current >= 0 && current != pinnedIndex) {
@@ -2012,7 +2157,7 @@ internal fun NodeDetailScreen(
                     if (canSelectFallback) {
                         ListRow(
                             title = "备用节点",
-                            subtitle = fallbackUnsupportedUiMessage ?: "检测失败时自动切换",
+                            subtitle = fallbackUnsupportedUiMessage ?: "连接失败时自动切换",
                             value = if (fallbackUnsupportedMessage == null) fallbackNode?.name ?: "未设置" else "不支持",
                             icon = Icons.Rounded.SwapHoriz,
                             enabled = fallbackSelectionEnabled,
@@ -2226,7 +2371,7 @@ internal fun NodeDetailScreen(
                 GroupedCard {
                     ListRow(
                         title = uiText("收藏节点", "Favourite node", "В избранное"),
-                        subtitle = uiText("收藏后可在节点页用“收藏”筛选快速找到它", "Find it fast with the Favourites filter on the nodes page", "Быстрый поиск через фильтр «Избранное» на странице узлов"),
+                        subtitle = uiText("自动选择里打开“只用收藏的节点”后，只在收藏里选最优", "With “Favourites only” on in Auto-select, only favourited nodes are picked", "С включённым «Только избранные» в автовыборе выбираются только избранные узлы"),
                         value = if (server.favorite) uiText("已收藏", "Favourited", "В избранном") else uiText("未收藏", "Not favourited", "Не в избранном"),
                         valueColor = if (server.favorite) Primary else TextSecondary,
                         icon = Icons.Rounded.Star,
@@ -2314,6 +2459,7 @@ internal fun PreProxyNodePickerScreen(
     group: ServerGroup?,
     candidates: List<ServerNode>,
     selectedServerId: String,
+    autoSelectEnabled: Boolean = false,
     onBack: () -> Unit,
     onSelect: (String) -> Unit,
 ) {
@@ -2333,7 +2479,22 @@ internal fun PreProxyNodePickerScreen(
     }
     val headerSubtitle = when (mode) {
         NodeLinkPickerMode.PreProxy -> "选择任意可用节点作为跳板。"
-        NodeLinkPickerMode.Fallback -> "当前节点检测失败时，会自动断开并切换到备用节点。"
+        // A8: say what the fallback really does. It fires when the
+        // connection itself fails (Xray Failed), not on a latency probe
+        // failure (U-1 removed the probe-failure trigger), and while
+        // auto-select is on the background heartbeat monitor never runs —
+        // startHeartbeatMonitor delegates to the auto-select monitor, so
+        // the configured fallback only fires on a hard connection
+        // failure and auto-select picks the best node instead.
+        NodeLinkPickerMode.Fallback -> if (autoSelectEnabled) uiText(
+            "当前节点连接失败时，会自动切换到备用节点；自动选择开启时，后台监测由自动选择接管，优先切到最优节点。",
+            "Switches to the fallback node when this node fails to connect; with auto-select on, background monitoring is owned by auto-select, which switches to the fastest node instead.",
+            "При сбое подключения переключается на резервный узел; при включённом автовыборе фоновый мониторинг ведёт автовыбор, который переключается на самый быстрый узел.",
+        ) else uiText(
+            "当前节点连接失败时，会自动切换到备用节点。",
+            "Switches to the fallback node when this node fails to connect.",
+            "При сбое подключения переключается на резервный узел.",
+        )
     }
     val emptyTitle = when (mode) {
         NodeLinkPickerMode.PreProxy -> "不使用前置代理"
@@ -2341,7 +2502,7 @@ internal fun PreProxyNodePickerScreen(
     }
     val emptySubtitle = when (mode) {
         NodeLinkPickerMode.PreProxy -> "直接连接目标节点"
-        NodeLinkPickerMode.Fallback -> "检测失败时只提示，不自动切换"
+        NodeLinkPickerMode.Fallback -> "连接失败时只提示，不自动切换"
     }
     val emptyListText = when (mode) {
         NodeLinkPickerMode.PreProxy -> "当前没有其它可用节点可做前置代理。"

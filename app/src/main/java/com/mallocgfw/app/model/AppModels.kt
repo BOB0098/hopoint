@@ -585,10 +585,11 @@ data class AppSettings(
     val developerMode: Boolean = false,
 )
 
-/** First-run default: 1 MB (user decision 2026-12-04 17:50, Hiddify
- * parity — supersedes the 2026-12-04 12:22 decision for 5 MB); each
- * node is capped at ~10 s anyway, so 1 MB still ranks download speed;
- * the dialog and Settings still offer up to 100 MB. */
+/** First-run default: 5 MB (user decision 2026-12-04 20:53, superseding
+ * the 17:50 decision for 1 MB — 1 MB finishes in ~0.3 s on a fast node,
+ * mostly connection noise, so 5 MB ranks download speed); each node is
+ * capped at ~10 s anyway; the dialog and Settings still offer up to
+ * 100 MB. */
 const val DEFAULT_SPEED_TEST_SIZE_MB = 5
 val SpeedTestSizeOptionsMb = listOf(1, 5, 10, 25, 50, 100)
 

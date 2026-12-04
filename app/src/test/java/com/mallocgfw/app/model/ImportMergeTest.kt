@@ -3,6 +3,7 @@ package com.mallocgfw.app.model
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 /** Applying an import must keep every node of a config-file subscription. */
@@ -75,5 +76,42 @@ class ImportMergeTest {
         val a = ManualNodeFactory.buildNodeFromShareLink(link).copy(groupId = "g", rawUri = link)
         val renamed = a.copy(name = "A (renamed)")
         assertTrue(a.isSameImportedNode(renamed))
+    }
+}
+
+/** C9: file import decodes strict UTF-8 with BOM handling. */
+class ImportFileTextTest {
+    @Test
+    fun utf8BomIsStripped() {
+        val bytes = byteArrayOf(0xEF.toByte(), 0xBB.toByte(), 0xBF.toByte()) + "vless://x".toByteArray(Charsets.UTF_8)
+        assertEquals("vless://x", ImportParser.decodeImportFileText(bytes))
+    }
+
+    @Test
+    fun validUtf8PassesThrough() {
+        val text = "proxies:\n  - {name: '香港 01'}"
+        assertEquals(text, ImportParser.decodeImportFileText(text.toByteArray(Charsets.UTF_8)))
+    }
+
+    @Test
+    fun nonUtf8FileBytesAreRejectedNotMojibake() {
+        // "你好" in GBK — invalid UTF-8, must be an explicit error.
+        val gbk = byteArrayOf(0xC4.toByte(), 0xE3.toByte(), 0xBA.toByte(), 0xC3.toByte())
+        try {
+            ImportParser.decodeImportFileText(gbk)
+            fail("GBK bytes must not decode as UTF-8")
+        } catch (error: IllegalStateException) {
+            assertTrue(error.message?.contains("UTF-8") == true)
+        }
+    }
+
+    @Test
+    fun loneInvalidByteIsRejected() {
+        try {
+            ImportParser.decodeImportFileText(byteArrayOf(0xFF.toByte()))
+            fail("0xFF must not decode as UTF-8")
+        } catch (error: IllegalStateException) {
+            assertTrue(error.message?.contains("UTF-8") == true)
+        }
     }
 }

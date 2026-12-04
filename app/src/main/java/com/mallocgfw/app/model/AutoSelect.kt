@@ -36,9 +36,19 @@ enum class AutoRegionMode {
 data class AutoSelectSettings(
     // Baked on (simplify/settings, research §7b item 1): a beginner should
     // not have to discover auto-select — the fastest node is picked unless
-    // they choose a node by hand (which turns this off) or open the
+    // they choose a node by hand (which only pauses switching to a better
+    // node; it still switches when the node fails) or open the
     // auto-select screen to turn it off again. Region mode stays Any.
     val enabled: Boolean = true,
+    /**
+     * Manual choice pauses only "switch when better": the user picked
+     * this node on purpose, so automatic selection leaves it alone while
+     * it works — but it still switches when the node fails. Set when the
+     * user taps a different node by hand; cleared when the master switch
+     * is turned back on. Persisted with the rest of the settings, so the
+     * pause survives a restart instead of silently coming back.
+     */
+    val manualPaused: Boolean = false,
     /** Groups to choose from; empty means all. */
     val groupIds: List<String> = emptyList(),
     val regionMode: AutoRegionMode = AutoRegionMode.Any,
@@ -63,7 +73,7 @@ data class AutoSelectSettings(
     val latencyToleranceMs: Int = 100,
     /** WhenBetter + download / balanced: switch only to a node at least this much better (%). */
     val speedTolerancePercent: Int = 30,
-    val checkIntervalMinutes: Int = 10,
+    val checkIntervalMinutes: Int = 5,
     /** WhenBetter: at least this long between two switches (0: no limit). Failures always switch. */
     val minSwitchIntervalMinutes: Int = 10,
     /** Download / balanced: re-run download tests after this many hours. */
@@ -79,7 +89,7 @@ data class AutoSelectSettings(
         regions = regions.map { it.uppercase(Locale.ROOT) }.filter(String::isNotBlank).distinct(),
         latencyToleranceMs = latencyToleranceMs.takeIf { it in LatencyToleranceOptions } ?: 100,
         speedTolerancePercent = speedTolerancePercent.takeIf { it in SpeedToleranceOptions } ?: 30,
-        checkIntervalMinutes = checkIntervalMinutes.takeIf { it in CheckIntervalOptions } ?: 10,
+        checkIntervalMinutes = checkIntervalMinutes.takeIf { it in CheckIntervalOptions } ?: 5,
         minSwitchIntervalMinutes = minSwitchIntervalMinutes.takeIf { it in MinSwitchIntervalOptions } ?: 10,
         speedRetestHours = speedRetestHours.takeIf { it in SpeedRetestOptions } ?: 6,
         speedCandidates = speedCandidates.takeIf { it in SpeedCandidateOptions } ?: 5,
@@ -89,6 +99,7 @@ data class AutoSelectSettings(
 
     fun toJson(): JSONObject = JSONObject()
         .put("enabled", enabled)
+        .put("manualPaused", manualPaused)
         .put("groupIds", JSONArray(groupIds))
         .put("regionMode", regionMode.name)
         .put("regions", JSONArray(regions))
@@ -125,6 +136,7 @@ data class AutoSelectSettings(
             fun <T : Enum<T>> enumOf(value: String, all: Array<T>, fallback: T) = all.firstOrNull { it.name == value } ?: fallback
             return AutoSelectSettings(
                 enabled = json.optBoolean("enabled", defaults.enabled),
+                manualPaused = json.optBoolean("manualPaused", defaults.manualPaused),
                 groupIds = strings("groupIds"),
                 regionMode = enumOf(json.optString("regionMode"), AutoRegionMode.values(), defaults.regionMode),
                 regions = strings("regions"),
@@ -327,9 +339,16 @@ object AutoSelectEngine {
         if (!currentInPool || currentRanked == null && current.id in measurements.latencyMs) {
             // Outside the chosen groups / countries / keywords, or in a country
             // the order skips now that a preferred one works again.
+            if (settings.manualPaused) {
+                // The user picked this node by hand and it works: leave it.
+                return Decision.Stay(tr("手动选择已暂停自动切换", "Manual choice paused auto-switch", "Ручной выбор приостановил автовыбор"))
+            }
             return Decision.Switch(best.node, tr("当前节点不在自动选择范围内", "The current node is outside the auto-select range", "Текущий узел вне диапазона автовыбора"), failover = false)
         }
-        val mayImprove = settings.policy == AutoSwitchPolicy.WhenBetter || (initial && settings.policy == AutoSwitchPolicy.OnConnect)
+        // A manual choice pauses "switch when better" — only failure still
+        // switches. Unpaused, the policy below is unchanged.
+        val mayImprove = !settings.manualPaused &&
+            (settings.policy == AutoSwitchPolicy.WhenBetter || (initial && settings.policy == AutoSwitchPolicy.OnConnect))
         if (!mayImprove) return Decision.Stay(tr("当前节点正常，只在失效时切换", "The current node works; switching only when it fails", "Текущий узел работает; переключение только при сбое"))
         currentRanked ?: return Decision.Stay(tr("当前节点还没有检测结果", "The current node has no result yet", "У текущего узла ещё нет результата"))
         if (!initial && settings.minSwitchIntervalMinutes > 0 && lastSwitchAtMs > 0 &&
@@ -365,6 +384,56 @@ object AutoSelectEngine {
     }
 
     /**
+     * Settings after a switch (FlClash fallback's "a dead pin clears
+     * itself"): a failover switch clears the manual pause — the node the
+     * user picked by hand is gone, so the reason for the pause is gone
+     * with it, and "switch when better" would otherwise stay paused
+     * until the user toggles the master switch. A "better" switch leaves
+     * the pause alone: the user is still on the node they picked.
+     */
+    fun settingsAfterSwitch(settings: AutoSelectSettings, failover: Boolean): AutoSelectSettings =
+        if (failover) settings.copy(manualPaused = false) else settings
+
+    /**
+     * A3: the one freshness window for every auto-select decision — twice
+     * the check interval. pickBeforeConnect and KeepTopPool already used
+     * it; evaluate and the failover hooks each used their own (monitor
+     * interval / 15 min), so the same "fresh failure" meant three
+     * different ages. Default 2×5 = 10 min, the value the old
+     * monitor-interval window defaulted to.
+     */
+    fun freshMs(settings: AutoSelectSettings): Long =
+        settings.checkIntervalMinutes.coerceIn(1, 60) * 2 * MINUTE_MS
+
+    /** A latency result counts as fresh for auto-select decisions. */
+    fun isFresh(node: ServerNode, settings: AutoSelectSettings, nowMs: Long = System.currentTimeMillis()): Boolean =
+        node.latencyTestedAtMs > 0L && nowMs - node.latencyTestedAtMs < freshMs(settings)
+
+    /**
+     * A4: the fastest node by the same aperture [pickBeforeConnect] uses —
+     * fresh, stable, in the [pool], runnable and unhidden — ranked by
+     * [rank] (history-weighted when the criterion is latency), or null
+     * when nothing qualifies. The home "use the fastest" offer reads this
+     * instead of the raw lowest latencyMs, so a stale result, an
+     * unsupported node or a node the pool would never pick can never be
+     * offered.
+     */
+    fun fastestFresh(
+        servers: List<ServerNode>,
+        settings: AutoSelectSettings,
+        usable: (ServerNode) -> Boolean,
+        nowMs: Long = System.currentTimeMillis(),
+    ): ServerNode? {
+        val pool = pool(servers, settings, usable)
+        if (pool.isEmpty()) return null
+        val cached = Measurements(
+            pool.filter { it.latencyMs > 0 && it.stable && isFresh(it, settings, nowMs) }
+                .associate { it.id to it.latencyMs },
+        )
+        return rank(pool, settings, cached, nowMs).firstOrNull()?.node
+    }
+
+    /**
      * Before connecting, from the results already saved on the nodes (no
      * checks): the node to connect to instead of [selected], or null to keep it.
      * [freshMs]: older latency results don't count.
@@ -379,10 +448,20 @@ object AutoSelectEngine {
     ): ServerNode? {
         val pool = pool(servers, settings, usable)
         if (pool.isEmpty()) return null
-        val cached = Measurements(
-            pool.filter { it.latencyMs > 0 && it.stable && nowMs - it.latencyTestedAtMs <= freshMs }
-                .associate { it.id to it.latencyMs },
-        )
+        // Failover (2026-12-04): a selected node whose latest saved latency
+        // is a fresh failure must read as failed, not as "no result yet" —
+        // otherwise decide() stays on it and the next connect goes back to
+        // the dead node. Only the selected node's own fresh failure is
+        // added; the pool still ranks on fresh successes.
+        val cachedResults = mutableMapOf<String, Int?>()
+        pool.filter { it.latencyMs > 0 && it.stable && nowMs - it.latencyTestedAtMs <= freshMs }
+            .forEach { cachedResults[it.id] = it.latencyMs }
+        if (selected != null && selected.latencyMs <= 0 && selected.latencyTestedAtMs > 0L &&
+            nowMs - selected.latencyTestedAtMs <= freshMs
+        ) {
+            cachedResults[selected.id] = null
+        }
+        val cached = Measurements(cachedResults)
         val ranked = rank(pool, settings, cached, nowMs)
         val selectedInPool = selected != null && pool.any { it.id == selected.id }
         if (ranked.isEmpty()) {
@@ -390,6 +469,10 @@ object AutoSelectEngine {
             // chosen at all, else the first allowed one; the first check soon
             // after connecting puts it right.
             if (selectedInPool) return null
+            // Manual pause: a healthy node the user picked by hand stays,
+            // even outside the chosen range — but only if it can run at
+            // all (an unsupported node is not a choice, it is a dead end).
+            if (settings.manualPaused && selected != null && !selected.hiddenUnsupported && usable(selected)) return null
             val order = regionOrder(settings)
             return order.firstNotNullOfOrNull { code -> pool.firstOrNull { regionOf(it) == code } } ?: pool.first()
         }

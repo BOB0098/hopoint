@@ -44,6 +44,15 @@ class WebDavClientTest {
     }
 
     @Test
+    fun digestChallengeAlgorithmNamesOnlyUnsupportedAlgorithms() {
+        assertEquals("SHA-256", digestChallengeAlgorithm("Digest realm=\"x\", nonce=\"n\", algorithm=SHA-256"))
+        assertEquals("SHA-512-256", digestChallengeAlgorithm("Digest realm=\"x\", nonce=\"n\", algorithm=\"SHA-512-256\""))
+        assertNull(digestChallengeAlgorithm("Digest realm=\"x\", nonce=\"n\", algorithm=MD5"))
+        assertNull(digestChallengeAlgorithm("Digest realm=\"x\", nonce=\"n\""))
+        assertNull(digestChallengeAlgorithm("Basic realm=\"x\""))
+    }
+
+    @Test
     fun digestHeaderMatchesRfc2617Example() {
         // RFC 2617 §3.5: Mufasa / Circle Of Life, qop=auth, nc=00000001,
         // cnonce=0a4f113b -> response 6629fae49393a05397450978507c4ef1.
@@ -116,5 +125,12 @@ class WebDavClientTest {
         assertTrue(WebDavBackup.userErrorFor(WebDavException("PUT", 401)).message?.contains("username or password") == true)
         assertTrue(WebDavBackup.userErrorFor(WebDavException("GET", 404)).message?.contains("doesn't exist") == true)
         assertTrue(WebDavBackup.userErrorFor(WebDavException("PUT", 500)).message?.contains("HTTP 500") == true)
+    }
+
+    @Test
+    fun unsupportedDigestAlgorithmIsNotBlamedOnThePassword() {
+        val message = WebDavBackup.userErrorFor(WebDavException("GET", 401, unsupportedAuth = "SHA-256")).message.orEmpty()
+        assertTrue(message.contains("SHA-256"))
+        assertFalse(message.contains("username or password"))
     }
 }

@@ -22,7 +22,9 @@ import com.mallocgfw.app.model.ServerGroupType
 import com.mallocgfw.app.model.ServerNode
 import com.mallocgfw.app.model.withMeasurementsOf
 import com.mallocgfw.app.model.SubscriptionItem
+import com.mallocgfw.app.model.DEFAULT_SPEED_TEST_SIZE_MB
 import com.mallocgfw.app.model.SpeedTestServers
+import com.mallocgfw.app.model.SpeedTestSizeOptionsMb
 import com.mallocgfw.app.model.StreamingRouteSelection
 import com.mallocgfw.app.model.isSameImportedNode
 import com.mallocgfw.app.model.mergedSubscriptionGroupNodes
@@ -907,8 +909,17 @@ object StateOps {
     fun setAutoSelect(state: PersistedAppState, settings: com.mallocgfw.app.model.AutoSelectSettings): PersistedAppState =
         state.copy(settings = state.settings.copy(autoSelect = settings.normalized()))
 
+    // E10: clamp like the load-time correction in AppStateStore (and like
+    // setAutoSelect's .normalized() above): an out-of-set size or an
+    // unknown server must never sit in memory, even though today's three
+    // callers only pass option values or validated custom values.
     fun setSpeedTestOptions(state: PersistedAppState, sizeMb: Int, server: String): PersistedAppState =
-        state.copy(settings = state.settings.copy(speedTestSizeMb = sizeMb, speedTestServer = server))
+        state.copy(
+            settings = state.settings.copy(
+                speedTestSizeMb = sizeMb.takeIf { it in SpeedTestSizeOptionsMb } ?: DEFAULT_SPEED_TEST_SIZE_MB,
+                speedTestServer = server.takeIf { SpeedTestServers.isPreset(it) || SpeedTestServers.isValidCustomUrl(it) } ?: SpeedTestServers.CLOUDFLARE,
+            ),
+        )
 
     /**
      * b2: persist a manual subscription order (drag reorder on the Config

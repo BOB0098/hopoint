@@ -88,7 +88,18 @@ object WebDavBackup {
 
     internal fun userErrorFor(error: WebDavException): IllegalStateException {
         val message = when (error.statusCode) {
-            401 -> tr("WebDAV 账号或密码不对，请检查后重试。", "Wrong WebDAV username or password.", "Неверное имя или пароль WebDAV.")
+            // C8: a server demanding Digest SHA-256 (or any non-MD5
+            // algorithm) is an unsupported auth scheme, not a wrong
+            // password — say so, and say what to change server-side.
+            401 -> if (error.unsupportedAuth != null) {
+                tr(
+                    "WebDAV 服务器要求使用 Digest ${error.unsupportedAuth} 认证，本应用只支持 Digest MD5 与 Basic 认证，请在服务器上改用 Basic 认证。",
+                    "The WebDAV server requires Digest ${error.unsupportedAuth} authentication, which this app doesn't support (Digest MD5 and Basic only). Switch the server to Basic authentication.",
+                    "Сервер WebDAV требует аутентификацию Digest ${error.unsupportedAuth}, которая не поддерживается (только Digest MD5 и Basic). Переключите сервер на Basic.",
+                )
+            } else {
+                tr("WebDAV 账号或密码不对，请检查后重试。", "Wrong WebDAV username or password.", "Неверное имя или пароль WebDAV.")
+            }
             403 -> tr("WebDAV 服务器拒绝访问，请检查账号权限。", "The WebDAV server refused access. Check the account's permissions.", "Сервер WebDAV отказал в доступе.")
             404 -> tr("WebDAV 服务器上没有这个位置，请检查服务器地址。", "That location doesn't exist on the WebDAV server. Check the server address.", "Такого места на сервере WebDAV нет.")
             -1 -> tr("WebDAV 服务器重定向次数过多。", "The WebDAV server redirected too many times.", "Сервер WebDAV перенаправляет слишком много раз.")

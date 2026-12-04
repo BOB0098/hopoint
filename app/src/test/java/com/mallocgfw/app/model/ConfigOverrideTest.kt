@@ -59,6 +59,60 @@ class ConfigOverrideTest {
     }
 
     @Test
+    fun routingRuleOutboundTagMustExist() {
+        // D3: a typo'd tag used to sail through validation and make Xray
+        // reject the whole config at connect time.
+        val unknown = ConfigOverride.validate("""{"routing": {"rules": [{"type": "field", "domain": ["domain:example.com"], "outboundTag": "proxxy"}]}}""")
+        assertTrue(unknown is ConfigOverride.Validation.Invalid)
+        // A tag the same fragment defines in its outbounds is fine.
+        val ownTag = ConfigOverride.validate(
+            """{"routing": {"rules": [{"type": "field", "domain": ["domain:example.com"], "outboundTag": "extra"}]},
+               "outbounds": [{"tag": "extra", "protocol": "freedom"}]}""",
+        )
+        assertTrue(ownTag is ConfigOverride.Validation.Valid)
+        // "tailscale" is a generated outbound when Tailscale routes all traffic.
+        val tailscale = ConfigOverride.validate("""{"routing": {"rules": [{"type": "field", "domain": ["domain:example.com"], "outboundTag": "tailscale"}]}}""")
+        assertTrue(tailscale is ConfigOverride.Validation.Valid)
+    }
+
+    @Test
+    fun outboundsAddingOnlyNewTagsNeedsNoBuiltIns() {
+        // D3: adding one outbound no longer forces re-copying all three
+        // built-ins (merge is by tag; unmentioned ones stay).
+        val result = ConfigOverride.validate("""{"outbounds": [{"tag": "extra", "protocol": "freedom"}]}""")
+        assertTrue(result is ConfigOverride.Validation.Valid)
+        assertTrue((result as ConfigOverride.Validation.Valid).warning == null)
+    }
+
+    @Test
+    fun replacingABuiltInOutboundWarnsAndStillNeedsAllThree() {
+        // D3: swapping a built-in's protocol reroutes traffic silently,
+        // so it warns (the editor asks for a second tap); the all-three
+        // requirement stays for a partial replacement.
+        val partial = ConfigOverride.validate("""{"outbounds": [{"tag": "proxy", "protocol": "freedom"}]}""")
+        assertTrue(partial is ConfigOverride.Validation.Invalid)
+        val full = ConfigOverride.validate(
+            """{"outbounds": [
+                {"tag": "proxy", "protocol": "freedom"},
+                {"tag": "direct", "protocol": "freedom"},
+                {"tag": "block", "protocol": "blackhole"}
+            ]}""",
+        )
+        assertTrue(full is ConfigOverride.Validation.Valid)
+        val warning = (full as ConfigOverride.Validation.Valid).warning
+        assertTrue(warning != null && warning.contains("proxy"))
+    }
+
+    @Test
+    fun logLevelMustBeAnXrayLevel() {
+        // D3: "bogus" is a string, but Xray rejects it and the whole
+        // config with it.
+        assertTrue(ConfigOverride.validate("""{"log": {"loglevel": "bogus"}}""") is ConfigOverride.Validation.Invalid)
+        assertTrue(ConfigOverride.validate("""{"log": {"loglevel": "debug"}}""") is ConfigOverride.Validation.Valid)
+        assertTrue(ConfigOverride.validate("""{"log": {"loglevel": "Warning"}}""") is ConfigOverride.Validation.Valid)
+    }
+
+    @Test
     fun outboundsMustKeepProxyDirectAndBlock() {
         val missing = ConfigOverride.validate("""{"outbounds": [{"tag": "proxy", "protocol": "freedom"}]}""")
         assertTrue(missing is ConfigOverride.Validation.Invalid)

@@ -636,6 +636,10 @@ class StateOpsTest {
         val oldEnglish = zh.copy(settings = zh.settings.copy(language = com.mallocgfw.app.model.AppLanguage.English, geoRoutingRegion = com.mallocgfw.app.model.AppGeoRoutingRegion.English))
         assertEquals(com.mallocgfw.app.model.AppGeoRoutingRegion.China, com.mallocgfw.app.model.AppStateStore.migrateEnglishRegion(oldEnglish).settings.geoRoutingRegion)
         assertEquals(custom, com.mallocgfw.app.model.AppStateStore.migrateEnglishRegion(custom))
+        // E2: a stored dailyAutoUpdate=false is moved to true once; true stays true.
+        val oldDailyOff = zh.copy(settings = zh.settings.copy(dailyAutoUpdate = false))
+        assertTrue(com.mallocgfw.app.model.AppStateStore.migrateDailyAutoUpdate(oldDailyOff).settings.dailyAutoUpdate)
+        assertEquals(zh, com.mallocgfw.app.model.AppStateStore.migrateDailyAutoUpdate(zh))
         assertEquals(5, StateOps.setHeartbeat(s, 7).settings.heartbeatIntervalMinutes)
     }
 

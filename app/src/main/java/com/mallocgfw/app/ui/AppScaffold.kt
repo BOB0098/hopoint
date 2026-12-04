@@ -38,16 +38,15 @@ import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.NightlightRound
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.TimerOff
 import androidx.compose.material3.CenterAlignedTopAppBar
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Scaffold
@@ -55,10 +54,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.Backdrop
@@ -72,6 +67,7 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -118,6 +114,13 @@ internal fun AppScaffold(
     /** The page this one was opened from, for pages reachable from more than one tab. */
     openedFrom: AppScreen? = null,
     /**
+     * C11: the tab the import flow was opened from (importReturnTab in
+     * MallocGfwApp). While Import / ConfirmImport is on screen the bar
+     * highlights this tab instead of always highlighting Nodes; null
+     * keeps the old Nodes highlight.
+     */
+    importSourceTab: MainTab? = null,
+    /**
      * Nodes-page top-bar actions (user feedback 2026-12-04): locate +
      * one-tap latency + download test, in the same row as "+". Null =
      * not the Nodes page, or no subscription group yet — only "+" shows.
@@ -130,6 +133,13 @@ internal fun AppScaffold(
     onServersTestDownload: (() -> Unit)? = null,
     /** F7: long-press the download button for the speed-test settings. */
     onServersOpenSpeedTestSettings: (() -> Unit)? = null,
+    /**
+     * B2: the running group download's progress ("12/332", null when
+     * idle) and its stop entry. The top-bar download button shows the
+     * progress and stops the run while it is active.
+     */
+    downloadGroupProgress: String? = null,
+    onServersStopDownload: (() -> Unit)? = null,
     serversActionsEnabled: Boolean = false,
     hideTimeoutProxies: Boolean = false,
     onServersHideTimeoutChange: ((Boolean) -> Unit)? = null,
@@ -158,6 +168,8 @@ internal fun AppScaffold(
                         onServersTestLatency = onServersTestLatency,
                         onServersTestDownload = onServersTestDownload,
                         onServersOpenSpeedTestSettings = onServersOpenSpeedTestSettings,
+                        downloadGroupProgress = downloadGroupProgress,
+                        onServersStopDownload = onServersStopDownload,
                         serversActionsEnabled = serversActionsEnabled,
                         hideTimeoutProxies = hideTimeoutProxies,
                         onServersHideTimeoutChange = onServersHideTimeoutChange,
@@ -169,6 +181,7 @@ internal fun AppScaffold(
                 // import: highlight the tab it was opened from.
                 screen = if (screen == AppScreen.Subscriptions && openedFrom != null) openedFrom else screen,
                 currentTab = currentTab,
+                importSourceTab = importSourceTab,
                 onSelectTab = onSelectTab,
                 backdrop = backdrop,
                 settingsBadge = updateBadge,
@@ -198,9 +211,11 @@ internal val SelectedRowBackgroundColor: Color
 /** Four top-level tabs (2026-12-04, user decision (a), superseding the
  * 3-tab decision): 首页 / 节点 / 配置 / 设置 (FlClash order: 仪表盘 /
  * 代理 / 配置 / 工具). Rules lives under Settings → 路由 and Me is
- * dismantled, so neither has a tab anymore. Import lives behind the "+"
- * on the Nodes tab, so it highlights Nodes. Plain Chinese names
- * (research §7.10). */
+ * dismantled, so neither has a tab anymore. Import has no tab of its own:
+ * while the import flow is open, the tab it was opened from is
+ * highlighted (C11 — since 12-04 the only entry is the "+ 添加链接"
+ * capsule on the Config page, so entering from there highlights 配置).
+ * Plain Chinese names (research §7.10). */
 private val VisibleTabs = listOf(
     MainTab.Home to GlassTabItem("首页", Icons.Rounded.Home),
     MainTab.Servers to GlassTabItem("节点", Icons.Rounded.Dns),
@@ -216,10 +231,14 @@ private fun FloatingTabBar(
     backdrop: Backdrop,
     modifier: Modifier = Modifier,
     settingsBadge: Boolean = false,
+    /** C11: the tab the import flow was opened from; the import screens highlight it. */
+    importSourceTab: MainTab? = null,
 ) {
     val tabs = VisibleTabs.map { it.first }
-    val screenTab = tabs.firstOrNull { tab ->
-        screenMatchesTab(screen, tab) || (tab == MainTab.Servers && screenMatchesTab(screen, MainTab.Import))
+    val screenTab = if (screenMatchesTab(screen, MainTab.Import)) {
+        importSourceTab ?: MainTab.Servers
+    } else {
+        tabs.firstOrNull { tab -> screenMatchesTab(screen, tab) }
     }
     val activeTab = screenTab ?: if (currentTab == MainTab.Import) MainTab.Servers else currentTab
     val selectedIndex = tabs.indexOf(activeTab).coerceAtLeast(0)
@@ -281,6 +300,8 @@ internal fun FixedMainTopBar(
     onServersTestLatency: (() -> Unit)? = null,
     onServersTestDownload: (() -> Unit)? = null,
     onServersOpenSpeedTestSettings: (() -> Unit)? = null,
+    downloadGroupProgress: String? = null,
+    onServersStopDownload: (() -> Unit)? = null,
     serversActionsEnabled: Boolean = false,
     hideTimeoutProxies: Boolean = false,
     onServersHideTimeoutChange: ((Boolean) -> Unit)? = null,
@@ -299,6 +320,8 @@ internal fun FixedMainTopBar(
             onServersTestLatency = onServersTestLatency,
             onServersTestDownload = onServersTestDownload,
             onServersOpenSpeedTestSettings = onServersOpenSpeedTestSettings,
+            downloadGroupProgress = downloadGroupProgress,
+            onServersStopDownload = onServersStopDownload,
             serversActionsEnabled = serversActionsEnabled,
             hideTimeoutProxies = hideTimeoutProxies,
             onServersHideTimeoutChange = onServersHideTimeoutChange,
@@ -317,13 +340,12 @@ internal fun MainTopBar(
     onServersTestLatency: (() -> Unit)? = null,
     onServersTestDownload: (() -> Unit)? = null,
     onServersOpenSpeedTestSettings: (() -> Unit)? = null,
+    downloadGroupProgress: String? = null,
+    onServersStopDownload: (() -> Unit)? = null,
     serversActionsEnabled: Boolean = false,
     hideTimeoutProxies: Boolean = false,
     onServersHideTimeoutChange: ((Boolean) -> Unit)? = null,
 ) {
-    // "隐藏超时代理" overflow menu (FlClash proxies ⋮ menu): local open
-    // state only; the value + toggle come from above.
-    var serversMenuOpen by rememberSaveable { mutableStateOf(false) }
     val title = when (screen) {
         AppScreen.Home -> APP_BRAND_NAME
         AppScreen.Servers -> uiText("节点", "Nodes")
@@ -382,14 +404,18 @@ internal fun MainTopBar(
                     // The three node actions live in this row now (user
                     // feedback 2026-12-04: the standalone action row
                     // under the chips cost a grid row): locate + one-tap
-                    // latency + download test, then the ⋮ menu. Icon
-                    // buttons, not pills — pills plus the menu would
-                    // squeeze the title. The "+" moved to the 配置 tab's
-                    // top bar (user feedback 2026-12-04): adding nodes
-                    // belongs with the subscriptions. The ⋮ menu holds
-                    // one item, "隐藏超时代理" (FlClash proxies ⋮ menu,
-                    // same position, same item). Hidden until a
-                    // subscription group exists (the old row was too).
+                    // latency + download test, then the "隐藏超时代理"
+                    // switch. Icon buttons, not pills — pills plus the
+                    // menu would squeeze the title. The "+" moved to the
+                    // 配置 tab's top bar (user feedback 2026-12-04):
+                    // adding nodes belongs with the subscriptions. The
+                    // switch used to live in a ⋮ menu (FlClash proxies
+                    // ⋮ menu, same position, one item); user feedback
+                    // 2026-12-04: one item does not deserve a menu, so
+                    // it sits here as the app's own TogglePill next to
+                    // the speed-test buttons, with a timer-off icon so
+                    // the bare pill says what it switches. Hidden until
+                    // a subscription group exists (the old row was too).
                     if (serversActionsEnabled) {
                         IconButtonCard(
                             icon = Icons.Rounded.MyLocation,
@@ -404,38 +430,72 @@ internal fun MainTopBar(
                             onClick = { onServersTestLatency?.invoke() },
                             tint = Primary,
                         )
-                        IconButtonCard(
-                            icon = Icons.Rounded.Download,
-                            contentDescription = uiText("下载测试", "Download test", "Тест загрузки"),
-                            onClick = { onServersTestDownload?.invoke() },
-                            onLongClick = onServersOpenSpeedTestSettings,
-                            onLongClickLabel = uiText("打开测速设置", "Open speed test settings", "Открыть настройки проверки скорости"),
-                            tint = Primary,
-                        )
-                        Box {
-                            IconButtonCard(
-                                icon = Icons.Rounded.MoreVert,
-                                contentDescription = uiText("更多", "More", "Ещё"),
-                                onClick = { serversMenuOpen = true },
-                                tint = TextSecondary,
-                            )
-                            DropdownMenu(
-                                expanded = serversMenuOpen,
-                                onDismissRequest = { serversMenuOpen = false },
+                        if (downloadGroupProgress != null) {
+                            // B2 (FlClash bolt-becomes-spinner, adapted:
+                            // Hopoint's download run is serial and can
+                            // last ~55 min, so the button must also stop
+                            // it): while a group download runs, this
+                            // button IS the progress readout ("12/332")
+                            // and the stop entry — tapping it cancels the
+                            // run (stopGroupDownload). Same control that
+                            // opened the dialog, no second stop button
+                            // anywhere; the guard text "请等它完成或先停止"
+                            // is true now that stopping exists.
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.semantics(mergeDescendants = true) {
+                                    contentDescription = uiText(
+                                        "下载测速进行中 $downloadGroupProgress，点按停止",
+                                        "Download test in progress $downloadGroupProgress, tap to stop",
+                                        "Идёт проверка загрузки $downloadGroupProgress, нажмите, чтобы остановить",
+                                    )
+                                },
                             ) {
-                                DropdownMenuItem(
-                                    text = { Text(uiText("隐藏超时代理", "Hide timed-out proxies", "Скрывать прокси с таймаутом")) },
-                                    leadingIcon = if (hideTimeoutProxies) {
-                                        { Icon(Icons.Rounded.Check, contentDescription = null, tint = Primary) }
-                                    } else {
-                                        null
-                                    },
-                                    onClick = {
-                                        serversMenuOpen = false
-                                        onServersHideTimeoutChange?.invoke(!hideTimeoutProxies)
-                                    },
+                                Text(
+                                    downloadGroupProgress,
+                                    color = TextSecondary,
+                                    fontSize = TypeScale.Meta,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                IconButtonCard(
+                                    icon = Icons.Rounded.Stop,
+                                    contentDescription = null,
+                                    onClick = { onServersStopDownload?.invoke() },
+                                    tint = Error,
                                 )
                             }
+                        } else {
+                            IconButtonCard(
+                                icon = Icons.Rounded.Download,
+                                contentDescription = uiText("下载测试", "Download test", "Тест загрузки"),
+                                onClick = { onServersTestDownload?.invoke() },
+                                onLongClick = onServersOpenSpeedTestSettings,
+                                onLongClickLabel = uiText("打开测速设置", "Open speed test settings", "Открыть настройки проверки скорости"),
+                                tint = Primary,
+                            )
+                        }
+                        // The switch itself announces 开/关 (TogglePill
+                        // carries the Switch role); the merged semantics
+                        // give it the full name for TalkBack.
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.semantics(mergeDescendants = true) {
+                                contentDescription = uiText("隐藏超时代理", "Hide timed-out proxies", "Скрывать прокси с таймаутом")
+                            },
+                        ) {
+                            Icon(
+                                Icons.Rounded.TimerOff,
+                                contentDescription = null,
+                                tint = TextSecondary,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            TogglePill(
+                                checked = hideTimeoutProxies,
+                                onClick = { onServersHideTimeoutChange?.invoke(!hideTimeoutProxies) },
+                            )
                         }
                     }
                 }
@@ -738,7 +798,10 @@ internal fun ServerCard(
                         )
                     }
                     server.latencyTestedAtMs > 0L -> Text(
-                        text = uiText("失败", "Failed", "Ошибка"),
+                        // B9: the grid card shows the reason (timeout /
+                        // refused / DNS), not bare "failed" — same label
+                        // here, so the manual-nodes list says why too.
+                        text = latencyFailureShortLabel(server.latencyError),
                         color = Error,
                         fontSize = TypeScale.Meta,
                         lineHeight = TypeScale.MetaLine,

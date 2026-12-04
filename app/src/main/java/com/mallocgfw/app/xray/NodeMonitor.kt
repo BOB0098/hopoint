@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.ConnectivityManager
 import com.mallocgfw.app.core.AppController
 import com.mallocgfw.app.core.StateOps
+import com.mallocgfw.app.model.AutoSelectEngine
 import com.mallocgfw.app.model.ConnectionStatus
 import com.mallocgfw.app.model.PersistedAppState
 import com.mallocgfw.app.model.ServerNode
@@ -119,6 +120,31 @@ object NodeMonitor {
     private val roundRunning = AtomicBoolean(false)
 
     /**
+     * Failover trigger (2026-12-04): a monitoring round that finds the node
+     * carrying traffic freshly failed must wake automatic selection at once
+     * instead of waiting for its next tick. The failover itself
+     * stays the existing machinery — this only asks for a check
+     * ([AutoSelectRunner.requestCheck]): the service loop re-probes the
+     * current node once and switches on a second failure, so one flaky
+     * probe never flaps the live tunnel. A round only runs while connected,
+     * so the check request only ever lands on a live loop; when the setting
+     * is off there is no loop to wake and nothing is asked.
+     * Freshness is the shared auto-select window
+     * ([AutoSelectEngine.isFresh]): a failure older than that is the next
+     * round's job, not this one's.
+     */
+    private fun maybeRequestFailoverCheck(app: Context) {
+        val state = runCatching { AppController.load(app) }.getOrNull() ?: return
+        if (!state.settings.autoSelect.enabled) return
+        val activeId = VpnRuntimeStore.snapshot.value.activeServerId?.takeIf { it.isNotBlank() } ?: return
+        val active = state.servers.firstOrNull { it.id == activeId } ?: return
+        val nowMs = System.currentTimeMillis()
+        if (active.latencyMs > 0 || !AutoSelectEngine.isFresh(active, state.settings.autoSelect, nowMs)) return
+        AppLogManager.append(app, "AUTO", "当前节点 ${active.name} 最新延迟检测失败，请求立即复核（自动选择）")
+        AutoSelectRunner.requestCheck()
+    }
+
+    /**
      * One monitoring round: current group's nodes, fastest first, skipping
      * nodes measured within the interval and nodes that need the VPN off to
      * test (same skip as the group test's `beginLatencyTest` — stamping
@@ -160,6 +186,10 @@ object NodeMonitor {
             }
             if (toTest.isEmpty()) {
                 AppLogManager.append(app, "MONITOR", "后台监测跳过：${ordered.size} 个节点都在间隔内测过")
+                // Failover (2026-12-04): nothing to probe, but the node in
+                // use may already carry a fresh failure — that is still
+                // worth waking automatic selection for.
+                maybeRequestFailoverCheck(app)
                 return MonitorResult(
                     skippedFresh = skippedFresh,
                     skippedUnsupported = skippedUnsupported,
@@ -233,6 +263,10 @@ object NodeMonitor {
                 "MONITOR",
                 "后台监测完成：测了 ${result.tested} 个节点，${result.succeeded} 个可用，跳过新鲜 ${result.skippedFresh} 个、需断开测 ${result.skippedUnsupported} 个，用时 ${result.durationMs / 1000} 秒",
             )
+            // Failover (2026-12-04): the round just measured the nodes —
+            // if the one carrying traffic failed, wake automatic selection
+            // now instead of waiting for its next tick.
+            maybeRequestFailoverCheck(app)
             return result
         } finally {
             roundRunning.set(false)

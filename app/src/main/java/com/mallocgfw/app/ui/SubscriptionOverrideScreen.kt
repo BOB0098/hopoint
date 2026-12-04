@@ -24,6 +24,7 @@ import com.mallocgfw.app.model.ConfigOverride
 import com.mallocgfw.app.model.SubscriptionItem
 import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.TextPrimary
+import com.mallocgfw.app.ui.theme.Warning
 
 /**
  * Per-subscription config override editor (a3; FlClash "override" +
@@ -46,6 +47,12 @@ internal fun SubscriptionOverrideScreen(
 ) {
     var text by rememberSaveable { mutableStateOf(subscription.configOverrideJson) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
+    // D3: a Valid result may carry a warning (replacing a built-in
+    // outbound reroutes traffic). The first save tap only shows it; the
+    // second tap on unchanged text confirms and saves. Editing clears the
+    // acknowledgement, so a new warning always needs its own confirm.
+    var warning by rememberSaveable { mutableStateOf<String?>(null) }
+    var warnedText by rememberSaveable { mutableStateOf<String?>(null) }
     val hasStoredOverride = subscription.configOverrideJson.isNotBlank()
     LazyColumn(
         modifier = Modifier
@@ -86,7 +93,7 @@ internal fun SubscriptionOverrideScreen(
                     )
                     OutlinedTextField(
                         value = text,
-                        onValueChange = { text = it; error = null },
+                        onValueChange = { text = it; error = null; warning = null; warnedText = null },
                         modifier = Modifier.fillMaxWidth(),
                         textStyle = compactInputTextStyle(),
                         minLines = 10,
@@ -117,16 +124,38 @@ internal fun SubscriptionOverrideScreen(
                             lineHeight = TypeScale.MetaLine,
                         )
                     }
+                    if (warning != null) {
+                        Text(
+                            text = uiText(warning ?: ""),
+                            color = Warning,
+                            fontSize = TypeScale.Meta,
+                            lineHeight = TypeScale.MetaLine,
+                        )
+                    }
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
                     ) {
                         CompactPrimaryActionButton(
-                            text = uiText("保存", "Save", "Сохранить"),
+                            text = uiText(if (warning != null) "确认替换并保存" else "保存", if (warning != null) "Confirm replacement & save" else "Save", if (warning != null) "Подтвердить замену и сохранить" else "Сохранить"),
                             enabled = true,
                             onClick = {
                                 when (val result = ConfigOverride.validate(text)) {
-                                    is ConfigOverride.Validation.Valid -> onSave(result.normalizedJson)
-                                    is ConfigOverride.Validation.Invalid -> error = result.reason
+                                    is ConfigOverride.Validation.Valid -> {
+                                        // D3: replacing a built-in outbound
+                                        // needs an explicit second tap.
+                                        if (result.warning != null && warnedText != text) {
+                                            error = null
+                                            warning = result.warning
+                                            warnedText = text
+                                        } else {
+                                            onSave(result.normalizedJson)
+                                        }
+                                    }
+                                    is ConfigOverride.Validation.Invalid -> {
+                                        warning = null
+                                        warnedText = null
+                                        error = result.reason
+                                    }
                                 }
                             },
                         )

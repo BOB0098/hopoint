@@ -971,9 +971,19 @@ object XrayConfigFactory {
 
     /**
      * The routing.balancers entry for [keepTop]: one balancer tagged
-     * "proxy", selecting exactly the pool members, falling back to the
-     * selected node (keeptop-0) when the strategy yields no candidate
-     * instead of failing the connection.
+     * "proxy", selecting exactly the pool members, round-robin.
+     *
+     * A7: there is NO fallback and NO health check. The KDoc used to
+     * claim a fallback to the selected node (keeptop-0) "when the
+     * strategy yields no candidate"; 3cf20a8 removed the fallbackTag,
+     * so when every member is dead the dial simply fails. Likewise a
+     * member that dies mid-connection keeps receiving its ~1/N share of
+     * new connections until the next connect/switch rebuilds the pool —
+     * roundRobin never probes, and this app never generates an
+     * observatory (a non-empty fallbackTag would make core.New fail for
+     * lack of it). Hiddify/FlClash get runtime health from the core
+     * (sing-box urltest / mihomo health-check groups); Hopoint has no
+     * equivalent yet — that is the follow-up, not a doc fix.
      */
     private fun keepTopBalancers(keepTop: KeepTopConfig): JSONArray = JSONArray().put(
         JSONObject().apply {

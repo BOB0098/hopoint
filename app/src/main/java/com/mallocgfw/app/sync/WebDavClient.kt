@@ -21,7 +21,11 @@ import java.security.SecureRandom
  * PROPFIND to list. Auth is Basic, sent pre-emptively, with a Digest-MD5
  * retry when the server answers 401 with a Digest challenge. Redirects are
  * followed by hand (max 5, so a PUT stays a PUT) and credentials are never
- * forwarded to another origin.
+ * forwarded to another origin. Two deliberate extensions over FlClash (C8):
+ * a second 401 carrying a fresh nonce is re-challenged once (a stale nonce
+ * is not a wrong password), and a server demanding a non-MD5 Digest
+ * algorithm surfaces as an unsupported-auth error instead of "wrong
+ * password" (see [WebDavException.unsupportedAuth]).
  *
  * Nothing here ever puts a credential into an error message or a log line:
  * failures carry only the method and the HTTP status.
@@ -91,14 +95,31 @@ class WebDavClient(
                 )
             }
             if (response.code in accept) return response
-            if (response.code == 401 && digest == null) {
+            if (response.code == 401) {
+                // C8: a fresh Digest challenge is adopted even after a
+                // Digest attempt — a server answers a stale nonce with a
+                // new one (stale=true), and treating that second 401 as
+                // "wrong password" misdiagnoses an expired nonce. The
+                // same nonce twice means the credentials really failed.
+                // The repeat cap above still bounds the total attempts.
                 val challenge = response.headers.entries.firstNotNullOfOrNull { (name, values) ->
                     if (name.equals("www-authenticate", ignoreCase = true)) values.firstNotNullOfOrNull(::parseDigestChallenge) else null
                 }
-                if (challenge != null) {
+                if (challenge != null && challenge.nonce != digest?.nonce) {
                     digest = challenge
                     nonceCount = 0
                     return@repeat
+                }
+                if (digest == null) {
+                    // No usable Digest challenge on the first 401: Basic
+                    // was already sent pre-emptively and rejected, so
+                    // check whether the server demanded a Digest
+                    // algorithm this client doesn't implement — that is
+                    // an unsupported auth scheme, not a wrong password.
+                    val unsupported = response.headers.entries.firstNotNullOfOrNull { (name, values) ->
+                        if (name.equals("www-authenticate", ignoreCase = true)) values.firstNotNullOfOrNull(::digestChallengeAlgorithm) else null
+                    }
+                    throw WebDavException(currentMethod, 401, unsupportedAuth = unsupported)
                 }
                 throw WebDavException(currentMethod, 401)
             }
@@ -191,8 +212,8 @@ class WebDavClient(
     }
 }
 
-/** An HTTP failure: only the method and status, never a URL or credential. */
-class WebDavException(val method: String, val statusCode: Int) :
+/** An HTTP failure: only the method and status, never a URL or credential. [unsupportedAuth] names a Digest algorithm the server demanded that this client doesn't implement (C8) — it is not a wrong password. */
+class WebDavException(val method: String, val statusCode: Int, val unsupportedAuth: String? = null) :
     IOException("WebDAV $method failed: HTTP $statusCode")
 
 /** http(s) only, with a host, and no userinfo in the URL (credentials go in their own fields). */
@@ -249,6 +270,20 @@ internal fun parseDigestChallenge(header: String): DigestChallenge? {
         opaque = values["opaque"],
         algorithm = algorithm,
     )
+}
+
+/**
+ * C8: the Digest algorithm a server demands, when it is one this client
+ * doesn't implement. [parseDigestChallenge] returns null for those (and
+ * for non-Digest challenges), so the 401 handler can't tell "unsupported
+ * auth scheme" from "wrong password" without this.
+ */
+internal fun digestChallengeAlgorithm(header: String): String? {
+    if (!header.contains("Digest", ignoreCase = true)) return null
+    val algorithm = Regex("""algorithm\s*=\s*(?:"([^"]*)"|([^\s,]+))""", RegexOption.IGNORE_CASE)
+        .find(header)?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }
+        ?.takeIf { it.isNotBlank() } ?: return null
+    return algorithm.takeIf { !it.equals("MD5", ignoreCase = true) }
 }
 
 internal fun md5Hex(text: String): String {

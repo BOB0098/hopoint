@@ -193,17 +193,128 @@ class AutoSelectTest {
     }
 
     @Test
+    fun beforeConnectLeavesFreshlyFailedSelectedNode() {
+        val settings = AutoSelectSettings(enabled = true)
+        // Selected node failed its latest test (fresh): leave it for the best.
+        val dead = node("dead", "🇯🇵 A", latency = 0).copy(latencyTestedAtMs = NOW)
+        val fast = node("fast", "🇯🇵 B", latency = 60).copy(latencyTestedAtMs = NOW)
+        assertEquals("fast", AutoSelectEngine.pickBeforeConnect(dead, listOf(dead, fast), settings, all, NOW, freshMs = 600_000L)?.id)
+        // Same failure, but stale: no fresh evidence — keep the selected node.
+        val staleDead = dead.copy(latencyTestedAtMs = NOW - 3_600_000L)
+        assertNull(AutoSelectEngine.pickBeforeConnect(staleDead, listOf(staleDead, fast), settings, all, NOW, freshMs = 600_000L))
+        // Failed selected node, nothing else works: stay put.
+        assertNull(AutoSelectEngine.pickBeforeConnect(dead, listOf(dead), settings, all, NOW, freshMs = 600_000L))
+    }
+
+    @Test
+    fun manualPauseStillFailsOver() {
+        val cur = node("cur", "🇯🇵 A")
+        val fast = node("fast", "🇯🇵 B")
+        val pool = listOf(cur, fast)
+        val settings = AutoSelectSettings(manualPaused = true)
+        // Fresh failure of the node in use: the pause does not stop failover.
+        val failed = AutoSelectEngine.Measurements(mapOf("cur" to null, "fast" to 50))
+        val decision = AutoSelectEngine.decide(cur, pool, AutoSelectEngine.rank(pool, settings, failed, NOW), settings, failed, initial = false, nowMs = NOW, lastSwitchAtMs = 0)
+        assertEquals("fast", (decision as AutoSelectEngine.Decision.Switch).target.id)
+        assertTrue(decision.failover)
+    }
+
+    @Test
+    fun manualPauseKeepsHealthyCurrentWhenBetterExists() {
+        val cur = node("cur", "🇯🇵 A")
+        val fast = node("fast", "🇯🇵 B")
+        val pool = listOf(cur, fast)
+        val settings = AutoSelectSettings(manualPaused = true)
+        val m = AutoSelectEngine.Measurements(mapOf("cur" to 900, "fast" to 50))
+        // Unpaused this switches (900 vs 50, tolerance 100); paused it stays.
+        assertTrue(AutoSelectEngine.decide(cur, pool, AutoSelectEngine.rank(pool, settings, m, NOW), settings, m, initial = false, nowMs = NOW, lastSwitchAtMs = 0) is AutoSelectEngine.Decision.Stay)
+    }
+
+    @Test
+    fun failoverSwitchClearsManualPauseButBetterSwitchKeepsIt() {
+        // FlClash fallback's "a dead pin clears itself": the node the
+        // user picked by hand is gone after a failover switch, so the
+        // pause goes with it; a "better" switch leaves the user on the
+        // node they picked, so the pause stays.
+        val paused = AutoSelectSettings(manualPaused = true)
+        assertFalse(AutoSelectEngine.settingsAfterSwitch(paused, failover = true).manualPaused)
+        assertTrue(AutoSelectEngine.settingsAfterSwitch(paused, failover = false).manualPaused)
+        assertFalse(AutoSelectEngine.settingsAfterSwitch(AutoSelectSettings(), failover = true).manualPaused)
+    }
+
+    @Test
+    fun manualPausePickBeforeConnectKeepsHealthySelected() {
+        val settings = AutoSelectSettings(manualPaused = true)
+        // Healthy selected node, fresh results: connect uses the selected
+        // node, not the fastest.
+        val cur = node("cur", "🇯🇵 A", latency = 500).copy(latencyTestedAtMs = NOW)
+        val fast = node("fast", "🇯🇵 B", latency = 60).copy(latencyTestedAtMs = NOW)
+        assertNull(AutoSelectEngine.pickBeforeConnect(cur, listOf(cur, fast), settings, all, NOW, freshMs = 600_000L))
+        // Same, but the selected node freshly failed: switch to the best.
+        val dead = node("dead", "🇯🇵 A", latency = 0).copy(latencyTestedAtMs = NOW)
+        assertEquals("fast", AutoSelectEngine.pickBeforeConnect(dead, listOf(dead, fast), settings, all, NOW, freshMs = 600_000L)?.id)
+        // Healthy selected node outside the chosen groups, nothing fresh:
+        // the manual choice still stands.
+        val grouped = AutoSelectSettings(manualPaused = true, groupIds = listOf("other"))
+        val staleCur = node("cur", "🇯🇵 A", latency = 500).copy(latencyTestedAtMs = NOW - 3_600_000L)
+        val other = node("other", "🇯🇵 B", latency = 60, group = "other").copy(latencyTestedAtMs = NOW - 3_600_000L)
+        assertNull(AutoSelectEngine.pickBeforeConnect(staleCur, listOf(staleCur, other), grouped, all, NOW, freshMs = 600_000L))
+    }
+
+    @Test
     fun settingsSurviveJsonAndFixBadValues() {
         val settings = AutoSelectSettings(
-            enabled = true, groupIds = listOf("a"), regionMode = AutoRegionMode.Preferred, regions = listOf("jp", "HK"),
+            enabled = true, manualPaused = true, groupIds = listOf("a"), regionMode = AutoRegionMode.Preferred, regions = listOf("jp", "HK"),
             criterion = AutoSelectCriterion.Balanced, policy = AutoSwitchPolicy.OnConnect, checkIntervalMinutes = 30,
         ).normalized()
         assertEquals(settings, AutoSelectSettings.fromJson(JSONObject(settings.toJson().toString())))
         assertEquals(listOf("JP", "HK"), settings.regions)
         val bad = AutoSelectSettings.fromJson(JSONObject().put("checkIntervalMinutes", 7).put("criterion", "Nope"))
-        assertEquals(10, bad.checkIntervalMinutes)
+        assertEquals(5, bad.checkIntervalMinutes)
         assertEquals(AutoSelectCriterion.Latency, bad.criterion)
         assertTrue(bad.enabled)
+        assertFalse(bad.manualPaused)
+    }
+
+    @Test
+    fun fastestFreshUsesThePickBeforeConnectAperture() {
+        // A4: fresh + stable + in-pool wins; a stale "fastest", a hidden
+        // node and an unmeasured node never get offered. Default window is
+        // 2x the 5 min check interval = 10 min.
+        val settings = AutoSelectSettings()
+        val staleFast = node("a", "A", latency = 50).copy(latencyTestedAtMs = NOW - 11 * 60_000L)
+        val freshSlow = node("b", "B", latency = 500).copy(latencyTestedAtMs = NOW - 1 * 60_000L)
+        val hiddenFast = node("c", "C", latency = 40).copy(latencyTestedAtMs = NOW - 1 * 60_000L, hiddenUnsupported = true)
+        val unmeasured = node("d", "D")
+        assertEquals("b", AutoSelectEngine.fastestFresh(listOf(staleFast, freshSlow, hiddenFast, unmeasured), settings, all, NOW)?.id)
+        assertNull(AutoSelectEngine.fastestFresh(listOf(staleFast, hiddenFast, unmeasured), settings, all, NOW))
+        assertNull(AutoSelectEngine.fastestFresh(emptyList(), settings, all, NOW))
+    }
+
+    @Test
+    fun freshnessWindowIsTwiceTheCheckInterval() {
+        // A3: one window for every auto-select decision — evaluate, the
+        // failover hooks, pickBeforeConnect and KeepTopPool all read it.
+        // Default check interval 5 min -> 10 min fresh.
+        val settings = AutoSelectSettings()
+        assertEquals(10 * 60_000L, AutoSelectEngine.freshMs(settings))
+        assertEquals(20 * 60_000L, AutoSelectEngine.freshMs(settings.copy(checkIntervalMinutes = 10)))
+        val fresh = node("a", "A", latency = 100).copy(latencyTestedAtMs = NOW - 9 * 60_000L)
+        val stale = node("b", "B", latency = 100).copy(latencyTestedAtMs = NOW - 11 * 60_000L)
+        val never = node("c", "C")
+        assertTrue(AutoSelectEngine.isFresh(fresh, settings, NOW))
+        assertFalse(AutoSelectEngine.isFresh(stale, settings, NOW))
+        assertFalse(AutoSelectEngine.isFresh(never, settings, NOW))
+    }
+
+    @Test
+    fun checkIntervalDefaultIsFiveMinutesAndStoredTenStays() {
+        // Fresh install: 5 minutes (FlClash 300 s, sing-box 3 min,
+        // Hiddify 5 min; Hopoint was the slowest at 10). A phone that
+        // already stored 10 keeps 10 — only the default changed, no
+        // migration (same treatment as the 5 MB speed-test default).
+        assertEquals(5, AutoSelectSettings().checkIntervalMinutes)
+        assertEquals(10, AutoSelectSettings.fromJson(JSONObject().put("checkIntervalMinutes", 10)).checkIntervalMinutes)
     }
 
     @Test

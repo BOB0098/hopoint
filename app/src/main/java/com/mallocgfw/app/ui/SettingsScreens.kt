@@ -622,9 +622,9 @@ internal fun SettingsScreen(
             text = {
                 Text(
                     uiText(
-                        "所有设置恢复成默认值，订阅、节点和规则都不动。这个操作不能撤销。",
-                        "All settings go back to their defaults. Subscriptions, nodes and rules are untouched. This can't be undone.",
-                        "Все настройки вернутся к значениям по умолчанию. Подписки, узлы и правила не трогаются. Отменить нельзя.",
+                        "所有设置恢复成默认值，订阅、节点和规则都不动。这个操作不能撤销。\n\n将被清除的内容包括：Tailscale 密钥、WebDAV 服务器账号和密码（自动备份随之关闭）、以及手写自定义配置文本——这些都没有备份，清除后无法恢复。",
+                        "All settings go back to their defaults. Subscriptions, nodes and rules are untouched. This can't be undone.\n\nThis also clears your Tailscale key, WebDAV server account and password (automatic backup stops with it), and hand-written custom config text — none of these are backed up, and they can't be recovered after clearing.",
+                        "Все настройки вернутся к значениям по умолчанию. Подписки, узлы и правила не трогаются. Отменить нельзя.\n\nПри этом будут удалены ключ Tailscale, учётная запись и пароль сервера WebDAV (автобэкап тоже отключится) и ручная пользовательская конфигурация — их резервной копии нет, восстановить не получится.",
                     ),
                 )
             },
@@ -789,6 +789,11 @@ internal fun GeneralSettingsScreen(
             "已关闭，手动选择节点。",
             "Off — pick a node by hand.",
             "Выкл. — узел выбирается вручную.",
+        )
+        settings.autoSelect.manualPaused -> uiText(
+            "已启用 · 手动选择已暂停切最优",
+            "On · manual choice paused better-switch",
+            "Вкл. · ручной выбор приостановил переход на лучший",
         )
         settings.autoSelect.regionMode == AutoRegionMode.Preferred && settings.autoSelect.regions.isNotEmpty() ->
             uiText(
@@ -1136,6 +1141,8 @@ internal fun AdvancedSettingsScreen(
     keepTopEnabled: Boolean = true,
     keepTopCount: Int = 5,
     keepTopPoolSize: Int = 0,
+    /** D7: the pool is only "in use" while connected — disconnected, the copy says what the next connect will use. */
+    vpnConnected: Boolean = false,
     onKeepTopEnabledChange: (Boolean) -> Unit = {},
     keepTopRetestEnabled: Boolean = false,
     onRetestKeepTop: () -> Unit = {},
@@ -1145,6 +1152,9 @@ internal fun AdvancedSettingsScreen(
     var showExportDialog by rememberSaveable { mutableStateOf(false) }
     var showWebDavDialog by rememberSaveable { mutableStateOf(false) }
     var showProxyModeDialog by rememberSaveable { mutableStateOf(false) }
+    // D6: disconnecting WebDAV wipes the saved server account and
+    // password (unrecoverable) and stops auto-backup — confirm first.
+    var showClearWebDavConfirm by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -1233,15 +1243,25 @@ internal fun AdvancedSettingsScreen(
                             "Off: only the selected node is used, no balancing.",
                             "Выкл.: используется только выбранный узел, без балансировки.",
                         )
-                        keepTopPoolSize >= 2 -> uiText(
+                        keepTopPoolSize >= 2 -> if (vpnConnected) uiText(
                             "正在用最快的 $keepTopPoolSize 个节点轮流分流；下次连接时按最新测速结果重新选。",
                             "Balancing across the fastest $keepTopPoolSize nodes in turn; the pool is re-picked on the next connect from the latest results.",
                             "Балансировка по $keepTopPoolSize самым быстрым узлам по очереди; пул пересобирается при следующем подключении по свежим замерам.",
+                        ) else uiText(
+                            // D7: nothing is running while disconnected —
+                            // the pool size is what the next connect will use.
+                            "下次连接时将用最快的 $keepTopPoolSize 个节点轮流分流；按最新测速结果重新选。",
+                            "The next connect will balance across the fastest $keepTopPoolSize nodes in turn; the pool is re-picked from the latest results.",
+                            "При следующем подключении балансировка пойдёт по $keepTopPoolSize самым быстрым узлам по очереди; пул пересобирается по свежим замерам.",
                         )
-                        keepTopPoolSize == 1 -> uiText(
+                        keepTopPoolSize == 1 -> if (vpnConnected) uiText(
                             "只有 1 个节点有新鲜测速结果，暂用单节点连接；点“重新测试”测一轮，凑够 2 个就开始分流。",
                             "Only one node has a fresh result, so this runs as a single node for now; tap “Test again” to measure a round — balancing starts once two nodes are measured.",
                             "Свежий замер есть только у одного узла — пока одиночное подключение; нажмите «Проверить снова» — балансировка начнётся, когда будет измерено два узла.",
+                        ) else uiText(
+                            "只有 1 个节点有新鲜测速结果，下次连接时暂用单节点连接；点“重新测试”测一轮，凑够 2 个就开始分流。",
+                            "Only one node has a fresh result, so the next connect runs as a single node for now; tap “Test again” to measure a round — balancing starts once two nodes are measured.",
+                            "Свежий замер есть только у одного узла — следующее подключение будет одиночным; нажмите «Проверить снова» — балансировка начнётся, когда будет измерено два узла.",
                         )
                         else -> uiText(
                             "暂无新鲜测速结果，测一轮后再看；凑够 2 个就开始分流。",
@@ -1508,7 +1528,7 @@ internal fun AdvancedSettingsScreen(
                         title = uiText("断开 WebDAV", "Disconnect WebDAV", "Отключить WebDAV"),
                         subtitle = uiText("清除已保存的服务器地址和账号，自动备份也会关闭。", "Clears the saved server address and account, and turns off auto-backup.", "Очищает сохранённый адрес сервера и аккаунт и выключает автобэкап."),
                         actionText = uiText("断开", "Disconnect", "Отключить"),
-                        onAction = onClearWebDav,
+                        onAction = { showClearWebDavConfirm = true },
                     )
                 }
             }
@@ -1524,6 +1544,40 @@ internal fun AdvancedSettingsScreen(
             onConfirm = { dnsMode, customDns ->
                 onDnsChange(dnsMode, customDns)
                 showDnsDialog = false
+            },
+        )
+    }
+
+    // D6: the row already says what disconnecting does; this is the
+    // confirmation before the password is wiped (unrecoverable) and
+    // auto-backup stops.
+    if (showClearWebDavConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearWebDavConfirm = false },
+            title = { Text(uiText("断开 WebDAV？", "Disconnect WebDAV?", "Отключить WebDAV?")) },
+            text = {
+                Text(
+                    uiText(
+                        "将清除已保存的 WebDAV 服务器地址、账号和密码，并关闭每天自动备份。密码清除后无法找回，需要重新填写才能再用。",
+                        "This clears the saved WebDAV server address, account and password, and turns off daily auto-backup. The password can't be recovered after clearing; you'll have to enter it again to use WebDAV.",
+                        "Будут удалены сохранённый адрес сервера WebDAV, учётная запись и пароль, а ежедневный автобэкап выключится. Пароль восстановить не получится — чтобы снова пользоваться WebDAV, придётся ввести его заново.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearWebDavConfirm = false
+                        onClearWebDav()
+                    },
+                ) {
+                    Text(uiText("断开", "Disconnect", "Отключить"), color = Error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearWebDavConfirm = false }) {
+                    Text(uiText("取消", "Cancel", "Отмена"))
+                }
             },
         )
     }
@@ -2330,9 +2384,11 @@ internal fun LogViewerScreen(
 ) {
     // The log level lives here now, as a display filter (research §7b item
     // 8; Hiddify: "only next to the logs does it make sense"). The Xray
-    // level itself stays baked at Warning — there is no setting for it any
-    // more. Xray error lines carry a bracketed level ("[Warning]",
-    // "[Error]" …); plain app lines carry none and only show under 全部.
+    // level itself is set on the Developer screen (updateLogLevel) and by
+    // the Request Log screen's recording switch (Info/Warning) — it is not
+    // baked at Warning. Xray error lines carry a bracketed level
+    // ("[Warning]", "[Error]" …); plain app lines carry none and only
+    // show under 全部.
     var filterName by rememberSaveable { mutableStateOf<String?>(null) }
     val filter = filterName?.let { runCatching { AppLogLevel.valueOf(it) }.getOrNull() }
     val shownLogs = remember(logs, filter) {

@@ -96,8 +96,10 @@ internal fun readRequestLogTail(
 
 /**
  * Request log (a1): a live tail of the Xray access log, newest first.
- * Reached from Settings → 高级 → 诊断 → 请求日志. Polls the file every
- * ~1.5 s while open; rows are real log lines only.
+ * Reached from Settings → 日志 → 请求日志 (moved up from 高级 → 诊断,
+ * b5). Polls the file every ~1.5 s while recording is on; while off it
+ * reads once per visit (manual refresh still re-reads) and does not
+ * poll. Rows are real log lines only.
  *
  * The recording switch is the screen's enabler, not decoration: the
  * access log is only written while the Xray log level is Info
@@ -118,12 +120,23 @@ internal fun RequestLogScreen(
     val scope = rememberCoroutineScope()
     var entries by remember { mutableStateOf(emptyList<RequestLogEntry>()) }
     var refreshTick by remember { mutableStateOf(0) }
+    var clearMessage by remember { mutableStateOf<String?>(null) }
+    // uiText is @Composable: read the string here, not inside the IO launch below.
+    val clearFailedMessage = uiText("清空失败，记录还在，请稍后再试。", "Couldn't clear the log — the entries are still there. Try again later.", "Не удалось очистить журнал — записи остались. Попробуйте позже.")
     LaunchedEffect(accessLoggingEnabled, refreshTick) {
+        // D9: when recording is off the file never grows — read once (so
+        // the refresh button still works and the toggle-off state shows
+        // what is actually in the file) and stop polling, instead of
+        // re-reading the same file every 1.5 s.
+        entries = withContext(Dispatchers.IO) {
+            readRequestLogTail(AppLogManager.xrayAccessLogFile(context))
+        }
+        if (!accessLoggingEnabled) return@LaunchedEffect
         while (true) {
+            delay(REQUEST_LOG_POLL_MS)
             entries = withContext(Dispatchers.IO) {
                 readRequestLogTail(AppLogManager.xrayAccessLogFile(context))
             }
-            delay(REQUEST_LOG_POLL_MS)
         }
     }
     RequestLogContent(
@@ -131,12 +144,25 @@ internal fun RequestLogScreen(
         entries = entries,
         connectionStatus = connectionStatus,
         accessLoggingEnabled = accessLoggingEnabled,
+        clearMessage = clearMessage,
         onBack = onBack,
         onToggleRecording = onToggleRecording,
-        onRefresh = { refreshTick++ },
+        onRefresh = { clearMessage = null; refreshTick++ },
         onClear = {
-            entries = emptyList()
-            scope.launch(Dispatchers.IO) { AppLogManager.clearAccessLog(context) }
+            scope.launch(Dispatchers.IO) {
+                // D9: don't blank the rows first — a failed clear used
+                // to leave the screen empty for 1.5 s until the poll
+                // "resurrected" the old rows. Read back from the file
+                // instead: empty on success, the old rows on failure,
+                // plus a message saying so.
+                if (AppLogManager.clearAccessLog(context)) {
+                    clearMessage = null
+                    entries = readRequestLogTail(AppLogManager.xrayAccessLogFile(context))
+                } else {
+                    clearMessage = clearFailedMessage
+                    entries = readRequestLogTail(AppLogManager.xrayAccessLogFile(context))
+                }
+            }
         },
     )
 }
@@ -152,6 +178,8 @@ internal fun RequestLogContent(
     onToggleRecording: (Boolean) -> Unit,
     onRefresh: () -> Unit,
     onClear: () -> Unit,
+    /** D9: shown when clearing the file failed; null otherwise. */
+    clearMessage: String? = null,
 ) {
     // Rows are dense (0.dp): each row carries its own Small vertical
     // padding plus a GroupDivider, so a screen fits 6–7 requests. The
@@ -186,6 +214,19 @@ internal fun RequestLogContent(
         }
         item(key = "request-log-gap-1") {
             Spacer(modifier = Modifier.fillMaxWidth().height(Spacing.SectionGap))
+        }
+        if (clearMessage != null) {
+            item(key = "request-log-clear-message") {
+                Text(
+                    text = clearMessage,
+                    color = Error,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                )
+            }
+            item(key = "request-log-gap-1b") {
+                Spacer(modifier = Modifier.fillMaxWidth().height(Spacing.SectionGap))
+            }
         }
         item(key = "request-log-recording") {
             SurfaceCard {

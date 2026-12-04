@@ -424,11 +424,14 @@ internal fun SubscriptionsScreen(
             SubscriptionLinkDialog(name = shown.name, url = url, onDismiss = { linkShownId = null })
         }
     }
-    // Delete guard: the usages are computed once, when the delete is asked
-    // for, not on every recomposition while the dialog is open.
+    // Delete guard: the target is read from the live list, and the usages
+    // are recomputed on every composition while the dialog is open (C10)
+    // — a background refresh finishing mid-dialog changes the node count
+    // and what uses the subscription, and a snapshot taken at menu-tap
+    // time would quote the old numbers.
     var deleteTargetId by rememberSaveable { mutableStateOf<String?>(null) }
-    var deleteUsages by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     val deleteTarget = subscriptions.firstOrNull { it.id == deleteTargetId }
+    val deleteUsages = deleteTargetId?.let { onGetDeleteUsages(it) }.orEmpty()
     // "失败 N 项" details dialog (FlClash _handleRefreshAll): the banner
     // opens it; the list itself is owned by the caller.
     var showRefreshFailureDetails by rememberSaveable { mutableStateOf(false) }
@@ -441,7 +444,20 @@ internal fun SubscriptionsScreen(
     // Manual order (b2, FlClash ReorderableProfilesSheet): the stored
     // subscription order, edited by long-press dragging. New
     // subscriptions (not in the saved order yet) append at the end.
-    var manualOrder by remember(subscriptions) { mutableStateOf(subscriptions.map { it.id }) }
+    // C6: snapshotted once on entering manual sort — the old
+    // remember(subscriptions) re-ran on every list instance change (a
+    // refresh finishing, a background sync touching updatedAtMs) and
+    // reset the order mid-drag, so the drag committed against the reset
+    // order and the gesture was wasted. New subscriptions arriving
+    // mid-drag still show: the Manual branch appends ids missing from
+    // manualOrder at the end, and reorderSubscriptions appends unlisted
+    // ids the same way on commit.
+    var manualOrder by remember { mutableStateOf(subscriptions.map { it.id }) }
+    LaunchedEffect(sort) {
+        if (sort == SubscriptionSort.Manual) {
+            manualOrder = subscriptions.map { it.id }
+        }
+    }
     // Long-press drag state (b2): the dragged card id + its pixel offset
     // from its home slot. Null when no drag is in flight.
     var dragId by remember { mutableStateOf<String?>(null) }
@@ -907,7 +923,6 @@ internal fun SubscriptionsScreen(
                                     text = { Text(uiText("删除", "Delete", "Удалить"), color = Error) },
                                     onClick = {
                                         menuOpen = false
-                                        deleteUsages = onGetDeleteUsages(subscription.id)
                                         deleteTargetId = subscription.id
                                     },
                                 )

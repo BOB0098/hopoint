@@ -55,6 +55,14 @@ import org.json.JSONObject
  * a bad fragment at merge time leaves the base config untouched, so a
  * stored override can never brick a connection — the worst case is the
  * generated config running without the patch.
+ *
+ * D3: that promise holds for what [validateFragment] can check
+ * (shape, routing tags, log level). It does NOT cover Xray-level
+ * semantic rejection — a dns.servers object or a policy value that is
+ * shaped right but means nothing to Xray still bricks the connection,
+ * because the override rides the Generated config source and the
+ * Custom-source fallback (XrayCoreManager) never triggers for it.
+ * That fallback is follow-up work, not a doc fix.
  */
 object ConfigOverride {
     /** Top-level Xray sections a fragment may touch. */
@@ -63,12 +71,15 @@ object ConfigOverride {
     /** Routing rules reference these; an `outbounds` fragment must keep them. */
     private val REQUIRED_OUTBOUND_TAGS = setOf("proxy", "direct", "block")
 
+    /** Xray's log levels; anything else makes Xray reject the whole config. */
+    private val LOG_LEVELS = setOf("debug", "info", "warning", "error", "none")
+
     /** Refuse fragments larger than this (a config patch, not a config). */
     const val MAX_FRAGMENT_CHARS = 64 * 1024
 
     sealed interface Validation {
         /** Blank input clears the override; [normalizedJson] is "" then. */
-        data class Valid(val normalizedJson: String) : Validation
+        data class Valid(val normalizedJson: String, val warning: String? = null) : Validation
         data class Invalid(val reason: String) : Validation
     }
 
@@ -122,6 +133,19 @@ object ConfigOverride {
                     tr("log.loglevel 必须是字符串。", "log.loglevel must be a string.", "log.loglevel должен быть строкой."),
                 )
             }
+            // D3: a string is not enough — Xray rejects an unknown level
+            // and the whole config with it. Xray's levels are
+            // debug/info/warning/error/none.
+            val level = log.optString("loglevel")
+            if (level.isNotBlank() && level.lowercase() !in LOG_LEVELS) {
+                return Validation.Invalid(
+                    tr(
+                        "log.loglevel 只能是 ${LOG_LEVELS.joinToString("、")}，现在是「$level」，Xray 会拒收整份配置。",
+                        "log.loglevel must be one of ${LOG_LEVELS.joinToString(", ")}; “$level” makes Xray reject the whole config.",
+                        "log.loglevel должен быть одним из ${LOG_LEVELS.joinToString(", ")}; «$level» заставит Xray отклонить всю конфигурацию.",
+                    ),
+                )
+            }
         }
         if (fragment.has("log") && fragment.opt("log") !is JSONObject) {
             return Validation.Invalid(
@@ -150,6 +174,19 @@ object ConfigOverride {
                 tr("policy 必须是 JSON 对象。", "policy must be a JSON object.", "policy должен быть объектом JSON."),
             )
         }
+        // D3: the tags a routing rule may point at — the built-ins, the
+        // tags this same fragment defines in its outbounds, and
+        // "tailscale" (a generated outbound when Tailscale routes all
+        // traffic). Anything else is a typo or a tag from another config,
+        // and Xray would reject the whole config for it. Collected
+        // leniently here; the outbounds block below still does the strict
+        // shape checks, so a rule pointing at a malformed entry is
+        // refused there anyway. (keeptop-N and routed-node tags are
+        // per-run internals, not something a fragment rule should target.)
+        val fragmentOutboundTags = fragment.optJSONArray("outbounds")?.let { outbounds ->
+            (0 until outbounds.length()).mapNotNull { (outbounds.opt(it) as? JSONObject)?.optString("tag")?.takeIf { tag -> tag.isNotBlank() } }.toSet()
+        }.orEmpty()
+        val knownOutboundTags = REQUIRED_OUTBOUND_TAGS + fragmentOutboundTags + "tailscale"
         fragment.optJSONObject("routing")?.let { routing ->
             routing.opt("domainStrategy")?.let { strategy ->
                 if (strategy !is String) {
@@ -166,9 +203,19 @@ object ConfigOverride {
                             tr("routing.rules 里的每一项必须是对象。", "Every routing.rules entry must be an object.", "Каждая запись routing.rules должна быть объектом."),
                         )
                     }
-                    if (rule.optString("outboundTag").isBlank()) {
+                    val outboundTag = rule.optString("outboundTag")
+                    if (outboundTag.isBlank()) {
                         return Validation.Invalid(
                             tr("routing.rules 里的每条规则都要写 outboundTag（发往哪个出站）。", "Every routing.rules entry needs an outboundTag (which outbound it sends traffic to).", "У каждого правила routing.rules должен быть outboundTag (куда направлять трафик)."),
+                        )
+                    }
+                    if (outboundTag !in knownOutboundTags) {
+                        return Validation.Invalid(
+                            tr(
+                                "routing.rules 里的 outboundTag「$outboundTag」不存在。可用：${knownOutboundTags.sorted().joinToString("、")}（想发往自己的新出站，先在 outbounds 里定义它）。",
+                                "routing.rules outboundTag “$outboundTag” doesn't exist. Available: ${knownOutboundTags.sorted().joinToString(", ")} (to send traffic to your own new outbound, define it in outbounds first).",
+                                "outboundTag «$outboundTag» в routing.rules не существует. Доступно: ${knownOutboundTags.sorted().joinToString(", ")} (чтобы направлять трафик в свой новый исходящий, сначала определите его в outbounds).",
+                            ),
                         )
                     }
                 }
@@ -189,6 +236,7 @@ object ConfigOverride {
                 tr("outbounds 必须是数组。", "outbounds must be an array.", "outbounds должен быть массивом."),
             )
         }
+        var warning: String? = null
         fragment.optJSONArray("outbounds")?.let { outbounds ->
             val seenTags = mutableSetOf<String>()
             for (i in 0 until outbounds.length()) {
@@ -215,8 +263,14 @@ object ConfigOverride {
                     )
                 }
             }
+            // D3: adding only new tags never has to re-copy the three
+            // built-ins (merge is by tag; unmentioned generated outbounds
+            // stay). The three are only required when the fragment
+            // replaces a built-in — and then the user gets a warning:
+            // swapping a built-in's protocol reroutes traffic silently.
+            val replacedBuiltIns = seenTags intersect REQUIRED_OUTBOUND_TAGS
             val missing = REQUIRED_OUTBOUND_TAGS - seenTags
-            if (missing.isNotEmpty()) {
+            if (replacedBuiltIns.isNotEmpty() && missing.isNotEmpty()) {
                 return Validation.Invalid(
                     tr(
                         "outbounds 覆写必须保留 ${missing.sorted().joinToString("、")} 出站（路由规则要用到它们）。",
@@ -225,8 +279,15 @@ object ConfigOverride {
                     ),
                 )
             }
+            if (replacedBuiltIns.isNotEmpty()) {
+                warning = tr(
+                    "出站 ${replacedBuiltIns.sorted().joinToString("、")} 会替换内置出站，流量可能改道。请确认这就是你要的；只加新出站不需要重抄内置出站。",
+                    "Outbound(s) ${replacedBuiltIns.sorted().joinToString(", ")} replace built-in outbound(s); traffic may be rerouted. Make sure this is what you want — adding a new outbound doesn't need the built-ins re-copied.",
+                    "Исходящие ${replacedBuiltIns.sorted().joinToString(", ")} заменяют встроенные; трафик может пойти иначе. Убедитесь, что это то, что нужно; для нового исходящего встроенные копировать не надо.",
+                )
+            }
         }
-        return Validation.Valid(fragment.toString(2))
+        return Validation.Valid(fragment.toString(2), warning)
     }
 
     /**

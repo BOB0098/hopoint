@@ -58,9 +58,10 @@ internal fun CustomConfigScreen(
     settings: AppSettings,
     connected: Boolean,
     onBack: () -> Unit,
-    /** Returns the refusal reason, or null when the save landed. */
-    onSave: (String, Boolean) -> String?,
-    onRestoreGenerated: () -> Unit,
+    /** Returns the save outcome: the refusal reason (null when the save landed) and whether a reconnect actually started (D8 — the "正在重连" copy is decided by this, not by `connected && affectsTunnel` alone). */
+    onSave: (String, Boolean) -> CustomConfigSaveOutcome,
+    /** Returns true when restoring actually started a reconnect (D8). */
+    onRestoreGenerated: () -> Boolean,
 ) {
     var text by rememberSaveable(stateSaver = TextFieldValue.Saver) {
         mutableStateOf(TextFieldValue(settings.customConfigText))
@@ -72,6 +73,7 @@ internal fun CustomConfigScreen(
     // uiText is @Composable: read the strings here, not inside onClick.
     val savedMessage = uiText("已保存。", "Saved.", "Сохранено.")
     val savedReconnectingMessage = uiText("已保存，正在重连 VPN…", "Saved. Reconnecting VPN…", "Сохранено. Переподключение VPN…")
+    val savedDeferredMessage = uiText("已保存，下次连接时生效。", "Saved. Takes effect on the next connection.", "Сохранено. Вступит в силу при следующем подключении.")
     val restoredMessage = uiText("已恢复生成配置，手写内容已保留。", "Generated config restored. Your hand-written text is kept.", "Сгенерированная конфигурация восстановлена. Ваш текст сохранён.")
     val restoredReconnectingMessage = uiText("已恢复生成配置，正在重连 VPN…", "Generated config restored. Reconnecting VPN…", "Сгенерированная конфигурация восстановлена. Переподключение VPN…")
 
@@ -161,14 +163,21 @@ internal fun CustomConfigScreen(
             TextAction(
                 text = uiText("保存", "Save", "Сохранить"),
                 onClick = {
-                    val error = onSave(text.text, enabled)
-                    if (error != null) {
-                        message = error
+                    val outcome = onSave(text.text, enabled)
+                    if (outcome.error != null) {
+                        message = outcome.error
                         messageIsError = true
                     } else {
                         val affectsTunnel = enabled != settings.customConfigEnabled ||
                             (enabled && text.text != settings.customConfigText)
-                        message = if (connected && affectsTunnel) savedReconnectingMessage else savedMessage
+                        // D8: "正在重连" only when a reconnect really
+                        // started; connected-but-nothing-to-reconnect-to
+                        // says the change waits for the next connect.
+                        message = when {
+                            connected && affectsTunnel && outcome.reconnected -> savedReconnectingMessage
+                            connected && affectsTunnel -> savedDeferredMessage
+                            else -> savedMessage
+                        }
                         messageIsError = false
                     }
                 },
@@ -180,9 +189,10 @@ internal fun CustomConfigScreen(
                     // so the generated config is what runs next. The text
                     // is kept for fixing and re-enabling later.
                     val wasEnabled = settings.customConfigEnabled
-                    onRestoreGenerated()
+                    val reconnected = onRestoreGenerated()
                     enabled = false
-                    message = if (connected && wasEnabled) restoredReconnectingMessage else restoredMessage
+                    // D8: "正在重连" only when a reconnect really started.
+                    message = if (connected && wasEnabled && reconnected) restoredReconnectingMessage else restoredMessage
                     messageIsError = false
                 },
             )

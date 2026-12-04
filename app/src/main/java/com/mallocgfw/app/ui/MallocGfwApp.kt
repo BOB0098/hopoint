@@ -67,6 +67,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
@@ -264,12 +265,15 @@ fun MallocGfwApp(
     // the connect path reads (no new probes here). Recomputed when the
     // nodes or the settings change — the same moments the pool itself
     // would change.
-    val keepTopPoolSize = remember(servers, selectedServerId, appSettings) {
+    // A9: the same membership test evaluate() uses, so the preview counts
+    // the pool the next connect would really run. usable() reads whether
+    // the VPN is running, so connectionStatus is a remember key.
+    val keepTopPoolSize = remember(servers, selectedServerId, appSettings, connectionStatus) {
         KeepTopPool.select(
             selected = servers.firstOrNull { it.id == selectedServerId },
             servers = servers,
             settings = appSettings,
-            usable = { ManualNodeFactory.isRunnable(it) },
+            usable = AutoSelectRunner.usable(context),
         )?.members?.size ?: 0
     }
     val serverGroups: List<ServerGroup> by AppStateView { it.serverGroups }
@@ -295,12 +299,26 @@ fun MallocGfwApp(
     var ruleMessage by remember { mutableStateOf<String?>(null) }
     /** "Geo data updated", shown for a moment in the Geo line at the bottom of Rules. */
     var geoDataUpdatedNotice by remember { mutableStateOf(false) }
-    var subscriptionMessage by remember { mutableStateOf<String?>(null) }
+    // C7: survives rotation — a plain remember dropped the banner and
+    // its per-item failure list before the user had read them.
+    var subscriptionMessage by rememberSaveable { mutableStateOf<String?>(null) }
     // "全部同步" batch (FlClash profiles.dart _handleRefreshAll): the
     // per-item failures of the last batch, shown when the user taps the
     // "更新失败 N 项" banner. Cleared when a new batch starts and by any
     // single refresh, so the banner never opens a stale list.
-    var refreshFailures by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    // C7: rememberSaveable too — Pair is not Parcelable, so the list is
+    // flattened to strings by an explicit saver instead of relying on
+    // the default saver.
+    var refreshFailures by rememberSaveable(
+        stateSaver = listSaver(
+            save = { failures -> failures.flatMap { (name, error) -> listOf(name, error) } },
+            restore = { flat ->
+                flat.filterIsInstance<String>().chunked(2).mapNotNull { part ->
+                    if (part.size == 2) part[0] to part[1] else null
+                }
+            },
+        ),
+    ) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     // Monotonic id so only the newest "全部同步" batch may write the
     // final summary; an older batch finishing late must not overwrite it.
     var refreshAllBatchId by remember { mutableIntStateOf(0) }
@@ -607,6 +625,7 @@ fun MallocGfwApp(
 
     // ---- settings backup (ConfigBackup) ----
     var pendingRestore by remember { mutableStateOf<PersistedAppState?>(null) }
+    var pendingSettingsImport by remember { mutableStateOf<com.mallocgfw.app.model.AppSettings?>(null) }
     val backupExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
@@ -710,16 +729,43 @@ fun MallocGfwApp(
                         }
                         buffer.toByteArray()
                     }
-                    com.mallocgfw.app.model.ConfigBackup.parseSettings(String(bytes, Charsets.UTF_8))
+                    com.mallocgfw.app.model.ConfigBackup.parseSettings(String(bytes, Charsets.UTF_8), currentPersistedState())
                 }
             }.onSuccess { parsed ->
-                AppController.edit { it.copy(settings = parsed) }
-                com.mallocgfw.app.model.AppTextLanguage.apply(parsed.language)
-                settingsMessage = tr("设置已导入。", "Settings imported.", "Настройки импортированы.")
+                pendingSettingsImport = parsed
             }.onFailure { error ->
                 AppLogManager.append(context, "BACKUP", "设置文件读取失败", error)
                 settingsMessage = error.message ?: tr("无法读取设置文件。", "Couldn't read the settings file.", "Не удалось прочитать файл настроек.")
             }
+        }
+    }
+
+    /** Opens the settings file picker, refusing while a tunnel built from the old settings is up. */
+    fun pickSettingsImportFile() {
+        if (VpnServiceController.isRunning()) {
+            settingsMessage = tr("请先断开 VPN，再导入设置。", "Disconnect the VPN first, then import settings.", "Сначала отключите VPN, затем импортируйте настройки.")
+        } else {
+            runCatching { settingsImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
+                .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
+        }
+    }
+
+    /** Applies a confirmed settings import. Guarded like a restore: never swap the settings under a live tunnel. */
+    fun applySettingsImport(parsed: com.mallocgfw.app.model.AppSettings) {
+        if (VpnServiceController.isRunning()) {
+            settingsMessage = tr("请先断开 VPN，再导入设置。", "Disconnect the VPN first, then import settings.", "Сначала отключите VPN, затем импортируйте настройки.")
+            return
+        }
+        val oldLogLevel = appSettings.logLevel
+        AppController.edit { it.copy(settings = parsed) }
+        com.mallocgfw.app.model.AppTextLanguage.apply(parsed.language)
+        // The import only runs while disconnected (guard above), so a new
+        // log level follows updateLogLevel's disconnected rule: it takes
+        // effect on the next connection, and the message says so.
+        settingsMessage = if (parsed.logLevel != oldLogLevel) {
+            tr("设置已导入。日志级别将在下次连接时生效。", "Settings imported. The log level takes effect on the next connection.", "Настройки импортированы. Уровень журнала вступит в силу при следующем подключении.")
+        } else {
+            tr("设置已导入。", "Settings imported.", "Настройки импортированы.")
         }
     }
 
@@ -1190,8 +1236,26 @@ fun MallocGfwApp(
             }
             runCatching {
                 val name = context.resolveDisplayName(uri) ?: "附件导入"
-                val content = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                    ?: error("无法读取文件内容。")
+                val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+                    // C9: cap the read — a wrong pick (a video, a backup
+                    // archive) must fail fast instead of loading the whole
+                    // file into memory. One byte past the cap is enough to
+                    // know it is over.
+                    val out = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val read = stream.read(chunk)
+                        if (read < 0) break
+                        total += read
+                        if (total > ImportParser.MAX_IMPORT_FILE_BYTES) {
+                            error(tr("文件太大（超过 2 MB），请选择订阅文件。", "The file is too large (over 2 MB). Choose a subscription file.", "Файл слишком большой (больше 2 МБ). Выберите файл подписки."))
+                        }
+                        out.write(chunk, 0, read)
+                    }
+                    out.toByteArray()
+                } ?: error("无法读取文件内容。")
+                val content = ImportParser.decodeImportFileText(bytes)
                 ImportParser.buildFilePreviewWithProviders(name, content)
             }.onSuccess {
                 pendingImport = it
@@ -1282,7 +1346,8 @@ fun MallocGfwApp(
      * node links and Clash bodies never reach here — they keep the
      * existing confirm flow.
      */
-    suspend fun importBatchSubscriptions(urls: List<String>) {
+    /** Batch subscription import: true when at least one subscription was imported. */
+    suspend fun importBatchSubscriptions(urls: List<String>): Boolean {
         val distinct = urls.distinct()
         val existingUrls = subscriptions.mapNotNull { it.sourceUrl?.trim() }.toSet()
         val fresh = distinct.filter { it !in existingUrls }
@@ -1293,7 +1358,7 @@ fun MallocGfwApp(
                 "These ${distinct.size} subscription links already exist and were skipped.",
                 "Эти ссылки подписок (${distinct.size}) уже существуют и пропущены.",
             )
-            return
+            return false
         }
         var imported = 0
         var reconnectServer: ServerNode? = null
@@ -1313,7 +1378,7 @@ fun MallocGfwApp(
                 "All ${fresh.size} subscriptions failed to import. Check the links and try again.",
                 "Не удалось импортировать подписки (${fresh.size}). Проверьте ссылки и попробуйте снова.",
             )
-            return
+            return false
         }
         subscriptionMessage = buildString {
             append(tr("已导入 $imported 个订阅", "Imported $imported subscriptions", "Импортировано подписок: $imported"))
@@ -1321,13 +1386,20 @@ fun MallocGfwApp(
             if (failed.isNotEmpty()) append(tr("，${failed.size} 个失败", ", ${failed.size} failed", ", не удалось: ${failed.size}"))
             append("。")
         }
-        goToMain(MainTab.Subscriptions)
+        // C5: only pull the user to the subscription list if they are
+        // still in the import flow — a batch takes a while, and the user
+        // may have backed out meanwhile; then the message above is
+        // enough (it shows on the next visit to Subscriptions).
+        if (screen == AppScreen.Import) {
+            goToMain(MainTab.Subscriptions)
+        }
         reconnectServer?.let { server ->
             reconnectVpnForSettingsChange(
                 server = server,
                 message = "订阅已更新，正在重新连接当前线路…",
             )
         }
+        return true
     }
 
     /** A subscription refresh: null when it no longer applies (StateOps.applySubscriptionRefresh). */
@@ -1610,6 +1682,9 @@ fun MallocGfwApp(
                         )
                     }
                 }.onFailure { error ->
+                    // U-4: cancellation is not a fetch failure — rethrow
+                    // it instead of recording a refresh failure for it.
+                    if (error is kotlinx.coroutines.CancellationException) throw error
                     AppController.edit {
                         StateOps.markSubscriptionRefreshFailed(it, subscriptionId, sourceUrl, fetchStartedAtMs)
                             ?: StateOps.endDroppedSubscriptionRefresh(it, subscriptionId, previousStatus)
@@ -2009,6 +2084,11 @@ fun MallocGfwApp(
                 server = activeServer,
                 message = tr("DNS 已更新，正在重连 VPN…", "DNS updated. Reconnecting VPN…", "DNS обновлён. Переподключение VPN…"),
             )
+        } else {
+            // D8: no running tunnel to reconnect (or no server left to
+            // reconnect to) — say the change waits for the next connect
+            // instead of leaving "已切换" to imply it applied.
+            settingsMessage = (settingsMessage ?: "") + tr("下次连接时生效。", "Takes effect on the next connection.", "Вступит в силу при следующем подключении.")
         }
     }
 
@@ -2034,6 +2114,9 @@ fun MallocGfwApp(
                 server = activeServer,
                 message = tr("KeepTop 已更新，正在重连 VPN…", "KeepTop updated. Reconnecting VPN…", "KeepTop обновлён. Переподключение VPN…"),
             )
+        } else {
+            // D8: same as DNS — the change is saved, it applies on the next connect.
+            settingsMessage = (settingsMessage ?: "") + tr("下次连接时生效。", "Takes effect on the next connection.", "Вступит в силу при следующем подключении.")
         }
     }
 
@@ -2052,6 +2135,10 @@ fun MallocGfwApp(
                 server = activeServer,
                 message = tr("$state，正在重连 VPN…", "$state. Reconnecting VPN…", "$state. Переподключение VPN…"),
             )
+        } else {
+            // D8: disconnected, this change used to show nothing at all —
+            // say what happened and when it applies.
+            runtimeMessage = tr("$state，下次连接时生效。", "$state. Takes effect on the next connection.", "$state. Вступит в силу при следующем подключении.")
         }
     }
 
@@ -2059,11 +2146,15 @@ fun MallocGfwApp(
      * null when the save landed. Enabling requires valid text; saving text
      * while enabled requires the new text to be valid too, so the enabled
      * config is never replaced by an invalid one. A change that affects the
-     * running tunnel reconnects it, like a DNS change. */
-    fun updateCustomConfig(text: String, enabled: Boolean): String? {
+     * running tunnel reconnects it, like a DNS change. D8: the outcome
+     * also says whether a reconnect actually started, so the screen's
+     * "正在重连 VPN…" copy is decided by the real reconnect, not by
+     * `connected && affectsTunnel` alone (the resolve can return null
+     * when no server is left at all). */
+    fun updateCustomConfig(text: String, enabled: Boolean): CustomConfigSaveOutcome {
         if (enabled) {
             when (val check = CustomConfig.validate(text)) {
-                is CustomConfig.Check.Invalid -> return check.reason
+                is CustomConfig.Check.Invalid -> return CustomConfigSaveOutcome(error = check.reason, reconnected = false)
                 is CustomConfig.Check.Valid -> Unit
             }
         }
@@ -2076,32 +2167,44 @@ fun MallocGfwApp(
             tr("自定义配置已关闭，将使用生成配置。", "Custom config turned off. The generated config will be used.", "Пользовательская конфигурация отключена. Будет использоваться сгенерированная.")
         }
         if (connectionStatus == ConnectionStatus.Connected && (enabled != wasEnabled || (enabled && text != wasText))) {
-            resolveServerForSettingsReconnect()?.let {
+            val server = resolveServerForSettingsReconnect()
+            if (server != null) {
                 reconnectVpnForSettingsChange(
-                    server = it,
+                    server = server,
                     message = tr("自定义配置已更新，正在重连 VPN…", "Custom config updated. Reconnecting VPN…", "Пользовательская конфигурация обновлена. Переподключение VPN…"),
                 )
+                return CustomConfigSaveOutcome(error = null, reconnected = true)
             }
+            // D8: connected, but nothing left to reconnect to — the
+            // change waits for the next connect.
+            settingsMessage = (settingsMessage ?: "") + tr("下次连接时生效。", "Takes effect on the next connection.", "Вступит в силу при следующем подключении.")
         }
-        return null
+        return CustomConfigSaveOutcome(error = null, reconnected = false)
     }
 
     /** "恢复生成配置" (a4): disables custom mode at once — it always works,
      * because the generated config is always available. The hand-written
-     * text is kept, so it can be fixed and re-enabled later. */
-    fun restoreGeneratedConfig() {
+     * text is kept, so it can be fixed and re-enabled later. Returns true
+     * when a reconnect actually started (D8: the screen's "正在重连 VPN…"
+     * copy is decided by this, not by `connected && wasEnabled` alone). */
+    fun restoreGeneratedConfig(): Boolean {
         val wasEnabled = appSettings.customConfigEnabled
-        if (!wasEnabled && appSettings.customConfigText.isBlank()) return
+        if (!wasEnabled && appSettings.customConfigText.isBlank()) return false
         AppController.edit { StateOps.setCustomConfig(it, false, appSettings.customConfigText) }
         settingsMessage = tr("已恢复生成配置。", "Generated config restored.", "Сгенерированная конфигурация восстановлена.")
         if (connectionStatus == ConnectionStatus.Connected && wasEnabled) {
-            resolveServerForSettingsReconnect()?.let {
+            val server = resolveServerForSettingsReconnect()
+            if (server != null) {
                 reconnectVpnForSettingsChange(
-                    server = it,
+                    server = server,
                     message = tr("已恢复生成配置，正在重连 VPN…", "Generated config restored. Reconnecting VPN…", "Сгенерированная конфигурация восстановлена. Переподключение VPN…"),
                 )
+                return true
             }
+            // D8: connected, but nothing left to reconnect to.
+            settingsMessage = (settingsMessage ?: "") + tr("下次连接时生效。", "Takes effect on the next connection.", "Вступит в силу при следующем подключении.")
         }
+        return false
     }
 
     fun openLogViewer() {
@@ -2124,14 +2227,23 @@ fun MallocGfwApp(
         if (appSettings.logLevel == target) return
         AppController.edit { StateOps.setLogLevel(it, target) }
         if (connectionStatus == ConnectionStatus.Connected || VpnServiceController.isRunning()) {
-            resolveServerForSettingsReconnect()?.let {
+            val server = resolveServerForSettingsReconnect()
+            if (server != null) {
                 reconnectVpnForSettingsChange(
-                    it,
+                    server,
                     tr(
                         "请求记录已${if (enabled) "开启" else "关闭"}，正在重连 VPN…",
                         "Request logging ${if (enabled) "on" else "off"}. Reconnecting VPN…",
                         "Журнал запросов ${if (enabled) "включён" else "выключен"}. Переподключение VPN…",
                     ),
+                )
+            } else {
+                // D8: connected, but nothing left to reconnect to — the
+                // old `?.let` silently did nothing here.
+                runtimeMessage = tr(
+                    "请求记录已${if (enabled) "开启" else "关闭"}，下次连接时生效。",
+                    "Request logging ${if (enabled) "on" else "off"}. Takes effect on the next connection.",
+                    "Журнал запросов ${if (enabled) "включён" else "выключен"}. Вступит в силу при следующем подключении.",
                 )
             }
         } else {
@@ -2170,14 +2282,23 @@ fun MallocGfwApp(
         if (appSettings.logLevel == level) return
         AppController.edit { StateOps.setLogLevel(it, level) }
         if (connectionStatus == ConnectionStatus.Connected || VpnServiceController.isRunning()) {
-            resolveServerForSettingsReconnect()?.let {
+            val server = resolveServerForSettingsReconnect()
+            if (server != null) {
                 reconnectVpnForSettingsChange(
-                    it,
+                    server,
                     tr(
                         "日志级别已更改，正在重连 VPN…",
                         "Log level changed. Reconnecting VPN…",
                         "Уровень журнала изменён. Переподключение VPN…",
                     ),
+                )
+            } else {
+                // D8: connected, but nothing left to reconnect to — the
+                // old `?.let` silently did nothing here.
+                runtimeMessage = tr(
+                    "日志级别已更改，下次连接时生效。",
+                    "Log level changed. Takes effect on the next connection.",
+                    "Уровень журнала изменён. Вступит в силу при следующем подключении.",
                 )
             }
         } else {
@@ -2358,6 +2479,14 @@ fun MallocGfwApp(
                 }
                 scope.launch {
                     manualDisconnectRequested = true
+                    // C3: a manual disconnect cancels any queued reconnect,
+                    // like UiHost.disconnect does — otherwise the pending
+                    // id fires the moment the status lands on Disconnected
+                    // and the VPN comes back right after the user turned
+                    // it off.
+                    pendingReconnectServerId = null
+                    pendingReconnectMessage = null
+                    pendingReconnectAutomatic = false
                     lastRequestedConnectionServerId = null
                     lastFallbackTargetServerId = null
                     appSettings = appSettings.copy(resumeConnectionOnLaunch = false)
@@ -2404,15 +2533,34 @@ fun MallocGfwApp(
         )
     }
 
-    fun testNodeDownload(nodeId: String) {
-        val server = servers.firstOrNull { it.id == nodeId } ?: return
-        if (downloadTestInFlight[nodeId] == true) return
+    /** Whether [nodeId] can start a download test now; marks it as testing when it can. */
+    fun beginDownloadTest(nodeId: String): Boolean {
+        val server = servers.firstOrNull { it.id == nodeId } ?: return false
+        if (downloadTestInFlight[nodeId] == true) {
+            runtimeMessage = tr("节点 ${server.name} 正在测下载速度，请稍候。", "Node ${server.name} is being download-tested. Please wait.", "Узел ${server.name} проверяется на загрузку, подождите.")
+            return false
+        }
+        // B6: the mirror of beginLatencyTest. A group run owns the same
+        // flag for every node it steps through (and clears it in its
+        // finally) — a single test started under it would have its flag
+        // cleared early by the group run, leaving the detail button live
+        // while the test still runs and allowing a second test on top.
+        if (downloadGroupJob?.isActive == true) {
+            runtimeMessage = tr("分组下载测速进行中，请等它完成或先停止。", "A group download test is running; wait for it to finish or stop it first.", "Идёт групповая проверка загрузки; дождитесь её завершения или остановите её.")
+            return false
+        }
         if (!NodeSpeedTester.supports(context, server)) {
             runtimeMessage = NodeSpeedTester.unsupportedMessage()
             showAppSnackbar(NodeSpeedTester.unsupportedMessage())
-            return
+            return false
         }
         downloadTestInFlight[nodeId] = true
+        return true
+    }
+
+    fun testNodeDownload(nodeId: String) {
+        val server = servers.firstOrNull { it.id == nodeId } ?: return
+        if (!beginDownloadTest(nodeId)) return
         runtimeMessage = tr("正在测 ${server.name} 的下载速度…", "Testing the download speed of ${server.name}…", "Проверка загрузки ${server.name}…")
         scope.launch {
             val result = runCatching { NodeSpeedTester.measure(context, server, appSettings) }
@@ -2436,6 +2584,15 @@ fun MallocGfwApp(
     fun testGroupDownload(groupId: String, nodeIds: List<String>, forceRetest: Boolean = false) {
         if (downloadGroupJob?.isActive == true) {
             showAppSnackbar(tr("已经有分组在测速，请等它完成或先停止。", "Another group is being tested; wait or stop it first.", "Уже идёт проверка другой группы; дождитесь или остановите её."))
+            return
+        }
+        // B3: mirror of the latency guard above — a latency batch holds
+        // the same probe lock, and downloads queue behind it (up to 10 s
+        // + 8 s header each), so refuse instead of silently timing out.
+        // There is no stop for a latency batch, so the message only asks
+        // to wait.
+        if (latencyTestInFlight.isNotEmpty()) {
+            showAppSnackbar(tr("正在测延迟，请等它完成后再测下载。", "A latency test is running; wait for it to finish before testing downloads.", "Идёт проверка задержки; дождитесь её завершения, затем проверяйте загрузку."))
             return
         }
         val targets = nodeIds.mapNotNull { id -> servers.firstOrNull { it.id == id } }
@@ -2473,6 +2630,10 @@ fun MallocGfwApp(
         downloadGroupJob = scope.launch {
             var fastest: Pair<ServerNode, Long>? = null
             var tested = 0
+            // B10: like the latency summary, failures count as tested
+            // but are called out separately — a run where half the nodes
+            // failed must not read as "done: N nodes".
+            var failed = 0
             try {
                 supported.forEachIndexed { index, node ->
                     downloadGroupProgress = "${index + 1}/${supported.size}"
@@ -2481,6 +2642,7 @@ fun MallocGfwApp(
                     result.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
                     AppController.edit { StateOps.setNodeDownload(it, node.id, result.getOrNull()) }
                     result.getOrNull()?.let { speed -> if (speed > (fastest?.second ?: 0L)) fastest = node to speed }
+                    if (result.getOrNull() == null) failed++
                     tested++
                     downloadTestInFlight.remove(node.id)
                     // Same 200 ms throttle as the latency path: rebuilding
@@ -2499,13 +2661,31 @@ fun MallocGfwApp(
                 val skipped = candidates.size - supported.size
                 val best = fastest
                 val message = buildString {
-                    append(tr("下载测速完成：$tested 个", "Download test done: $tested nodes", "Проверка завершена: $tested"))
+                    append(
+                        if (failed > 0) {
+                            tr("下载测速完成：$tested 个，$failed 个失败。", "Download test done: $tested nodes, $failed failed.", "Проверка загрузки завершена: $tested, неудач — $failed.")
+                        } else {
+                            tr("下载测速完成：$tested 个", "Download test done: $tested nodes", "Проверка завершена: $tested")
+                        },
+                    )
                     if (best != null) append(tr("，最快 ${best.first.name}（${formatRate(best.second)}）", "; fastest ${best.first.name} (${formatRate(best.second)})", "; быстрее всех ${best.first.name} (${formatRate(best.second)})"))
                     if (skipped > 0) append(tr("，跳过 $skipped 个不支持的节点", "; $skipped unsupported skipped", "; пропущено неподдерживаемых: $skipped"))
                     if (skippedRecentCount > 0) append(tr("，另跳过 $skippedRecentCount 个（15 分钟内已测过下载）", "; skipped $skippedRecentCount more (download-tested in the last 15 min)", "; пропущено ещё $skippedRecentCount (загрузка проверялась за последние 15 мин)"))
                 }
                 runtimeMessage = message
                 showAppSnackbar(message)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // B2: stopping is a user action, not a failure — say how
+                // far it got. The finally below still clears the run
+                // state (progress, job, in-flight ids).
+                val message = if (failed > 0) {
+                    tr("下载测速已停止：已测 $tested 个，$failed 个失败。", "Download test stopped: $tested nodes tested, $failed failed.", "Проверка загрузки остановлена: проверено $tested, неудач — $failed.")
+                } else {
+                    tr("下载测速已停止：已测 $tested 个。", "Download test stopped: $tested nodes tested.", "Проверка загрузки остановлена: проверено $tested.")
+                }
+                runtimeMessage = message
+                showAppSnackbar(message)
+                throw e
             } finally {
                 supported.forEach { downloadTestInFlight.remove(it.id) }
                 downloadGroupId = null
@@ -2534,7 +2714,8 @@ fun MallocGfwApp(
         val inUse = servers.firstOrNull { it.id == (vpnSnapshot.activeServerId ?: selectedServerId) }
         // "Stay in the current country" locks onto the node in use now.
         val reset = if (current.regionMode == com.mallocgfw.app.model.AutoRegionMode.KeepCurrent) current.copy(lockedRegion = "") else current
-        updateAutoSelect(AutoSelectRunner.withLockedRegion(reset.copy(enabled = true), inUse))
+        // Turning it back on starts fresh: any manual pause is cleared.
+        updateAutoSelect(AutoSelectRunner.withLockedRegion(reset.copy(enabled = true, manualPaused = false), inUse))
         val connected = connectionStatus == ConnectionStatus.Connected
         showAppSnackbar(
             if (connected) tr("已开启自动选择节点，正在检测…", "Auto-select is on; checking…", "Автовыбор включён; проверка…")
@@ -2553,18 +2734,87 @@ fun MallocGfwApp(
                 AutoSelectRunner.evaluate(context, selectedServerId, initial = true, lastSwitchAtMs = 0L)
             }.getOrNull()
             if (decision is com.mallocgfw.app.model.AutoSelectEngine.Decision.Switch) {
-                selectedServerId = decision.target.id
+                val now = System.currentTimeMillis()
+                val message = tr(
+                    "${decision.reason}，已改用 ${decision.target.name}。",
+                    "${decision.reason}; switched to ${decision.target.name}.",
+                    "${decision.reason}; переход на ${decision.target.name}.",
+                )
+                // A1: mirror the connected path (switchForAutoSelect) — a
+                // failover switch clears the manual pause (the node the user
+                // picked by hand is gone), and the switch is recorded and
+                // notified per settings, so the "paused" state can't outlive
+                // a failover that already moved the selection. A "better"
+                // switch leaves the pause alone, same as the service path.
+                AppController.edit { state ->
+                    state.copy(
+                        selectedServerId = decision.target.id,
+                        settings = state.settings.copy(
+                            autoSelect = com.mallocgfw.app.model.AutoSelectEngine.settingsAfterSwitch(
+                                state.settings.autoSelect, decision.failover,
+                            ),
+                        ),
+                    )
+                }
                 warmServerSections()
+                // Failover (2026-12-04): say why the selection moved, or
+                // the node changes under the user with no explanation.
+                runtimeMessage = message
+                AutoSelectRunner.recordSwitch(message, now)
+                if (appSettings.autoSelect.notifyOnSwitch) AutoSelectRunner.notifySwitch(context, message)
             }
         }
     }
 
-    /** Choosing a node by hand means the user wants that node: automatic selection stops. */
+    /**
+     * Failover trigger (2026-12-04): a fresh latency failure of the node in
+     * use must wake automatic selection instead of waiting for the next round. The failover itself stays the existing machinery —
+     * this only asks for a check ([autoSelectCheckNow]: the service loop
+     * re-probes the current node once and switches on a second failure, so
+     * one flaky probe never flaps the live tunnel; disconnected, the check
+     * moves the selection so the next connect starts on the best node).
+     *
+     * Guards: the auto-select setting off means off; a manual tap only
+     * pauses "switch when better" (see stopAutoSelectForManualChoice),
+     * failover still wakes the loop. Connecting/Disconnecting means a
+     * manual switch or connect is in flight, don't interfere; a blocking
+     * reconnect in flight means the per-node fallback path already owns
+     * this failure. Only a fresh failure counts (within the shared
+     * auto-select freshness window, [AutoSelectEngine.isFresh]); a stale
+     * one is the next round's job.
+     */
+    private fun maybeFailoverAfterLatencyFailure() {
+        if (!appSettings.autoSelect.enabled) return
+        if (connectionStatus != ConnectionStatus.Connected && connectionStatus != ConnectionStatus.Disconnected) return
+        if (blockingReconnectInFlight) return
+        val currentId = if (connectionStatus == ConnectionStatus.Connected) {
+            vpnSnapshot.activeServerId?.takeIf { it.isNotBlank() }
+        } else {
+            selectedServerId.takeIf { it.isNotBlank() }
+        } ?: return
+        val current = servers.firstOrNull { it.id == currentId } ?: return
+        val nowMs = System.currentTimeMillis()
+        if (current.latencyMs > 0 ||
+            !com.mallocgfw.app.model.AutoSelectEngine.isFresh(current, appSettings.autoSelect, nowMs)
+        ) return
+        AppLogManager.append(context, "AUTO", "当前节点 ${current.name} 最新延迟检测失败，触发自动选择复核")
+        autoSelectCheckNow()
+    }
+
+    /**
+     * Choosing a node by hand pauses only "switch when better": the user's
+     * pick stands while it works. Failure still switches (the failover
+     * hooks wake the loop, and decide() keeps its failure branch) — the
+     * master switch in settings is the only thing that turns automatic
+     * selection off entirely. Persisted: the pause survives a restart,
+     * and only turning the master switch off and on clears it.
+     */
     fun stopAutoSelectForManualChoice(nodeId: String?) {
         if (!appSettings.autoSelect.enabled || nodeId == null) return
         if (nodeId == (vpnSnapshot.activeServerId ?: selectedServerId)) return
-        updateAutoSelect(appSettings.autoSelect.copy(enabled = false))
-        showAppSnackbar(tr("你手动选了节点，已关闭自动选择", "You picked a node, so auto-select is off", "Узел выбран вручную — автовыбор выключен"))
+        if (appSettings.autoSelect.manualPaused) return
+        updateAutoSelect(appSettings.autoSelect.copy(manualPaused = true))
+        showAppSnackbar(tr("已手动选节点，自动切最优已暂停；节点失效时仍会自动切换", "Manual node picked — switching to the best is paused; it still switches if this node fails", "Узел выбран вручную — переход на лучший приостановлен; при сбое переключение продолжится"))
     }
 
     /**
@@ -2573,7 +2823,9 @@ fun MallocGfwApp(
      * publishing a full state edit per node — hundreds of results arriving
      * in bursts used to recompose the whole nodes list per result and the
      * page stopped scrolling. Single manual tests pass null and keep the
-     * immediate edit, the per-result message and the fallback.
+     * immediate edit and the per-result message. A failed probe never
+     * disconnects the live tunnel (U-1): the failure is recorded and the
+     * finally block wakes auto-select, which decides whether to switch.
      *
      * [timeoutSecondsOverride] is the S1 first pass: a group test sweeps
      * every node with a short timeout first, and only the nodes that timed
@@ -2599,6 +2851,7 @@ fun MallocGfwApp(
             AppLogManager.append(context, "LATENCY", "开始检测节点：${server.name} (${server.address}:${server.port})")
         }
         var latencyStateChanged = false
+        var singleTestFailed = false
         try {
             // a8: the delay-test URL + timeout come from settings; both
             // the single test and the group test go through here. S1: the
@@ -2639,41 +2892,24 @@ fun MallocGfwApp(
                         report(nodeId, null, error)
                         latencyStateChanged = true
                     } else {
+                        singleTestFailed = true
                         val before = servers.firstOrNull { it.id == nodeId }
                         AppController.edit { StateOps.setNodeLatency(it, nodeId, null, failureReason) }
                         if (before != null && before != servers.firstOrNull { it.id == nodeId }) latencyStateChanged = true
                     }
-                    val latestIndex = servers.indexOfFirst { it.id == nodeId }
                     AppLogManager.append(context, "LATENCY", "节点检测失败：${server.name}", error)
                     if (announce) {
                         runtimeMessage = tr("节点 ${server.name} 检测失败：${error.message ?: "请稍后重试。"}", "Node ${server.name} test failed: ${error.message ?: "Try again later."}", "Не удалось проверить узел ${server.name}: ${error.message ?: "Повторите попытку позже."}")
                     }
-                    // A probe failure must never flap the live VPN from a
-                    // bulk test: the probe bypasses the VPN (probe process
-                    // / direct socket), so a failed probe says nothing
-                    // about the tunnel, and the live tunnel's health is
-                    // the heartbeat's job. Only a manual single-node test
-                    // may trigger the fallback.
-                    if (announce) {
-                        val latestServer = latestIndex.takeIf { it >= 0 }?.let { servers[it] }
-                        val fallbackServer = latestServer
-                            ?.takeIf {
-                                connectionStatus == ConnectionStatus.Connected &&
-                                    vpnSnapshot.activeServerId == it.id &&
-                                    !blockingReconnectInFlight &&
-                                    pendingReconnectServerId.isNullOrBlank()
-                            }
-                            ?.let(::fallbackNodeFor)
-                        if (latestServer != null && fallbackServer != null) {
-                            AppLogManager.append(context, "FALLBACK", "当前节点检测失败，准备切换备用节点", error)
-                            triggerFallbackReconnect(
-                                source = latestServer,
-                                fallback = fallbackServer,
-                                reason = "当前节点检测不通",
-                                disconnectFirst = true,
-                            )
-                        }
-                    }
+                    // U-1: a probe failure only records the failure (the
+                    // setNodeLatency edit above) — it never disconnects
+                    // the live tunnel, not even for a manual single-node
+                    // test of the node in use. The probe bypasses the VPN
+                    // (probe process / direct socket), so a failed probe
+                    // says nothing about the tunnel; the finally block
+                    // below still wakes auto-select
+                    // (maybeFailoverAfterLatencyFailure), which decides
+                    // with its two-confirmation rule whether to switch.
                 }
         } finally {
             // Always, or one stuck test keeps its node "testing" for the rest of the session.
@@ -2686,6 +2922,11 @@ fun MallocGfwApp(
                     warmServerSections()
                 }
             }
+            // Failover (2026-12-04): a manual single-node test of the node
+            // in use just failed — same wake-up as the group test's. The
+            // group test passes a report, so it never lands here; its own
+            // completion hook covers it once per round instead of per node.
+            if (singleTestFailed) maybeFailoverAfterLatencyFailure()
         }
     }
 
@@ -2744,6 +2985,16 @@ fun MallocGfwApp(
      * results panel from firing early.
      */
     fun testGroupLatency(nodeIds: List<String>, forceRetest: Boolean = false) {
+        // B3: latency and download batches share the probe lock
+        // (NodeSpeedTester: probes and downloads take turns), so the two
+        // runs are mutually exclusive — the later one is refused with a
+        // word, instead of queueing behind a download and timing out
+        // into false failures. Same shape as the download-vs-download
+        // guard in testGroupDownload.
+        if (downloadGroupJob?.isActive == true) {
+            showAppSnackbar(tr("正在测下载速度，请等它完成或先停止。", "A download test is running; wait for it to finish or stop it first.", "Идёт проверка загрузки; дождитесь её завершения или остановите её."))
+            return
+        }
         // S8: partition out the recently tested first — they never reach
         // beginLatencyTest, so they are not marked in flight either.
         val nowMs = System.currentTimeMillis()
@@ -2894,6 +3145,10 @@ fun MallocGfwApp(
                 // One last rebuild so the fastest-node line isn't a second stale.
                 lastLatencyWarmAtMs = 0L
                 warmServerSections()
+                // Failover (2026-12-04): the round just measured the nodes —
+                // if the one in use failed, wake automatic selection now
+                // instead of waiting for its next tick.
+                maybeFailoverAfterLatencyFailure()
             }
         }
     }
@@ -3138,6 +3393,20 @@ fun MallocGfwApp(
         }
     }
 
+    // D4: developer mode is a state gate, not just an entry row. Turning
+    // it off while standing on a developer screen (or landing on one
+    // while it is off, e.g. restored state) goes back at once, so the
+    // log-level picker and the diagnostics/preview screens can't keep
+    // working with the mode off. The entry rows on the Advanced page
+    // already hide when the mode is off; this is the second layer.
+    LaunchedEffect(appSettings.developerMode, screen) {
+        if (!appSettings.developerMode &&
+            screen in setOf(AppScreen.Developer, AppScreen.Diagnostics, AppScreen.ConfigPreview)
+        ) {
+            onBack()
+        }
+    }
+
     // Auto-connect is boot/update-only (VpnBootAutoConnect, v2rayNG / Throne
     // mode): opening the app never starts a connection, so there is no
     // on-open auto-connect effect here anymore. The old effect's
@@ -3202,7 +3471,17 @@ fun MallocGfwApp(
             delay(100)
             attempts += 1
         }
-        if (VpnServiceController.isRunning()) return@LaunchedEffect
+        if (VpnServiceController.isRunning()) {
+            // C3: the service never stopped, so this reconnect is
+            // abandoned — clear the pending id like the normal path does,
+            // or it stays stale and fires on the next Disconnected, and
+            // keeps the Xray-Failed fallback suppressed (it requires a
+            // blank pending id).
+            pendingReconnectServerId = null
+            pendingReconnectMessage = null
+            pendingReconnectAutomatic = false
+            return@LaunchedEffect
+        }
         val server = servers.firstOrNull { it.id == reconnectServerId }
         pendingReconnectServerId = null
         val message = pendingReconnectMessage
@@ -3276,6 +3555,13 @@ fun MallocGfwApp(
         if (blockingReconnectInFlight) {
             blockingReconnectInFlight = false
             blockingReconnectMessage = null
+            // C3: the reconnect this flag belonged to is abandoned with
+            // it — a stale pending id would reconnect the VPN after the
+            // user (or the timeout) gave up on it, and would keep the
+            // Xray-Failed fallback suppressed.
+            pendingReconnectServerId = null
+            pendingReconnectMessage = null
+            pendingReconnectAutomatic = false
         }
     }
 
@@ -3310,6 +3596,35 @@ fun MallocGfwApp(
                 onConfirm = {
                     pendingRestore = null
                     applyRestoredState(restored)
+                },
+            )
+        }
+
+        // D1: anonymous settings import asks first (Hiddify import prompt /
+        // MikuRay "This will overwrite…" warning). The merge rule is in
+        // ConfigBackup.parseSettings: only keys present in the file are
+        // applied, so the dialog can promise the local credentials stay.
+        pendingSettingsImport?.let { parsed ->
+            AlertDialog(
+                onDismissRequest = { pendingSettingsImport = null },
+                title = { Text(uiText("导入设置？", "Import settings?", "Импортировать настройки?")) },
+                text = {
+                    Text(
+                        uiText(
+                            "将用文件里的设置替换本机设置。文件中没有的项保持不变，包括 Tailscale 密钥、WebDAV 账号与密码、自定义配置；开发者模式开关也不会被改动。",
+                            "Settings in the file replace the current ones. Anything missing from the file stays as it is, including the Tailscale key, the WebDAV account and password, and the custom config; the developer-mode switch is left alone too.",
+                            "Настройки из файла заменят текущие. Всё, чего нет в файле, останется как есть, включая ключ Tailscale, учётные данные WebDAV и пользовательскую конфигурацию; переключатель режима разработчика тоже не изменится.",
+                        ),
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingSettingsImport = null
+                        applySettingsImport(parsed)
+                    }) { Text(uiText("导入", "Import", "Импортировать")) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingSettingsImport = null }) { Text(uiText("取消")) }
                 },
             )
         }
@@ -3404,6 +3719,7 @@ fun MallocGfwApp(
             NodesSpeedTestDialog(
                 nodes = servers,
                 sizeMb = appSettings.speedTestSizeMb,
+                freshMs = com.mallocgfw.app.model.AutoSelectEngine.freshMs(appSettings.autoSelect),
                 onSizeChange = { size -> AppController.edit { StateOps.setSpeedTestOptions(it, size, appSettings.speedTestServer) } },
                 onClearResults = { AppController.edit { StateOps.clearTestResults(it) } },
                 // Settings mode never starts a test (onSave guards on
@@ -3557,6 +3873,9 @@ fun MallocGfwApp(
                     onBack = ::onBack,
                     updateBadge = updateBadge,
                     openedFrom = screenHistory.lastOrNull(),
+                    // C11: the import screens highlight the tab they
+                    // were opened from, not always Nodes.
+                    importSourceTab = importReturnTab,
                     // Nodes top-bar actions (user feedback 2026-12-04):
                     // the three buttons sit next to "+" in the fixed top
                     // bar; their triggers are the hoisted state above.
@@ -3567,6 +3886,8 @@ fun MallocGfwApp(
                         serversSpeedDialogOpen = true
                     },
                     onServersOpenSpeedTestSettings = openSpeedTestSettings,
+                    downloadGroupProgress = downloadGroupProgress,
+                    onServersStopDownload = ::stopGroupDownload,
                     serversActionsEnabled = serversActionsEnabled,
                     hideTimeoutProxies = appSettings.hideTimeoutProxies,
                     onServersHideTimeoutChange = { hide ->
@@ -3610,11 +3931,18 @@ fun MallocGfwApp(
                                 }
                             },
                             onOpenNodeDetail = { openNodeDetailForServer(selectedServer?.id) },
-                            // F5: "use the fastest" — a manual choice
-                            // (auto-select stops, like tapping a row),
-                            // then the existing connect/switch path.
+                            // F5: "use the fastest" — the app's own
+                            // recommendation, not a manual node pick: it
+                            // must NOT pause "switch when better" (A5).
+                            // The home card row only mounts while
+                            // auto-select is off (where the pause is a
+                            // no-op anyway); the health sheet shows the
+                            // same offer while auto-select is on, and one
+                            // tap there used to pause "switch when
+                            // better" indefinitely. Tapping a node row or
+                            // the detail page's connect button still
+                            // pauses — those are real manual picks.
                             onSwitchToFastest = { id ->
-                                stopAutoSelectForManualChoice(id)
                                 servers.firstOrNull { it.id == id }?.let { connectOrSwitchServer(it, navigateHomeAfterStart = true) }
                             },
                             onRetestNode = ::testServerLatency,
@@ -3659,10 +3987,14 @@ fun MallocGfwApp(
                             // disconnected (or tapping the active node)
                             // this stays a plain selection: the power
                             // button connects to the selected node. A
-                            // second tap mid-switch is a no-op: the first
-                            // tap already moved the status to
-                            // Disconnecting, so the Connected check fails.
+                            // second tap mid-switch is a true no-op: the
+                            // first tap already moved the status to
+                            // Disconnecting, so nothing runs — not even
+                            // the selection move (it used to flash the
+                            // later-tapped node until activeServerId was
+                            // written back on reconnect).
                             onSelectServer = { id ->
+                                if (connectionStatus == ConnectionStatus.Disconnecting) return@onSelectServer
                                 stopAutoSelectForManualChoice(id)
                                 selectServerForUi(id)
                                 if (connectionStatus == ConnectionStatus.Connected) {
@@ -3693,6 +4025,7 @@ fun MallocGfwApp(
                             speedTestDialogOpen = serversSpeedDialogOpen,
                             onSpeedTestDialogDismiss = { serversSpeedDialogOpen = false },
                             hideTimeoutProxies = appSettings.hideTimeoutProxies,
+                            freshMs = com.mallocgfw.app.model.AutoSelectEngine.freshMs(appSettings.autoSelect),
                             // P3 merge wiring: threads the shared-transition scopes into
                             // ServersScreen -> ServerGridCard ("servers"
                             // prefix matches nodeDetailSharedPrefix on the detail side).
@@ -3824,40 +4157,57 @@ fun MallocGfwApp(
                             onInputChange = { importInput = it },
                             onOpenFile = { fileLauncher.launch(arrayOf("*/*")) },
                             onOpenConfirm = {
+                                // C5: single-flight — the button disables
+                                // on recomposition, but two fast taps can
+                                // both land before it recomposes and launch
+                                // two coroutines. The check-and-set runs
+                                // synchronously on the main thread, so the
+                                // second tap sees the flag and returns.
+                                if (importInFlight) return@ImportScreen
+                                importInFlight = true
                                 scope.launch {
-                                    val submittedInput = importInput
-                                    importInFlight = true
-                                    importError = null
-                                    pendingImport = null
-                                    // Batch subscription import (FlClash
-                                    // importFromUrl de-dupe): every
-                                    // non-blank line an http(s) URL, and
-                                    // none of them an HTTP node share link
-                                    // (userInfo/fragment — see
-                                    // ImportParser.looksLikeHttpProxyShareLink).
-                                    // Anything else keeps the single-preview
-                                    // confirm flow.
-                                    val batchUrls = submittedInput.lines()
-                                        .map { it.trim() }
-                                        .filter { it.isNotEmpty() }
-                                        .takeIf { lines ->
-                                            lines.size >= 2 && lines.all { line ->
-                                                (line.startsWith("http://") || line.startsWith("https://")) &&
-                                                    !ImportParser.looksLikeHttpProxyShareLink(line)
+                                    try {
+                                        val submittedInput = importInput
+                                        importError = null
+                                        pendingImport = null
+                                        // Batch subscription import (FlClash
+                                        // importFromUrl de-dupe): every
+                                        // non-blank line an http(s) URL. No
+                                        // share-link exclusion: fetch-first
+                                        // (C1/C2) — an http(s) URL is always a
+                                        // subscription, even with userInfo or a
+                                        // fragment; ImportParser fetches it and
+                                        // never turns it into a single HTTP node.
+                                        // Anything else keeps the single-preview
+                                        // confirm flow.
+                                        val batchUrls = submittedInput.lines()
+                                            .map { it.trim() }
+                                            .filter { it.isNotEmpty() }
+                                            .takeIf { lines ->
+                                                lines.size >= 2 && lines.all { line ->
+                                                    line.startsWith("http://") || line.startsWith("https://")
+                                                }
                                             }
+                                        if (batchUrls != null) {
+                                            // C4: clear the pasted text only
+                                            // when the batch imported something —
+                                            // on total failure the input stays
+                                            // in the box so it can be checked or
+                                            // tried again (same rule as
+                                            // importFromLink above).
+                                            if (importBatchSubscriptions(batchUrls)) importInput = ""
+                                        } else {
+                                            runCatching { ImportParser.buildPreview(submittedInput) }
+                                                .onSuccess {
+                                                    pendingImport = it
+                                                    importInput = ""
+                                                    navigateSecondary(AppScreen.ConfirmImport)
+                                                }
+                                                .onFailure { importError = it.message ?: "导入失败，请检查链接格式。" }
                                         }
-                                    if (batchUrls != null) {
-                                        importBatchSubscriptions(batchUrls)
-                                    } else {
-                                        runCatching { ImportParser.buildPreview(submittedInput) }
-                                            .onSuccess {
-                                                pendingImport = it
-                                                navigateSecondary(AppScreen.ConfirmImport)
-                                            }
-                                            .onFailure { importError = it.message ?: "导入失败，请检查链接格式。" }
+                                    } finally {
+                                        importInFlight = false
                                     }
-                                    importInput = ""
-                                    importInFlight = false
                                 }
                             },
                         )
@@ -4130,6 +4480,7 @@ fun MallocGfwApp(
                             keepTopEnabled = appSettings.keepTopEnabled,
                             keepTopCount = appSettings.keepTopCount,
                             keepTopPoolSize = keepTopPoolSize,
+                            vpnConnected = connectionStatus == ConnectionStatus.Connected,
                             onKeepTopEnabledChange = { enabled -> updateKeepTop(enabled) },
                             // Retest is the footer's path: a batch latency
                             // run over all subscription nodes (forceRetest,
@@ -4147,10 +4498,7 @@ fun MallocGfwApp(
                                 runCatching { settingsExportLauncher.launch(com.mallocgfw.app.model.ConfigBackup.settingsFileName(System.currentTimeMillis())) }
                                     .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
                             },
-                            onImportSettingsAnonymized = {
-                                runCatching { settingsImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
-                                    .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
-                            },
+                            onImportSettingsAnonymized = { pickSettingsImportFile() },
                         )
 
                         AppScreen.CustomConfig -> CustomConfigScreen(
@@ -4299,9 +4647,15 @@ fun MallocGfwApp(
                                 scope.launch {
                                     TailscaleRuntimeManager.logout(context)
                                         .onSuccess {
+                                            // D5: the device is gone
+                                            // server-side, so the stored
+                                            // auth key is dead — clear it,
+                                            // or the next connect retries
+                                            // with it and fails.
                                             appSettings = appSettings.copy(
                                                 tailscaleEnabled = false,
                                                 tailscaleExitNodeId = "",
+                                                tailscaleAuthKey = "",
                                             )
                                             runtimeMessage = "已从 Tailscale 退出并移除此设备。"
                                             reconnectForTailscaleChange("Tailscale 已退出，正在重新加载分流…")
@@ -4448,6 +4802,7 @@ fun MallocGfwApp(
                         AppScreen.PreProxyNodePicker -> PreProxyNodePickerScreen(
                             padding = padding,
                             mode = nodeLinkPickerMode,
+                            autoSelectEnabled = appSettings.autoSelect.enabled,
                             server = servers.firstOrNull { it.id == preProxyPickerOwnerNodeId }
                                 ?: selectedServer,
                             group = selectedServerGroup,
@@ -4674,6 +5029,9 @@ fun MallocGfwApp(
 /** How long a confirmation notice stays at the top of Settings / Rules. */
 private const val NOTICE_VISIBLE_MS = 4_000L
 private const val BLOCKING_RECONNECT_TIMEOUT_MS = 20_000L
+
+/** D8: what saving a hand-written config did — the refusal reason (null when the save landed) and whether a reconnect actually started, so the screen's copy is decided by the real reconnect. */
+internal data class CustomConfigSaveOutcome(val error: String?, val reconnected: Boolean)
 
 /**
  * Tests running at once for a whole group. The probe process works through

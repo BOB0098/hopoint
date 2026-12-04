@@ -202,9 +202,9 @@ internal fun AutoSelectScreen(
         item {
             Text(
                 uiText(
-                    "按你定的范围和规则自动挑选节点，节点变慢或失效时自动换。只在 VPN 连接时运行；开启后手动点选节点会关闭它。",
-                    "Picks a node within the range and by the rules you set, and moves on when it slows down or fails. Runs while the VPN is connected; choosing a node by hand turns it off.",
-                    "Выбирает узел в заданных рамках и по вашим правилам, меняет его при замедлении или сбое. Работает при подключённом VPN; ручной выбор узла выключает автовыбор.",
+                    "按你定的范围和规则自动挑选节点，节点变慢或失效时自动换。只在 VPN 连接时运行；手动点选节点后，只暂停自动换到更好的节点，当前节点失效时仍会自动切换；关闭再打开可恢复。",
+                    "Picks a node within the range and by the rules you set, and moves on when it slows down or fails. Runs while the VPN is connected; picking a node by hand only pauses switching to a better one — it still switches when the current node fails. Turn it off and on again to resume.",
+                    "Выбирает узел в заданных рамках и по вашим правилам, меняет его при замедлении или сбое. Работает при подключённом VPN; ручной выбор узла только приостанавливает переход на лучший — при сбое текущего узла переключение продолжается. Выключите и снова включите, чтобы возобновить.",
                 ),
                 color = TextSecondary,
                 fontSize = TypeScale.Body,
@@ -223,6 +223,17 @@ internal fun AutoSelectScreen(
                     },
                     icon = Icons.Rounded.AutoAwesome,
                     trailing = { TogglePill(checked = settings.enabled, onClick = onToggle) },
+                )
+            }
+        }
+        if (settings.enabled && settings.manualPaused) {
+            item {
+                NoteBox(
+                    text = uiText(
+                        "手动选择已暂停自动切最优：当前节点失效时仍会自动切换；关闭再打开“自动选最快”可恢复。",
+                        "Manual choice paused switching to the best: it still switches when the current node fails. Turn auto-select off and on again to resume.",
+                        "Ручной выбор приостановил переход на лучший узел: при сбое текущего узла переключение продолжится. Выключите и снова включите автовыбор, чтобы возобновить.",
+                    ),
                 )
             }
         }
@@ -520,7 +531,7 @@ internal fun AutoSelectScreen(
                 Option(minutes, minutesLabel(minutes), "", Icons.Rounded.Schedule)
             },
             selected = settings.checkIntervalMinutes,
-            recommended = 10,
+            recommended = 5,
             onDismiss = { dialog = null },
         ) { value ->
             dialog = null

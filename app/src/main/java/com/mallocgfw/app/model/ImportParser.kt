@@ -3,6 +3,8 @@ package com.mallocgfw.app.model
 import java.net.URI
 import java.net.URL
 import java.net.URLDecoder
+import java.nio.ByteBuffer
+import java.nio.charset.CodingErrorAction
 import java.security.MessageDigest
 import java.util.Base64
 import java.util.Locale
@@ -18,6 +20,32 @@ object ImportParser {
     private const val SUBSCRIPTION_CONNECT_TIMEOUT_MS = 10_000
     private const val SUBSCRIPTION_READ_TIMEOUT_MS = 20_000
 
+    /** C9: the largest file the file picker will read — a subscription file is text; anything bigger is a wrong pick (a video, a backup archive). */
+    const val MAX_IMPORT_FILE_BYTES = 2 * 1024 * 1024
+
+    /**
+     * C9: file bytes to text. Strips a UTF-8 BOM and decodes strict
+     * UTF-8: a GBK (or other non-UTF-8) file used to decode with the
+     * platform default charset into mojibake that the parser then
+     * misread silently. Malformed input is an explicit error, not a
+     * mis-parse.
+     */
+    fun decodeImportFileText(bytes: ByteArray): String {
+        val withoutBom = if (bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte()) {
+            bytes.copyOfRange(3, bytes.size)
+        } else {
+            bytes
+        }
+        return runCatching {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(withoutBom)).toString()
+        }.getOrElse {
+            error(tr("文件不是 UTF-8 编码，请另存为 UTF-8 后再导入。", "The file is not UTF-8 encoded. Save it as UTF-8 and try again.", "Файл не в кодировке UTF-8. Сохраните его как UTF-8 и попробуйте снова."))
+        }
+    }
+
     suspend fun buildPreview(input: String): ImportPreview {
         val trimmed = input.trim()
         require(trimmed.isNotBlank()) { tr("请输入订阅链接或节点 URL。", "Enter a subscription link or node URL.", "Введите ссылку подписки или URL узла.") }
@@ -25,7 +53,13 @@ object ImportParser {
         return when {
             // Several links (or a pasted subscription / Clash body) at once: parse it as content.
             trimmed.lines().count { it.isNotBlank() } > 1 -> buildPastedPreview(trimmed)
-            looksLikeHttpProxyShareLink(trimmed) -> buildLocalPreview(trimmed)
+            // Fetch-first (C1/C2; FlClash parity — its shareLinkSchemes has
+            // no http/https, so an http(s) URL is always downloaded as a
+            // profile, never parsed as a share link): an http(s) URL is
+            // always fetched as a subscription first, even with userInfo or
+            // a fragment (Basic-Auth / anchored subscription links). A
+            // fetch failure is an error, never a silent single HTTP node —
+            // that silent misroute was the 2026-12-04 "1 node" bug.
             trimmed.startsWith("http://") || trimmed.startsWith("https://") -> buildSubscriptionPreview(trimmed)
             ManualNodeFactory.supportsShareLink(trimmed) || ProxyFormats.handlesShareLink(trimmed) -> buildLocalPreview(trimmed)
             else -> runCatching { buildPastedPreview(trimmed) }.getOrElse {
@@ -34,14 +68,131 @@ object ImportParser {
         }
     }
 
-    /** Pasted text holding several nodes; they go to the Local group next to single imports. */
-    private fun buildPastedPreview(content: String): ImportPreview = buildGroupPreview(
-        sourceValue = "pasted",
-        groupName = "Local",
-        groupType = ServerGroupType.Local,
-        autoUpdate = false,
-        content = content,
-    )
+    /**
+     * Pasted text holding several nodes; they go to the Local group next to single imports.
+     *
+     * Fetch-first per line (C1/C2; FlClash parity — http(s) is never a share
+     * link): a bare http(s) line is fetched as a subscription and its nodes
+     * merged in; a fetch failure fails the whole preview instead of silently
+     * turning the URL into a single HTTP node. The remaining lines are parsed
+     * as node content exactly as before (including http:// proxy-node lines
+     * inside a pasted subscription body).
+     *
+     * Merged subscription nodes land in Local without auto-update (the
+     * import box's batch path is what creates real subscriptions); the
+     * summary says so.
+     */
+    private suspend fun buildPastedPreview(content: String): ImportPreview {
+        val lines = content.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val urlLines = lines.filter { it.startsWith("http://") || it.startsWith("https://") }
+        if (urlLines.isEmpty()) {
+            return buildGroupPreview(
+                sourceValue = "pasted",
+                groupName = "Local",
+                groupType = ServerGroupType.Local,
+                autoUpdate = false,
+                content = content,
+            )
+        }
+        val fetched = urlLines.distinct().map { fetchSubscriptionPreview(it) }
+        val fetchedVisibleCount = fetched.sumOf { preview -> preview.nodes.count { !it.hiddenUnsupported } }
+        val restLines = lines.filterNot { it in urlLines.toSet() }
+        val restResult = restLines.takeIf { it.isNotEmpty() }?.let { rest ->
+            runCatching {
+                buildGroupPreview(
+                    sourceValue = "pasted",
+                    groupName = "Local",
+                    groupType = ServerGroupType.Local,
+                    autoUpdate = false,
+                    content = rest.joinToString("\n"),
+                )
+            }
+        }
+        return mergeFetchedNodes(
+            sourceValue = "pasted",
+            group = restResult?.getOrNull()?.group
+                ?: ServerGroup(id = LOCAL_GROUP_ID, name = "Local", type = ServerGroupType.Local, updatedAt = "刚刚"),
+            autoUpdate = false,
+            fetchedNodes = fetched.flatMap { it.nodes },
+            fetchedNote = tr(
+                "其中 $fetchedVisibleCount 个节点来自 ${urlLines.distinct().size} 个订阅链接（已合并为本地节点，不会自动更新）。",
+                "Including $fetchedVisibleCount nodes from ${urlLines.distinct().size} subscription links (merged as local nodes, no auto-update).",
+                "В том числе $fetchedVisibleCount узлов из ${urlLines.distinct().size} ссылок подписок (объединены как локальные узлы, без автообновления).",
+            ),
+            restPreview = restResult?.getOrNull(),
+            restError = restResult?.exceptionOrNull()?.message,
+            subscription = restResult?.getOrNull()?.subscription,
+        )
+    }
+
+    /**
+     * One preview from nodes fetched off http(s) URL lines plus an optional
+     * content-parsed preview. Fetched nodes are remapped into [group] (they
+     * lose their subscription identity and auto-update — callers say so in
+     * [fetchedNote]); ids are de-duplicated across the two parts, and the
+     * summary is recomputed from the combined node list so the counts stay
+     * honest. A content part that failed to parse does not sink fetched
+     * nodes; its error rides in the summary instead.
+     */
+    private fun mergeFetchedNodes(
+        sourceValue: String,
+        group: ServerGroup,
+        autoUpdate: Boolean,
+        fetchedNodes: List<ServerNode>,
+        fetchedNote: String? = null,
+        restPreview: ImportPreview? = null,
+        restError: String? = null,
+        subscription: SubscriptionItem? = null,
+    ): ImportPreview {
+        val restNodes = restPreview?.nodes.orEmpty()
+        require(fetchedNodes.isNotEmpty() || restNodes.isNotEmpty()) {
+            restError ?: tr("没有从导入内容中解析出可用节点。", "No usable nodes were found in the imported content.", "В импортированных данных не найдено рабочих узлов.")
+        }
+        val nodes = withUniqueIdsByPart(
+            listOf(
+                fetchedNodes.map { it.copy(groupId = group.id) },
+                restNodes,
+            ),
+        )
+        val visibleNodeCount = nodes.count { !it.hiddenUnsupported }
+        val hiddenUnsupportedNodeCount = nodes.count { it.hiddenUnsupported }
+        // The rest preview's own summary, minus its recomputable head, keeps
+        // its skipped-type / provider / chain footnotes verbatim.
+        val restSuffix = restPreview?.let { preview ->
+            val head = buildImportSummary(
+                nodeCount = restNodes.count { !it.hiddenUnsupported },
+                autoUpdate = autoUpdate,
+                sourceValue = sourceValue,
+                hiddenUnsupportedNodeCount = restNodes.count { it.hiddenUnsupported },
+                hiddenReason = firstHiddenReason(restNodes),
+            )
+            preview.summary.removePrefix(head)
+        }.orEmpty()
+        val summary = buildString {
+            append(
+                buildImportSummary(
+                    nodeCount = visibleNodeCount,
+                    autoUpdate = autoUpdate,
+                    sourceValue = sourceValue,
+                    hiddenUnsupportedNodeCount = hiddenUnsupportedNodeCount,
+                    hiddenReason = firstHiddenReason(nodes),
+                ),
+            )
+            fetchedNote?.takeIf { fetchedNodes.isNotEmpty() }?.let { append(" $it") }
+            append(restSuffix)
+            restError?.let {
+                append(tr("其余内容未能解析：$it", "The rest of the content could not be parsed: $it", "Остальное содержимое не удалось разобрать: $it"))
+            }
+        }
+        return ImportPreview(
+            input = sourceValue,
+            group = group,
+            nodes = nodes,
+            subscription = subscription?.copy(nodes = visibleNodeCount),
+            summary = summary,
+            hiddenUnsupportedNodeCount = hiddenUnsupportedNodeCount,
+        )
+    }
 
     /** Nodes downloaded from a Clash proxy-provider, with that provider's filters. */
     data class ProviderContent(
@@ -160,8 +311,45 @@ object ImportParser {
     }
 
     /** [buildFilePreview] that also downloads the config's Clash proxy-providers. */
-    suspend fun buildFilePreviewWithProviders(fileName: String, content: String): ImportPreview =
-        buildFilePreview(fileName, content, fetchProviderContents(content))
+    suspend fun buildFilePreviewWithProviders(fileName: String, content: String): ImportPreview {
+        val lines = content.lines().map { it.trim() }.filter { it.isNotBlank() }
+        val allUrls = lines.isNotEmpty() &&
+            lines.all { it.startsWith("http://") || it.startsWith("https://") }
+        if (!allUrls) {
+            return buildFilePreview(fileName, content, fetchProviderContents(content))
+        }
+        // A file that lists nothing but subscription URLs: fetch each one
+        // (fetch-first, same rule as pasted lines) instead of parsing the
+        // URLs as single HTTP nodes. Mixed files are subscription bodies,
+        // where an http(s) line is a proxy node — those keep the old parsing.
+        val cleanName = fileName.substringBeforeLast(".").ifBlank { "导入文件" }
+        val groupId = stableGroupId(fileName)
+        val fetched = lines.distinct().map { fetchSubscriptionPreview(it) }
+        return mergeFetchedNodes(
+            sourceValue = fileName,
+            group = ServerGroup(
+                id = groupId,
+                name = cleanName,
+                type = ServerGroupType.Subscription,
+                sourceUrl = fileName,
+                updatedAt = "刚刚",
+            ),
+            autoUpdate = false,
+            fetchedNodes = fetched.flatMap { it.nodes },
+            subscription = SubscriptionItem(
+                id = groupId,
+                name = cleanName,
+                type = "订阅",
+                nodes = 0,
+                updatedAt = "刚刚",
+                updatedAtMs = System.currentTimeMillis(),
+                nextSync = "文件导入",
+                status = "已导入",
+                autoUpdate = false,
+                sourceUrl = null,
+            ),
+        )
+    }
 
     fun buildSeedSubscriptionPreview(sourceUrl: String, nodeUrl: String): ImportPreview {
         val groupId = stableGroupId(sourceUrl)
@@ -784,17 +972,14 @@ object ImportParser {
         }.getOrNull()
     }
 
-    // Internal (not private) so the batch-import guard in MallocGfwApp
-    // can exclude these lines: an http(s) URL with userInfo or a fragment
-    // is a single HTTP node share link, never a subscription (this is the
-    // misroute behind the 2026-12-04 "1 node" bug — see
-    // SUBSCRIPTION-1-NODE-BUG.md).
-    internal fun looksLikeHttpProxyShareLink(raw: String): Boolean {
-        val uri = runCatching { URI(raw) }.getOrNull() ?: return false
-        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return false
-        if (scheme != "http" && scheme != "https") return false
-        return !uri.userInfo.isNullOrBlank() || !uri.rawFragment.isNullOrBlank()
-    }
+    // Deleted (C1/C2): looksLikeHttpProxyShareLink used to route an http(s)
+    // URL with userInfo or a fragment to a single HTTP node — the misroute
+    // behind the 2026-12-04 "1 node" bug. Fetch-first now: an http(s) URL is
+    // always fetched as a subscription (see buildPreview / buildPastedPreview
+    // / buildFilePreviewWithProviders), and a fetch failure is an error,
+    // never a silent node. http(s) lines inside fetched subscription bodies
+    // are still parsed as HTTP proxy nodes by parseNodeLine — that is
+    // content, not routing.
 
     private fun parseJsonSubscription(
         payload: String,

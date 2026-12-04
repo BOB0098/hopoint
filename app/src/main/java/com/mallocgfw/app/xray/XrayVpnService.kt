@@ -202,7 +202,17 @@ class XrayVpnService : VpnService() {
                 .collect { settings ->
                     if (VpnRuntimeStore.snapshot.value.status != ConnectionStatus.Connected) return@collect
                     if (settings?.enabled == true) {
-                        startAutoSelectMonitor(initialDelayMs = AUTO_SELECT_SETTINGS_DELAY_MS, initial = true)
+                        // A2: a settings change restarts the monitor without
+                        // the first-look cooldown bypass — that bypass is
+                        // only for a fresh connection (see the connect path).
+                        // Otherwise a failover switch's own settings write
+                        // (clearing the manual pause) would restart the
+                        // monitor 2s later with initial=true and could
+                        // switch again at once. With initial=false the
+                        // autoLastSwitchAtMs cooldown still applies to
+                        // "better" switches, while failover keeps bypassing
+                        // it inside decide(), as before.
+                        startAutoSelectMonitor(initialDelayMs = AUTO_SELECT_SETTINGS_DELAY_MS, initial = false)
                     } else {
                         autoSelectJob?.cancel()
                         autoSelectJob = null
@@ -934,6 +944,13 @@ class XrayVpnService : VpnService() {
                             ?: tr("VPN 建立失败。", "Couldn't set up the VPN.", "Не удалось установить VPN.")
                         AppLogManager.append(applicationContext, TAG, "VPN 连接失败：$failureMessage", error)
                         Log.e(TAG, "VPN connect failed: $failureMessage", error)
+                        // §5.1.2: a connect failure is a failed result for
+                        // this node and wakes automatic selection — unless
+                        // it is a local/global failure (see
+                        // noteConnectFailureForAutoSelect), which must not
+                        // burn a healthy node's history. The switch itself
+                        // still needs the second confirmation.
+                        noteConnectFailureForAutoSelect(serverId, error, failureMessage)
                         if (retryOnFailure && scheduleAutoReconnect(serverId, error, failureMessage, generation)) return@onFailure
                         sessionEstablished = false
                         VpnRuntimeStore.reset(
@@ -950,6 +967,49 @@ class XrayVpnService : VpnService() {
                     }
             }
         }
+    }
+
+    /**
+     * §5.1.2 (FlClash: a failed dial counts toward health): a connect
+     * failure is also a failed latency result for that node, and a
+     * wake-up for automatic selection — the monitor loop re-probes the
+     * node once and switches on a second failure, so one failure never
+     * cuts the live tunnel by itself (evaluate's two-confirmation).
+     * Not recorded: no underlying network (the phone is offline, not
+     * the node), automatic selection off (nobody would clear the
+     * failure), and a node that is gone. A user disconnect never
+     * reaches here — it doesn't go through this failure path.
+     *
+     * A6: local/global failures are not recorded either. No dial happens
+     * before the tunnel is up, so a failure raised by connect() itself
+     * cannot be "this node is dead": IllegalArgumentException is the
+     * per-app require() (a setting the user must fix),
+     * IllegalStateException is every error() site (no VPN interface, no
+     * TUN fd, node gone) and every core-start failure (config rejected,
+     * core never reached running), SecurityException is a revoked VPN
+     * permission. Recording any of those against the node would evict
+     * one healthy node per connect attempt until the pool is empty.
+     * Anything else (e.g. an I/O failure fetching a chained pin) keeps
+     * the old behaviour: record once, let the second confirmation decide.
+     */
+    private fun noteConnectFailureForAutoSelect(serverId: String, error: Throwable, failureMessage: String) {
+        val state = AppController.load(applicationContext)
+        if (!state.settings.autoSelect.enabled) return
+        if (state.servers.none { it.id == serverId }) return
+        if (!hasUnderlyingNetwork()) return
+        if (error is IllegalArgumentException || error is IllegalStateException || error is SecurityException) {
+            AppLogManager.append(applicationContext, TAG, "连接失败是本地/全局原因（${error::class.simpleName}），不记到节点头上：$failureMessage")
+            return
+        }
+        AppLogManager.append(applicationContext, TAG, "连接失败，记一次失败并唤醒自动选择：$failureMessage")
+        AppController.edit {
+            com.mallocgfw.app.core.StateOps.setNodeLatencies(
+                it,
+                mapOf(serverId to null),
+                mapOf(serverId to failureMessage),
+            )
+        }
+        AutoSelectRunner.requestCheck()
     }
 
     /**
@@ -1489,13 +1549,17 @@ class XrayVpnService : VpnService() {
         val settings = state.settings.autoSelect
         if (!settings.enabled) return requested
         val selected = state.servers.firstOrNull { it.id == requested }
-        val freshMs = settings.checkIntervalMinutes * 2 * AutoSelectEngine.MINUTE_MS
+        val freshMs = AutoSelectEngine.freshMs(settings)
         val pick = runCatching {
             AutoSelectEngine.pickBeforeConnect(
                 selected = selected,
                 servers = state.servers,
                 settings = AutoSelectRunner.withLockedRegion(settings, selected),
-                usable = { ManualNodeFactory.isRunnable(it) },
+                // A9: the same membership test evaluate() uses — a node
+                // that needs the VPN off to be probed must not be picked
+                // here while evaluate() would never pick it after
+                // connecting.
+                usable = AutoSelectRunner.usable(applicationContext),
                 nowMs = System.currentTimeMillis(),
                 freshMs = freshMs,
             )
@@ -1537,7 +1601,7 @@ class XrayVpnService : VpnService() {
                 firstLook = false
                 autoCheckedThisConnection = true
                 if (decision is AutoSelectEngine.Decision.Switch &&
-                    switchForAutoSelect(activeId, decision.target, decision.reason)
+                    switchForAutoSelect(activeId, decision.target, decision.reason, decision.failover)
                 ) {
                     // The switch restarts the monitor (or hands over to a reconnect).
                     return@launch
@@ -1547,7 +1611,7 @@ class XrayVpnService : VpnService() {
     }
 
     /** True when the switch went ahead (see [switchToFallback]); false when it was called off. */
-    private suspend fun switchForAutoSelect(expectedActiveId: String, target: ServerNode, reason: String): Boolean {
+    private suspend fun switchForAutoSelect(expectedActiveId: String, target: ServerNode, reason: String, failover: Boolean): Boolean {
         operationMutex.withLock {
             val generation = routeGeneration
             val runtime = VpnRuntimeStore.snapshot.value
@@ -1571,8 +1635,19 @@ class XrayVpnService : VpnService() {
                     autoLastSwitchAtMs = now
                     val message = tr("已自动切换到 ${latestTarget.name}（$reason）", "Switched to ${latestTarget.name} automatically ($reason)", "Автоматически переключено на ${latestTarget.name} ($reason)")
                     AppLogManager.append(applicationContext, TAG, message)
-                    AppController.edit {
-                        it.copy(selectedServerId = latestTarget.id, settings = it.settings.copy(lastConnectedServerId = latestTarget.id))
+                    AppController.edit { state ->
+                        state.copy(
+                            selectedServerId = latestTarget.id,
+                            settings = state.settings.copy(
+                                lastConnectedServerId = latestTarget.id,
+                                // A failover switch clears the manual pause
+                                // (the node the user picked by hand is gone);
+                                // a "better" switch leaves it. The paused
+                                // NoteBox / subtitle read the flag live, so
+                                // they stop showing "paused" by themselves.
+                                autoSelect = AutoSelectEngine.settingsAfterSwitch(state.settings.autoSelect, failover),
+                            ),
+                        )
                     }
                     VpnRuntimeStore.updateConnection(
                         applicationContext,

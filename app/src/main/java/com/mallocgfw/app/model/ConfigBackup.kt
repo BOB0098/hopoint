@@ -99,12 +99,20 @@ object ConfigBackup {
     }
 
     /**
-     * The settings in an anonymized export. Throws with a message for the
-     * user when [text] isn't one. Missing keys — including the stripped
-     * credentials — come back as their defaults through the normal
-     * state parser, so importing never invents a value.
+     * The settings in an anonymized export, merged onto [currentState]
+     * (Hiddify's `_importJson` rule: only keys present in the file are
+     * applied; anything missing keeps its local value). That is what makes
+     * an anonymized file safe to import: the stripped credentials
+     * (tailscaleAuthKey, WebDAV account, customConfigText) are absent from
+     * the file, so the local ones survive instead of being reset to empty
+     * by the state parser's defaults.
+     *
+     * developerMode is local-only and never imported: a file must not
+     * silently switch the diagnostics gate on.
+     *
+     * Throws with a message for the user when [text] isn't one.
      */
-    fun parseSettings(text: String): AppSettings {
+    fun parseSettings(text: String, currentState: PersistedAppState): AppSettings {
         val root = runCatching { JSONObject(text) }.getOrNull()
             ?: error(tr("这不是有效的设置文件。", "This isn't a valid settings file.", "Это не файл настроек."))
         if (root.optString("app") != APP || root.optString("kind") != "settings-anonymous") {
@@ -121,6 +129,15 @@ object ConfigBackup {
         }
         val settingsJson = root.optJSONObject("settings")
             ?: error(tr("设置文件已损坏，无法读取。", "The settings file is damaged and can't be read.", "Файл настроек повреждён."))
-        return AppStateStore.normalize(AppStateStore.parseState(JSONObject().put("settings", settingsJson))).settings
+        val merged = JSONObject(
+            (AppStateStore.serializeState(AppStateStore.normalize(currentState)).optJSONObject("settings") ?: JSONObject()).toString(),
+        )
+        val keys = settingsJson.keys()
+        while (keys.hasNext()) {
+            val key = keys.next()
+            if (key == "developerMode") continue
+            merged.put(key, settingsJson.get(key))
+        }
+        return AppStateStore.normalize(AppStateStore.parseState(JSONObject().put("settings", merged))).settings
     }
 }

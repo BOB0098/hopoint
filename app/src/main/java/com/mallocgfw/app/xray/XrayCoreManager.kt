@@ -9,7 +9,6 @@ import com.mallocgfw.app.model.DnsInput
 import com.mallocgfw.app.model.EffectiveConfig
 import com.mallocgfw.app.model.KeepTopConfig
 import com.mallocgfw.app.model.KeepTopPool
-import com.mallocgfw.app.model.ManualNodeFactory
 import com.mallocgfw.app.model.PerAppRouting
 import com.mallocgfw.app.model.StreamingMediaManager
 import com.mallocgfw.app.model.StreamingRoutingSetup
@@ -123,7 +122,7 @@ object XrayCoreManager {
         ) { run, localProxy ->
             val state = run.state
             val settings = state.settings
-            val keepTop = selectKeepTop(state, run.server, run.servers) { AppLogManager.append(context, "KEEPTOP", it) }
+            val keepTop = selectKeepTop(context, state, run.server, run.servers) { AppLogManager.append(context, "KEEPTOP", it) }
             // The standalone core (latency probes) always runs the generated
             // config: a probe must measure the node through the real config,
             // and a hand-written VPN config cannot serve as a probe. Custom
@@ -177,7 +176,7 @@ object XrayCoreManager {
         ) { run, localProxy ->
             val state = run.state
             val settings = state.settings
-            val keepTop = selectKeepTop(state, run.server, run.servers) { AppLogManager.append(context, "KEEPTOP", it) }
+            val keepTop = selectKeepTop(context, state, run.server, run.servers) { AppLogManager.append(context, "KEEPTOP", it) }
             val generated = XrayConfigFactory.buildVpn(
                 node = run.server,
                 availableServers = run.servers,
@@ -221,6 +220,7 @@ object XrayCoreManager {
      * silently presented as the real thing.
      */
     private fun selectKeepTop(
+        context: Context,
         state: com.mallocgfw.app.model.PersistedAppState,
         server: ServerNode,
         /** The node list the config is built from ([StartRun.servers]) — the pool must come from it, not from a second load. */
@@ -232,7 +232,10 @@ object XrayCoreManager {
             selected = server,
             servers = servers,
             settings = settings,
-            usable = { ManualNodeFactory.isRunnable(it) },
+            // A9: the same membership test evaluate() uses, so the pool
+            // the tunnel balances across is the pool auto-select would
+            // pick from after connecting.
+            usable = AutoSelectRunner.usable(context),
         )
         log?.let { emit ->
             if (!settings.keepTopEnabled) return@let
@@ -580,7 +583,7 @@ object XrayCoreManager {
             // Same pool the next connect would run (a4 preview is honest
             // about the config, KeepTop included); no log line here — the
             // preview opens often, the connect is where it is recorded.
-            keepTop = selectKeepTop(state, server, servers),
+            keepTop = selectKeepTop(context, state, server, servers),
         )
         val effective = CustomConfig.resolve(settings, generated)
         val notes = buildList {

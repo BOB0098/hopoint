@@ -102,7 +102,9 @@ object SubscriptionReminders {
         fresh.forEach { post(context, it) }
         // Keep only keys still due: a warning that cleared (renewed) can come back later.
         val stillDue = due.flatMap { it.keys }.toSet()
-        prefs.edit().putStringSet(KEY_SHOWN, (shown intersect stillDue) + fresh.flatMap { it.keys }).apply()
+        val editor = prefs.edit()
+        editor.putStringSet(KEY_SHOWN, (shown intersect stillDue) + fresh.flatMap { it.keys })
+        editor.apply()
     }
 
     private fun post(context: Context, reminder: Reminder) {

@@ -22,6 +22,19 @@ object AppStateStore {
         if (settings.geoRoutingRegion != AppGeoRoutingRegion.English || !automatic) return state
         return state.copy(settings = settings.copy(geoRoutingRegion = AppGeoRoutingRegion.China))
     }
+
+    /**
+     * E2: dailyAutoUpdate was baked on (no switch) but a phone that stored
+     * false keeps false forever — "on by default" was false for those
+     * users, with no way to discover or fix it. Move stored false to true
+     * once, like the region migration above.
+     */
+    private const val DAILY_AUTO_UPDATE_MIGRATION = "migration_daily_auto_update_true_v1"
+
+    internal fun migrateDailyAutoUpdate(state: PersistedAppState): PersistedAppState {
+        if (state.settings.dailyAutoUpdate) return state
+        return state.copy(settings = state.settings.copy(dailyAutoUpdate = true))
+    }
     private const val STATE_KEY = "persisted_app_state_v1"
     private val stateLock = Any()
 
@@ -88,6 +101,7 @@ object AppStateStore {
                 val editor = prefs.edit()
                 editor.putBoolean(RuleSourceManager.DIRECT_DEFAULTS_MIGRATION, true)
                 editor.putBoolean(REGION_DEFAULT_MIGRATION, true)
+                editor.putBoolean(DAILY_AUTO_UPDATE_MIGRATION, true)
                 editor.apply()
                 return@synchronized LoadedAppState(defaults())
             }
@@ -114,6 +128,12 @@ object AppStateStore {
                 val regionEditor = prefs.edit()
                 regionEditor.putBoolean(REGION_DEFAULT_MIGRATION, true)
                 regionEditor.apply()
+            }
+            if (!prefs.getBoolean(DAILY_AUTO_UPDATE_MIGRATION, false)) {
+                normalized = migrateDailyAutoUpdate(normalized).normalized()
+                val dailyEditor = prefs.edit()
+                dailyEditor.putBoolean(DAILY_AUTO_UPDATE_MIGRATION, true)
+                dailyEditor.apply()
             }
             val newlyHiddenUnsupportedNodeCount = normalized.servers.count { normalizedNode ->
                 normalizedNode.hiddenUnsupported &&

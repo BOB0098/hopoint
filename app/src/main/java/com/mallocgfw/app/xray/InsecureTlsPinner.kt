@@ -117,7 +117,9 @@ object InsecureTlsPinner {
                 TlsPinCache.restore(json.keys().asSequence().associateWith { json.getString(it) })
             }
             TlsPinCache.onChanged = { pins ->
-                prefs.edit().putString(KEY_PINS, JSONObject(pins as Map<*, *>).toString()).apply()
+                val editor = prefs.edit()
+                editor.putString(KEY_PINS, JSONObject(pins as Map<*, *>).toString())
+                editor.apply()
             }
             loaded = true
         }

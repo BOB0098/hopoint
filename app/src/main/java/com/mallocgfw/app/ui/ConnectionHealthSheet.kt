@@ -153,7 +153,10 @@ internal fun ConnectionHealthSheet(
                         )
                     }
                     PrimaryActionButton(
-                        text = uiText("用最快的", "Use the fastest", "Перейти на самый быстрый"),
+                        // E11: same offer as the home-card row ("用最快的"
+                        // → "Switch to fastest"); the Russian already
+                        // matched, the English did not ("Use the fastest").
+                        text = uiText("用最快的", "Switch to fastest", "Перейти на самый быстрый"),
                         onClick = { onSwitchToFastest(fastestServer.id) },
                     )
                 }
