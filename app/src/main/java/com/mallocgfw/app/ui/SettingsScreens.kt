@@ -498,11 +498,17 @@ internal fun SettingsScreen(
     onBack: () -> Unit,
     onOpenGeneral: () -> Unit,
     onOpenAdvanced: () -> Unit,
+    onViewLogs: () -> Unit = {},
+    onOpenRequestLog: () -> Unit = {},
 ) {
     // Two doors only (FlClash-style, research §3.2 / §7 item 3): the landing
-    // shows exactly 通用 and 高级 plus one plain-language line each. No
-    // subtitle — the old "偏好与高级" (research §7 item 10) is gone, and no
-    // row here points at a deleted setting.
+    // shows 通用 and 高级 plus one plain-language line each. The one
+    // exception is Logs (b5, FlClash navigation.dart:51 puts Logs in the
+    // nav "more" menu instead of burying it in settings): the two log
+    // rows moved up here from Settings → 高级 → 诊断, so a user chasing
+    // "打不开" reaches them in two taps from the tab bar. No subtitle —
+    // the old "偏好与高级" (research §7 item 10) is gone, and no row here
+    // points at a deleted setting.
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -537,8 +543,34 @@ internal fun SettingsScreen(
                 )
             }
         }
+        item(key = "settings-logs") {
+            // Moved up from 高级 → 诊断 (b5): the log viewer and the
+            // request log are the first thing a user needs when a site
+            // won't open, so they live one tap from the tab bar. The
+            // Advanced 诊断 group keeps 系统诊断 / VPN 权限 / 核心资产;
+            // the two log rows live in exactly one place, here.
+            SettingsGroup(title = uiText("日志", "Logs", "Журналы"), contentPadding = SettingsRowGroupPadding) {
+                SettingActionRow(
+                    title = uiText("查看日志", "View logs", "Просмотр журналов"),
+                    subtitle = uiText("本机保存的运行日志。", "Logs saved on this phone.", "Журналы, сохранённые на телефоне."),
+                    actionText = uiText("查看", "Open", "Открыть"),
+                    onAction = onViewLogs,
+                )
+                GroupDivider(startIndent = 0.dp)
+                SettingActionRow(
+                    title = uiText("请求日志", "Request log", "Журнал запросов"),
+                    subtitle = uiText("每次请求的去向与出口。", "Where each request went, and via which outbound.", "Куда ушёл каждый запрос и через какой выход."),
+                    actionText = uiText("查看", "Open", "Открыть"),
+                    onAction = onOpenRequestLog,
+                )
+            }
+        }
     }
 }
+
+/** Host part of a delay-test URL for the settings subtitle; falls back to the raw value when it doesn't parse. */
+private fun delayTestHost(url: String): String =
+    runCatching { java.net.URI(url.trim()).host }.getOrNull().orEmpty().ifBlank { url }
 
 @Composable
 internal fun GeneralSettingsScreen(
@@ -554,9 +586,11 @@ internal fun GeneralSettingsScreen(
     onOpenAbout: () -> Unit,
     onOpenAutoSelect: () -> Unit = {},
     onOpenSystemVpnSettings: () -> Unit = {},
+    onDelayTestChange: (String, Int) -> Unit = { _, _ -> },
 ) {
     var showAlwaysOnDialog by rememberSaveable { mutableStateOf(false) }
     var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
+    var showDelayTestDialog by rememberSaveable { mutableStateOf(false) }
 
     // Auto-select state for the nav row below (moved here from the Nodes
     // page: it is a connection-behaviour setting, not a node-list action).
@@ -656,6 +690,21 @@ internal fun GeneralSettingsScreen(
                     actionText = uiText("设置", "Set up", "Настроить"),
                     onAction = { showAlwaysOnDialog = true },
                 )
+                GroupDivider(startIndent = 0.dp)
+                SettingActionRow(
+                    // a8 (FlClash general delayTestTimeout + per-group
+                    // testUrl): the delay-test probe address + timeout.
+                    // The subtitle shows the host, not the full URL — a
+                    // long URL would squeeze the row.
+                    title = uiText("延迟测速", "Latency test", "Проверка задержки"),
+                    subtitle = uiText(
+                        "测速地址 ${delayTestHost(settings.delayTestUrl)} · 超时 ${settings.delayTestTimeoutSeconds} 秒。",
+                        "Test URL ${delayTestHost(settings.delayTestUrl)} · ${settings.delayTestTimeoutSeconds}s timeout.",
+                        "Адрес проверки ${delayTestHost(settings.delayTestUrl)} · тайм-аут ${settings.delayTestTimeoutSeconds} с.",
+                    ),
+                    actionText = uiText("设置", "Set up", "Настроить"),
+                    onAction = { showDelayTestDialog = true },
+                )
             }
         }
         item(key = "general-about") {
@@ -695,6 +744,18 @@ internal fun GeneralSettingsScreen(
             },
         )
     }
+
+    if (showDelayTestDialog) {
+        DelayTestSettingsDialog(
+            initialUrl = settings.delayTestUrl,
+            initialTimeoutSeconds = settings.delayTestTimeoutSeconds,
+            onDismiss = { showDelayTestDialog = false },
+            onConfirm = { url, timeoutSeconds ->
+                showDelayTestDialog = false
+                onDelayTestChange(url, timeoutSeconds)
+            },
+        )
+    }
 }
 
 @Composable
@@ -716,20 +777,30 @@ internal fun AdvancedSettingsScreen(
     onOpenWifiRules: () -> Unit = {},
     onAddQuickSettingsTile: () -> Unit,
     onDnsChange: (AppDnsMode, String) -> Unit,
-    onViewLogs: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenPermission: () -> Unit,
     onOpenTailscale: () -> Unit,
     onOpenMcp: () -> Unit,
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
+    onSaveWebDavConfig: (String, String, String) -> Unit = {},
+    onClearWebDav: () -> Unit = {},
+    onToggleWebDavAutoBackup: (Boolean) -> Unit = {},
+    onTestWebDav: () -> Unit = {},
+    onBackupToWebDav: () -> Unit = {},
+    onRestoreFromWebDav: () -> Unit = {},
     /** Manual (Local-group) nodes; the row opens Settings → 手动节点. */
     manualNodeCount: Int = 0,
     onOpenManualNodes: () -> Unit = {},
+    onOpenCustomConfig: () -> Unit = {},
+    onOpenConfigPreview: () -> Unit = {},
+    /** b4: opens the Developer screen; only shown when developer mode is on. */
+    onOpenDeveloper: () -> Unit = {},
 ) {
     var showDnsDialog by rememberSaveable { mutableStateOf(false) }
     var showQuickTileDialog by rememberSaveable { mutableStateOf(false) }
     var showExportDialog by rememberSaveable { mutableStateOf(false) }
+    var showWebDavDialog by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -835,34 +906,77 @@ internal fun AdvancedSettingsScreen(
                 )
             }
         }
-        item(key = "advanced-diagnostics") {
-            // Was "界面": these rows are logs, diagnostics and core build
-            // info, not interface settings. FlClash's equivalent is the
-            // "Logs and diagnostics" section (general.dart:421). The core
-            // assets info row stays here rather than moving to About:
-            // FlClash puts core links in About, but Hopoint users already
-            // find the build here, and moving it would change where it lives.
-            SettingsGroup(title = uiText("诊断", "Diagnostics", "Диагностика"), contentPadding = SettingsRowGroupPadding) {
+        // 用户定 2026-12-04：自定义配置对高级用户可见，不进开发者门控；
+        // 只有运行时预览是调试入口，仍只在开发者模式开启时出现。
+        item(key = "advanced-custom-config") {
+            // Hand-written full Xray config + runtime preview (a4, FlClash
+            // custom profile / preview): the editor replaces the generated
+            // config wholesale; the preview shows what the core runs.
+            SettingsGroup(title = uiText("配置", "Config", "Конфигурация"), contentPadding = SettingsRowGroupPadding) {
                 SettingActionRow(
-                    title = uiText("查看日志", "View logs", "Просмотр журналов"),
-                    subtitle = uiText("本机保存的运行日志。", "Logs saved on this phone.", "Журналы, сохранённые на телефоне."),
-                    actionText = uiText("查看", "Open", "Открыть"),
-                    onAction = onViewLogs,
-                )
-                GroupDivider(startIndent = 0.dp)
-                SettingActionRow(
-                    title = uiText("系统诊断", "System diagnostics", "Системная диагностика"),
-                    subtitle = uiText("故障分析与连接检查。", "Fault analysis and connection checks.", "Анализ неисправностей и проверка соединения."),
+                    title = uiText("自定义配置", "Custom config", "Пользовательская конфигурация"),
+                    subtitle = if (settings.customConfigEnabled) {
+                        uiText("已启用：核心使用手写配置。", "Enabled: the core uses your hand-written config.", "Включено: ядро использует вашу конфигурацию.")
+                    } else {
+                        uiText("手写完整 Xray 配置，替代自动生成。", "Write the full Xray config yourself, replacing the generated one.", "Напишите полную конфигурацию Xray сами вместо сгенерированной.")
+                    },
                     actionText = uiText("进入", "Open", "Открыть"),
-                    onAction = onOpenDiagnostics,
+                    onAction = onOpenCustomConfig,
                 )
-                GroupDivider(startIndent = 0.dp)
+                if (settings.developerMode) {
+                    GroupDivider(startIndent = 0.dp)
+                    SettingActionRow(
+                        title = uiText("运行时预览", "Runtime preview", "Предпросмотр"),
+                        subtitle = uiText("查看核心实际运行的配置。", "See the config the core is actually running.", "Посмотреть конфигурацию, которую реально выполняет ядро."),
+                        actionText = uiText("查看", "View", "Просмотр"),
+                        onAction = onOpenConfigPreview,
+                    )
+                }
+            }
+        }
+        item(key = "advanced-diagnostics") {
+            // Was "界面": these rows are diagnostics and core build
+            // info, not interface settings. FlClash's equivalent is the
+            // "Logs and diagnostics" section (general.dart:421). The log
+            // rows used to live here too; b5 moved them up to the
+            // Settings root (one tap from the tab bar), so they are not
+            // duplicated — 查看日志 / 请求日志 live in exactly one place.
+            // The core assets info row stays here rather than moving to
+            // About: FlClash puts core links in About, but Hopoint users
+            // already find the build here, and moving it would change
+            // where it lives.
+            SettingsGroup(title = uiText("诊断", "Diagnostics", "Диагностика"), contentPadding = SettingsRowGroupPadding) {
+                // 用户定 2026-12-04：系统诊断也进开发者门控——它是调试入口，
+                // 不再是新手的“修连接”路径。
+                if (settings.developerMode) {
+                    SettingActionRow(
+                        title = uiText("系统诊断", "System diagnostics", "Системная диагностика"),
+                        subtitle = uiText("故障分析与连接检查。", "Fault analysis and connection checks.", "Анализ неисправностей и проверка соединения."),
+                        actionText = uiText("进入", "Open", "Открыть"),
+                        onAction = onOpenDiagnostics,
+                    )
+                    GroupDivider(startIndent = 0.dp)
+                }
                 SettingActionRow(
                     title = uiText("VPN 权限", "VPN permission", "Разрешение VPN"),
                     subtitle = uiText("系统 VPN 授权状态。", "System VPN authorization status.", "Статус разрешения системного VPN."),
                     actionText = uiText("进入", "Open", "Открыть"),
                     onAction = onOpenPermission,
                 )
+                // b4: the developer entry only exists while developer mode
+                // is on (FlClash tools.dart:57 shows its developer item the
+                // same way). 系统诊断 is gated the same way (user decision
+                // 2026-12-04): it is a debugging entry, not the
+                // beginner's "fix my connection" path.
+                if (settings.developerMode) {
+                    GroupDivider(startIndent = 0.dp)
+                    SettingActionRow(
+                        title = uiText("开发者模式", "Developer mode", "Режим разработчика"),
+                        subtitle = uiText("调试入口：日志级别、运行时预览与系统诊断。", "Debug entry: log level, runtime preview and system diagnostics.", "Отладка: уровень журнала, предпросмотр и системная диагностика."),
+                        actionText = uiText("进入", "Open", "Открыть"),
+                        onAction = onOpenDeveloper,
+                    )
+                }
                 GroupDivider(startIndent = 0.dp)
                 SettingInfoRow(
                     title = "核心资产",
@@ -897,6 +1011,59 @@ internal fun AdvancedSettingsScreen(
                     secondaryActionText = uiText("恢复", "Restore", "Восстановить"),
                     onSecondaryAction = onImportBackup,
                 )
+                GroupDivider(startIndent = 0.dp)
+                // WebDAV is the same backup over a sync transport (FlClash
+                // parity): the file export above stays the offline base.
+                val webDavConfigured = settings.webDavServerUrl.isNotBlank() &&
+                    settings.webDavUsername.isNotBlank() && settings.webDavPassword.isNotEmpty()
+                val webDavHost = webDavHost(settings.webDavServerUrl)
+                val webDavLastBackup = webDavLastBackupText(settings.webDavLastBackupMs)
+                SettingActionRow(
+                    title = uiText("WebDAV 同步", "WebDAV sync", "Синхронизация WebDAV"),
+                    subtitle = if (webDavConfigured) {
+                        uiText("服务器 $webDavHost · $webDavLastBackup", "Server $webDavHost · $webDavLastBackup", "Сервер $webDavHost · $webDavLastBackup")
+                    } else {
+                        uiText(
+                            "把备份同步到你自己的 WebDAV 服务器（坚果云、Nextcloud 等），换手机直接恢复。",
+                            "Sync backups to your own WebDAV server (Jianguoyun, Nextcloud, …) and restore them on a new phone.",
+                            "Синхронизация копий с вашим сервером WebDAV (Jianguoyun, Nextcloud, …) для восстановления на новом телефоне.",
+                        )
+                    },
+                    actionText = uiText("设置", "Set up", "Настроить"),
+                    onAction = { showWebDavDialog = true },
+                )
+                if (webDavConfigured) {
+                    GroupDivider(startIndent = 0.dp)
+                    SettingActionRow(
+                        title = uiText("测试连接", "Test connection", "Проверка соединения"),
+                        subtitle = uiText("检查服务器是否连得通、备份目录是否可读写。", "Checks that the server answers and the backup folder is readable.", "Проверяет, отвечает ли сервер и доступна ли папка копий."),
+                        actionText = uiText("测试", "Test", "Проверить"),
+                        onAction = onTestWebDav,
+                    )
+                    GroupDivider(startIndent = 0.dp)
+                    SettingDualActionRow(
+                        title = uiText("WebDAV 备份", "WebDAV backup", "Копия WebDAV"),
+                        subtitle = uiText("上传当前配置，或从服务器下载备份恢复。", "Upload the current settings, or download a backup from the server to restore.", "Загрузка текущих настроек или скачивание копии с сервера для восстановления."),
+                        primaryActionText = uiText("备份", "Back up", "Сохранить"),
+                        onPrimaryAction = onBackupToWebDav,
+                        secondaryActionText = uiText("恢复", "Restore", "Восстановить"),
+                        onSecondaryAction = onRestoreFromWebDav,
+                    )
+                    GroupDivider(startIndent = 0.dp)
+                    SettingToggleRow(
+                        title = uiText("每天自动备份", "Daily auto-backup", "Ежедневный автобэкап"),
+                        subtitle = uiText("每天在 Wi-Fi 下充电时，自动把最新配置备份到 WebDAV。", "Automatically backs up the latest settings to WebDAV once a day, on Wi-Fi while charging.", "Автоматически сохраняет последние настройки в WebDAV раз в день, по Wi-Fi во время зарядки."),
+                        checked = settings.webDavAutoBackup,
+                        onToggle = { onToggleWebDavAutoBackup(!settings.webDavAutoBackup) },
+                    )
+                    GroupDivider(startIndent = 0.dp)
+                    SettingActionRow(
+                        title = uiText("断开 WebDAV", "Disconnect WebDAV", "Отключить WebDAV"),
+                        subtitle = uiText("清除已保存的服务器地址和账号，自动备份也会关闭。", "Clears the saved server address and account, and turns off auto-backup.", "Очищает сохранённый адрес сервера и аккаунт и выключает автобэкап."),
+                        actionText = uiText("断开", "Disconnect", "Отключить"),
+                        onAction = onClearWebDav,
+                    )
+                }
             }
         }
     }
@@ -935,6 +1102,36 @@ internal fun AdvancedSettingsScreen(
             },
         )
     }
+
+    if (showWebDavDialog) {
+        WebDavSettingsDialog(
+            initialServerUrl = settings.webDavServerUrl,
+            initialUsername = settings.webDavUsername,
+            initialPassword = settings.webDavPassword,
+            onDismiss = { showWebDavDialog = false },
+            onConfirm = { serverUrl, username, password ->
+                showWebDavDialog = false
+                onSaveWebDavConfig(serverUrl, username, password)
+            },
+        )
+    }
+}
+
+/** Host part of a WebDAV server URL for the settings row; falls back to the raw value when it doesn't parse. */
+private fun webDavHost(serverUrl: String): String =
+    runCatching { java.net.URI(serverUrl.trim()).host }.getOrNull().orEmpty().ifBlank { serverUrl.trim() }
+
+@Composable
+private fun webDavLastBackupText(lastBackupMs: Long): String {
+    if (lastBackupMs <= 0L) return uiText("还没有备份过", "No backup yet", "Пока нет копий")
+    val minutes = ((System.currentTimeMillis() - lastBackupMs) / 60_000L).coerceAtLeast(0L)
+    val ago = when {
+        minutes < 1 -> uiText("刚刚", "just now", "только что")
+        minutes < 60 -> uiText("$minutes 分钟前", "$minutes min ago", "$minutes мин назад")
+        minutes < 60 * 24 -> uiText("${minutes / 60} 小时前", "${minutes / 60} h ago", "${minutes / 60} ч назад")
+        else -> uiText("${minutes / (60 * 24)} 天前", "${minutes / (60 * 24)} d ago", "${minutes / (60 * 24)} дн назад")
+    }
+    return uiText("上次备份：$ago", "Last backup: $ago", "Последняя копия: $ago")
 }
 
 @Composable

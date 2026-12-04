@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
@@ -151,7 +152,16 @@ internal fun GroupChipBar(
                     contentDescription = uiText("全部的分组", "All groups", "Все группы"),
                     onClick = { moreOpen = true },
                 )
-                DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                DropdownMenu(
+                    expanded = moreOpen,
+                    onDismissRequest = { moreOpen = false },
+                    // b8 (FlClash group_tabs.dart:149 maxVisibleItems: 7):
+                    // the overflow menu shows at most 7 groups; with more
+                    // groups it scrolls internally (DropdownMenu content
+                    // is vertically scrollable) instead of filling the
+                    // screen. 7 rows x 48dp (DropdownMenuItem min height).
+                    modifier = Modifier.heightIn(max = 336.dp),
+                ) {
                     groups.forEach { group ->
                         DropdownMenuItem(
                             text = { Text(group.name) },

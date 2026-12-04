@@ -231,7 +231,7 @@ internal fun screenMatchesTab(screen: AppScreen, tab: MainTab): Boolean {
             screen == AppScreen.Permission || screen == AppScreen.LogViewer || screen == AppScreen.Update ||
             screen == AppScreen.OpenSourceLicenses || screen == AppScreen.About || screen == AppScreen.Tailscale || screen == AppScreen.Mcp ||
             screen == AppScreen.Stats || screen == AppScreen.WifiRules
-        MainTab.Subscriptions -> screen == AppScreen.Subscriptions
+        MainTab.Subscriptions -> screen == AppScreen.Subscriptions || screen == AppScreen.SubscriptionOverride
         MainTab.Import -> screen == AppScreen.Import || screen == AppScreen.ConfirmImport
     }
 }

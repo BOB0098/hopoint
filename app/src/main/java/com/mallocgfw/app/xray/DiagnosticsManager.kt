@@ -42,6 +42,8 @@ object DiagnosticsManager {
         server: ServerNode?,
         ruleSources: List<RuleSourceItem>,
         settings: AppSettings = AppStateStore.defaultSettings(),
+        /** Per-subscription override (a3) for [server]'s subscription, so the diagnosed config is the one that runs. */
+        overrideJson: String = "",
     ): List<DiagnosticStep> = withContext(Dispatchers.IO) {
         val routingRules = if (settings.globalProxyEnabled) {
             emptyList()
@@ -51,7 +53,7 @@ object DiagnosticsManager {
         val geoData = GeoDataManager.load(context)
 
         listOf(
-            buildConfigStep(server, settings, ruleSources),
+            buildConfigStep(server, settings, ruleSources, overrideJson),
             buildRulesStep(ruleSources, routingRules.size, geoData, settings.globalProxyEnabled),
             buildCoreStep(xraySnapshot),
             buildVpnStep(connectionStatus, vpnSnapshot, server),
@@ -61,7 +63,7 @@ object DiagnosticsManager {
         )
     }
 
-    private fun buildConfigStep(server: ServerNode?, settings: AppSettings, ruleSources: List<RuleSourceItem>): DiagnosticStep {
+    private fun buildConfigStep(server: ServerNode?, settings: AppSettings, ruleSources: List<RuleSourceItem>, overrideJson: String = ""): DiagnosticStep {
         if (server == null) {
             return noNode("config", "配置解析", tr("当前没有可诊断的节点，请先导入并选择一个节点。", "No node to diagnose. Import and select a node first.", "Нет узла для диагностики. Сначала импортируйте и выберите узел."))
         }
@@ -73,6 +75,7 @@ object DiagnosticsManager {
                 homeSitesDirect = RuleSourceManager.homeSitesDirect(ruleSources),
                 proxyQuicEnabled = settings.proxyQuicEnabled,
                 fallbackDirect = settings.fallbackDirect,
+                overrideJson = overrideJson,
             )
             JSONObject(config)
         }.fold(

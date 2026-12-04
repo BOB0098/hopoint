@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.slideInVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.height
@@ -53,11 +55,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import com.mallocgfw.app.model.ImportPreview
 import com.mallocgfw.app.model.ServerGroupType
 import com.mallocgfw.app.model.SubscriptionItem
@@ -70,6 +78,7 @@ import com.mallocgfw.app.ui.theme.SurfaceLow
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
 import kotlinx.coroutines.delay
+import kotlin.math.min
 
 /** Tabular figures for live-changing values (better-typography). */
 private val tabularNums = TextStyle(fontFeatureSettings = "tnum")
@@ -357,7 +366,7 @@ private fun expiryChip(usage: SubscriptionUsage, nowMs: Long): Pair<String, Bool
 }
 
 /** Display sort for the flat subscription list. Screen-local only; the persisted order is untouched. */
-private enum class SubscriptionSort { Recent, Name, Nodes }
+private enum class SubscriptionSort { Recent, Name, Nodes, Manual }
 
 /**
  * Subscriptions, flat (research §7.6: FlClash profiles.dart + Hiddify
@@ -388,10 +397,16 @@ internal fun SubscriptionsScreen(
     onRefreshAll: () -> Unit = {},
     /** Per-item failures of the last "全部同步" batch; the banner opens them on tap. Empty when the last batch had at most one failure. */
     refreshFailures: List<Pair<String, String>> = emptyList(),
+    /** When the last "全部同步" batch finished; null until the first one runs (b7). */
+    lastRefreshAllAtMs: Long? = null,
     /** Bottom-right add button and empty-state button: opens the Import screen. */
     onAdd: () -> Unit = {},
     /** What uses a subscription (current node, rules, per-app, media routes), for the delete guard. Empty when nothing uses it. */
     onGetDeleteUsages: (String) -> List<String> = { emptyList() },
+    /** Opens the per-subscription config override editor (a3). */
+    onOpenOverride: (String) -> Unit = {},
+    /** Persists a manual subscription order (b2 drag reorder). */
+    onReorderSubscriptions: (List<String>) -> Unit = {},
 ) {
     val nowMs by produceState(initialValue = System.currentTimeMillis()) {
         while (true) {
@@ -420,20 +435,39 @@ internal fun SubscriptionsScreen(
     // opens it; the list itself is owned by the caller.
     var showRefreshFailureDetails by rememberSaveable { mutableStateOf(false) }
     // Sort: display-only, default 最近更新 (Hiddify profilesSort =
-    // (lastUpdate, descending)).
-    var sort by rememberSaveable { mutableStateOf(SubscriptionSort.Recent) }
-    val sorted = remember(subscriptions, sort) {
+    // (lastUpdate, descending)). Stored as the enum NAME, not the enum:
+    // enums are not Bundle-saveable (see DnsSettingsDialog's note), and
+    // a rememberSaveable enum would crash when the state is saved.
+    var sortName by rememberSaveable { mutableStateOf(SubscriptionSort.Recent.name) }
+    val sort = runCatching { SubscriptionSort.valueOf(sortName) }.getOrElse { SubscriptionSort.Recent }
+    // Manual order (b2, FlClash ReorderableProfilesSheet): the stored
+    // subscription order, edited by long-press dragging. New
+    // subscriptions (not in the saved order yet) append at the end.
+    var manualOrder by remember(subscriptions) { mutableStateOf(subscriptions.map { it.id }) }
+    // Long-press drag state (b2): the dragged card id + its pixel offset
+    // from its home slot. Null when no drag is in flight.
+    var dragId by remember { mutableStateOf<String?>(null) }
+    var dragOffsetPx by remember { mutableStateOf(0f) }
+    val sorted = remember(subscriptions, sort, manualOrder) {
         when (sort) {
             SubscriptionSort.Recent -> subscriptions.sortedByDescending { it.updatedAtMs ?: Long.MIN_VALUE }
             SubscriptionSort.Name -> subscriptions.sortedBy { it.name }
             SubscriptionSort.Nodes -> subscriptions.sortedByDescending { it.nodes }
+            SubscriptionSort.Manual -> {
+                val byId = subscriptions.associateBy { it.id }
+                manualOrder.mapNotNull { byId[it] } + subscriptions.filter { it.id !in manualOrder.toSet() }
+            }
         }
     }
     var sortMenuOpen by rememberSaveable { mutableStateOf(false) }
     val listState = rememberRetainedLazyListState()
     // One header item (AppBar) + the optional message item sit above the
-    // subscription rows; the reveal offset counts them.
-    val headerCount = if (message.isNullOrBlank()) 1 else 2
+    // subscription rows; the reveal offset counts them — plus the optional
+    // "上次全部更新" caption (b7) when the list is non-empty, and the
+    // manual-order hint (b2) in manual sort mode.
+    val showLastRefreshCaption = subscriptions.isNotEmpty()
+    val showManualHint = sort == SubscriptionSort.Manual && subscriptions.size > 1
+    val headerCount = 1 + (if (message.isNullOrBlank()) 0 else 1) + (if (showLastRefreshCaption) 1 else 0) + (if (showManualHint) 1 else 0)
     var revealed by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(sorted, activeSubscriptionId, headerCount) {
         if (revealed) return@LaunchedEffect
@@ -476,7 +510,7 @@ internal fun SubscriptionsScreen(
                                 } else {
                                     null
                                 },
-                                onClick = { sort = SubscriptionSort.Recent; sortMenuOpen = false },
+                                onClick = { sortName = SubscriptionSort.Recent.name; sortMenuOpen = false },
                             )
                             DropdownMenuItem(
                                 text = { Text(uiText("名称", "Name", "Имя")) },
@@ -485,7 +519,7 @@ internal fun SubscriptionsScreen(
                                 } else {
                                     null
                                 },
-                                onClick = { sort = SubscriptionSort.Name; sortMenuOpen = false },
+                                onClick = { sortName = SubscriptionSort.Name.name; sortMenuOpen = false },
                             )
                             DropdownMenuItem(
                                 text = { Text(uiText("节点数", "Nodes", "Узлы")) },
@@ -494,10 +528,45 @@ internal fun SubscriptionsScreen(
                                 } else {
                                     null
                                 },
-                                onClick = { sort = SubscriptionSort.Nodes; sortMenuOpen = false },
+                                onClick = { sortName = SubscriptionSort.Nodes.name; sortMenuOpen = false },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(uiText("手动排序", "Manual order", "Вручную")) },
+                                leadingIcon = if (sort == SubscriptionSort.Manual) {
+                                    { Icon(Icons.Rounded.Check, contentDescription = null, tint = Primary) }
+                                } else {
+                                    null
+                                },
+                                onClick = { sortName = SubscriptionSort.Manual.name; sortMenuOpen = false },
                             )
                         }
                     }
+                }
+            }
+            // b7: "上次全部更新时间" — when the last "全部同步" batch
+            // finished, relative (FlClash config page shows the same).
+            if (showLastRefreshCaption) {
+                item {
+                    Text(
+                        text = uiText("上次全部更新：", "Last full update: ", "Последнее полное обновление: ") +
+                            formatRelativeSyncTime(lastRefreshAllAtMs, uiText("从未更新过", "never updated", "никогда не обновлялось"), nowMs),
+                        color = TextSecondary,
+                        fontSize = TypeScale.Meta,
+                        lineHeight = TypeScale.MetaLine,
+                        style = tabularNums,
+                    )
+                }
+            }
+            // b2: in manual order the drag gesture needs discovering —
+            // one caption line under the AppBar says how.
+            if (showManualHint) {
+                item {
+                    Text(
+                        text = uiText("长按卡片上下拖动，可调整订阅顺序。", "Long-press a card and drag it up or down to reorder.", "Нажмите и удерживайте карточку и перетащите её, чтобы изменить порядок."),
+                        color = TextSecondary,
+                        fontSize = TypeScale.Meta,
+                        lineHeight = TypeScale.MetaLine,
+                    )
                 }
             }
             if (!message.isNullOrBlank()) {
@@ -524,21 +593,68 @@ internal fun SubscriptionsScreen(
                 // out on delete (60% of enter, Exit easing).
                 // FlClash profiles.dart:503 — card radius AppCorner.xl
                 // (24); the nearest P1 token is Radius.XLarge (22dp).
+                // b2 drag: while a drag is in flight the placement spring
+                // is off — otherwise the dragged card would animate toward
+                // its new slot AND be translated by the finger, jumping
+                // twice. The dragged card draws above its neighbours
+                // (zIndex) and follows the finger (translationY); the
+                // others snap to their new slots instantly.
+                val isDragged = dragId == subscription.id
                 SurfaceCard(
                     shape = Radius.XLargeShape,
                     modifier = Modifier
-                        .animateItem(
+                        .then(if (dragId == null) Modifier.animateItem(
                             placementSpec = motionSpring(),
                             fadeInSpec = motionSpec(MotionDuration.Card),
                             fadeOutSpec = motionSpec(
                                 MotionDuration.Card * MotionDuration.ExitRatioNumerator / MotionDuration.ExitRatioDenominator,
                                 MotionEasing.Exit,
                             ),
-                        )
-                        // FlClash profiles.dart:500 — ContextMenuRegion:
-                        // long-press opens the same overflow menu as ⋮.
-                        .pointerInput(Unit) {
-                            detectTapGestures(onLongPress = { menuOpen = true })
+                        ) else Modifier)
+                        .zIndex(if (isDragged) 1f else 0f)
+                        .graphicsLayer { translationY = if (isDragged) dragOffsetPx else 0f }
+                        .pointerInput(sort, subscription.id) {
+                            if (sort != SubscriptionSort.Manual) {
+                                // FlClash profiles.dart:500 — ContextMenuRegion:
+                                // long-press opens the same overflow menu as ⋮.
+                                detectTapGestures(onLongPress = { menuOpen = true })
+                            } else {
+                                // FlClash ReorderableProfilesSheet
+                                // (profiles.dart:84,600): long-press drag.
+                                // The list does not auto-scroll at the
+                                // edges — a long list is dragged within the
+                                // visible area; the order commits on release.
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { dragId = subscription.id; dragOffsetPx = 0f },
+                                    onDragCancel = { dragId = null; dragOffsetPx = 0f },
+                                    onDragEnd = {
+                                        dragId = null
+                                        dragOffsetPx = 0f
+                                        onReorderSubscriptions(manualOrder)
+                                    },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        dragOffsetPx += dragAmount.y
+                                        val info = listState.layoutInfo.visibleItemsInfo
+                                        val dragged = info.firstOrNull { it.key == subscription.id }
+                                            ?: return@detectDragGesturesAfterLongPress
+                                        val center = dragged.offset + dragOffsetPx + dragged.size / 2
+                                        val target = info.firstOrNull {
+                                            it.key is String && it.key != subscription.id &&
+                                                center >= it.offset && center <= it.offset + it.size
+                                        } ?: return@detectDragGesturesAfterLongPress
+                                        val fromIndex = manualOrder.indexOf(subscription.id)
+                                        val toIndex = manualOrder.indexOf(target.key as String)
+                                        if (fromIndex < 0 || toIndex < 0 || fromIndex == toIndex) return@detectDragGesturesAfterLongPress
+                                        // Keep the card under the finger: its
+                                        // home moved by (target - dragged).
+                                        dragOffsetPx += (dragged.offset - target.offset)
+                                        manualOrder = manualOrder.toMutableList().also {
+                                            it.add(toIndex, it.removeAt(fromIndex))
+                                        }
+                                    },
+                                )
+                            }
                         },
                 ) {
                     Row(
@@ -548,35 +664,86 @@ internal fun SubscriptionsScreen(
                     ) {
                         RowIcon(icon = Icons.Rounded.Inventory2, tint = if (failed) Error else Primary)
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
+                            // Expiry chip gives way (FlClash ChipTitle._fitsExpire,
+                            // chip_title.dart:52-64): the chip is shown only when
+                            // the row still leaves the title at least half its
+                            // width — otherwise a long name gets squeezed into
+                            // a slit. Measured with TextMeasurer, not guessed.
+                            BoxWithConstraints(
+                                modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(
-                                    text = uiText(subscription.name),
-                                    color = TextPrimary,
-                                    // FlClash profiles.dart:371 — headline
-                                    // 17sp semibold.
-                                    fontSize = TypeScale.CardTitle,
-                                    lineHeight = TypeScale.CardTitleLine,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                // Expiry chip (FlClash profiles.dart:402-420):
-                                // the provider-reported date, red once
-                                // expired. The usage line below is traffic
-                                // only, so the date is not repeated.
-                                subscription.usage?.let { usage ->
-                                    expiryChip(usage, nowMs)?.let { (date, expired) ->
-                                        StatusPill(
-                                            text = date,
-                                            color = if (expired) Error else Primary,
-                                            background = (if (expired) Error else Primary).copy(alpha = 0.12f),
-                                            compact = true,
-                                        )
+                                val density = LocalDensity.current
+                                val maxWidthPx = with(density) { maxWidth.toPx() }
+                                val measurer = rememberTextMeasurer()
+                                val name = uiText(subscription.name)
+                                val chip = subscription.usage?.let { expiryChip(it, nowMs) }
+                                val showChip = if (chip == null) {
+                                    false
+                                } else {
+                                    val (date, _) = chip
+                                    val titleWidthPx = remember(name, measurer) {
+                                        measurer.measure(
+                                            text = AnnotatedString(name),
+                                            style = TextStyle(fontSize = TypeScale.CardTitle, fontWeight = FontWeight.SemiBold),
+                                            maxLines = 1,
+                                            constraints = Constraints(maxWidth = Constraints.Infinity),
+                                        ).size.width.toFloat()
                                     }
+                                    // Chip width = date text + StatusPill compact
+                                    // horizontal padding (2 × Medium) + the
+                                    // title/chip gap (Small).
+                                    val chipWidthPx = remember(date, measurer) {
+                                        measurer.measure(
+                                            text = AnnotatedString(date),
+                                            style = TextStyle(fontSize = TypeScale.Tiny, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                                            maxLines = 1,
+                                            constraints = Constraints(maxWidth = Constraints.Infinity),
+                                        ).size.width.toFloat() + with(density) { (Spacing.Medium * 2 + Spacing.Small).toPx() }
+                                    }
+                                    maxWidthPx - chipWidthPx >= min(titleWidthPx, maxWidthPx / 2f)
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
+                                ) {
+                                    Text(
+                                        text = name,
+                                        color = TextPrimary,
+                                        // FlClash profiles.dart:371 — headline
+                                        // 17sp semibold.
+                                        fontSize = TypeScale.CardTitle,
+                                        lineHeight = TypeScale.CardTitleLine,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    // Expiry chip (FlClash profiles.dart:402-420):
+                                    // the provider-reported date, red once
+                                    // expired. The usage line below is traffic
+                                    // only, so the date is not repeated.
+                                    if (showChip) {
+                                        chip?.let { (date, expired) ->
+                                            StatusPill(
+                                                text = date,
+                                                color = if (expired) Error else Primary,
+                                                background = (if (expired) Error else Primary).copy(alpha = 0.12f),
+                                                compact = true,
+                                            )
+                                        }
+                                    }
+                                }
+                                // Per-subscription override active (a3):
+                                // visible on the card so a patched
+                                // subscription never looks untouched.
+                                if (subscription.configOverrideJson.isNotBlank()) {
+                                    StatusPill(
+                                        text = uiText("覆写", "Override", "Переопр."),
+                                        color = Primary,
+                                        background = Primary.copy(alpha = 0.12f),
+                                        compact = true,
+                                    )
                                 }
                             }
                             Text(
@@ -680,6 +847,14 @@ internal fun SubscriptionsScreen(
                                         onClick = { menuOpen = false; onSetAutoUpdate(subscription.id, !subscription.autoUpdate) },
                                     )
                                 }
+                                // Per-subscription config override (a3):
+                                // patch the generated Xray config for this
+                                // subscription's nodes, without touching
+                                // the subscription itself.
+                                DropdownMenuItem(
+                                    text = { Text(uiText("配置覆写", "Config override", "Переопределение")) },
+                                    onClick = { menuOpen = false; onOpenOverride(subscription.id) },
+                                )
                                 DropdownMenuItem(
                                     text = { Text(uiText("删除", "Delete", "Удалить"), color = Error) },
                                     onClick = {

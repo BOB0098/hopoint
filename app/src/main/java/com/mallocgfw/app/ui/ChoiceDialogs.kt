@@ -23,6 +23,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Wifi
@@ -36,6 +37,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.rounded.ToggleOn
 import com.mallocgfw.app.model.AppLanguage
+import com.mallocgfw.app.model.DelayTestTimeoutOptionsSeconds
+import com.mallocgfw.app.model.SpeedTestServers
 import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
@@ -65,6 +68,8 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import com.mallocgfw.app.sync.isValidWebDavServerUrl
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -356,6 +361,82 @@ internal fun DnsSettingsDialog(
     }
 }
 
+/** Delay (latency) test settings (a8, FlClash general delayTestTimeout + per-group testUrl): probe address + per-request timeout. */
+@Composable
+internal fun DelayTestSettingsDialog(
+    initialUrl: String,
+    initialTimeoutSeconds: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (String, Int) -> Unit,
+) {
+    var url by rememberSaveable(initialUrl) { mutableStateOf(initialUrl) }
+    var timeoutSeconds by rememberSaveable(initialTimeoutSeconds) { mutableStateOf(initialTimeoutSeconds) }
+    val urlValid = SpeedTestServers.isValidCustomUrl(url)
+    val canSave = urlValid
+
+    ChoiceDialogFrame(
+        icon = Icons.Rounded.Speed,
+        title = uiText("延迟测速", "Latency test", "Проверка задержки"),
+        subtitle = uiText("测节点延迟用的地址与超时。", "The address and timeout used to test node latency.", "Адрес и тайм-аут для проверки задержки узлов."),
+        note = uiText("地址要是能返回 204 的轻量地址；超时越短测得越快，但慢节点更容易被判失败。", "The address should be a light one that answers 204; a shorter timeout tests faster, but slow nodes fail more often.", "Адрес должен быть лёгким и отвечать 204; чем короче тайм-аут, тем быстрее проверка, но медленные узлы чаще признаются недоступными."),
+        canSave = canSave,
+        onDismiss = onDismiss,
+        onSave = { onConfirm(url.trim(), timeoutSeconds) },
+    ) {
+        OutlinedTextField(
+            value = url,
+            onValueChange = { url = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            textStyle = compactInputTextStyle(),
+            label = { CompactInputLabel(uiText("测速地址", "Test URL", "Адрес проверки")) },
+            placeholder = { CompactInputPlaceholder("http://www.gstatic.com/generate_204") },
+            isError = url.isNotBlank() && !urlValid,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = SurfaceLow,
+                unfocusedContainerColor = SurfaceLow,
+                errorContainerColor = SurfaceLow,
+                focusedBorderColor = Primary.copy(alpha = 0.4f),
+                unfocusedBorderColor = Color.Transparent,
+                errorBorderColor = Error.copy(alpha = 0.6f),
+                cursorColor = Primary,
+                focusedTextColor = TextPrimary,
+                unfocusedTextColor = TextPrimary,
+            ),
+        )
+        if (url.isNotBlank() && !urlValid) {
+            Text(
+                text = uiText("请输入 http:// 或 https:// 开头的地址。", "Enter an address starting with http:// or https://.", "Введите адрес, начинающийся с http:// или https://."),
+                color = Error,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                modifier = Modifier.padding(top = Spacing.Small, start = Spacing.XSmall),
+            )
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+            text = uiText("超时", "Timeout", "Тайм-аут"),
+            color = TextSecondary,
+            fontSize = TypeScale.Meta,
+            lineHeight = TypeScale.MetaLine,
+            modifier = Modifier.padding(bottom = Spacing.Medium, start = Spacing.XSmall),
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
+            verticalArrangement = Arrangement.spacedBy(Spacing.Medium),
+        ) {
+            DelayTestTimeoutOptionsSeconds.forEach { seconds ->
+                ModeChip(
+                    text = uiText("$seconds 秒", "$seconds s", "$seconds с"),
+                    selected = timeoutSeconds == seconds,
+                ) { timeoutSeconds = seconds }
+            }
+        }
+    }
+}
+
 // DoH / DoQ go through Xray's DNS module, which only resolves addresses
 // (see XrayConfigFactory.encryptedDnsForwardsAllQueryTypes).
 private const val ADDRESS_ONLY_DNS_NOTE_ZH =
@@ -622,6 +703,103 @@ internal fun ChoiceOptionCard(
             contentAlignment = Alignment.Center,
         ) {
             if (selected) Icon(Icons.Rounded.Check, contentDescription = null, tint = AccentContentColor, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+/** WebDAV server setup: address, account, password. Same backup as the file export, synced to your own server. */
+@Composable
+internal fun WebDavSettingsDialog(
+    initialServerUrl: String,
+    initialUsername: String,
+    initialPassword: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String, String, String) -> Unit,
+) {
+    var serverUrl by rememberSaveable(initialServerUrl) { mutableStateOf(initialServerUrl) }
+    var username by rememberSaveable(initialUsername) { mutableStateOf(initialUsername) }
+    var password by rememberSaveable(initialPassword) { mutableStateOf(initialPassword) }
+    val trimmedUrl = serverUrl.trim()
+    val urlValid = trimmedUrl.isNotEmpty() && isValidWebDavServerUrl(trimmedUrl)
+    val userValid = username.isNotBlank()
+    val passwordValid = password.isNotEmpty()
+    val canSave = urlValid && userValid && passwordValid
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = SurfaceLow,
+        unfocusedContainerColor = SurfaceLow,
+        errorContainerColor = SurfaceLow,
+        focusedBorderColor = Primary.copy(alpha = 0.4f),
+        unfocusedBorderColor = Color.Transparent,
+        errorBorderColor = Error.copy(alpha = 0.6f),
+        cursorColor = Primary,
+        focusedTextColor = TextPrimary,
+        unfocusedTextColor = TextPrimary,
+    )
+
+    ChoiceDialogFrame(
+        icon = Icons.Rounded.CloudUpload,
+        title = uiText("WebDAV 同步", "WebDAV sync", "Синхронизация WebDAV"),
+        subtitle = uiText("把备份同步到你自己的 WebDAV 服务器，换手机直接恢复。", "Sync backups to your own WebDAV server and restore them on a new phone.", "Синхронизация копий с вашим сервером WebDAV для восстановления на новом телефоне."),
+        note = uiText(
+            "备份文件没有加密，里面有节点密码和订阅链接。请只用你信任的服务器；建议用 https，局域网内的 http 服务器也可以用，但账号密码会明文传输。",
+            "The backup file isn't encrypted and holds node passwords and subscription links. Use only a server you trust; https is recommended — a plain-http server on your LAN also works, but the username and password travel in clear text.",
+            "Файл копии не зашифрован и содержит пароли узлов и ссылки подписок. Используйте только сервер, которому доверяете; рекомендуется https — http-сервер в локальной сети тоже подойдёт, но имя и пароль пойдут открытым текстом.",
+        ),
+        canSave = canSave,
+        onDismiss = onDismiss,
+        onSave = { onConfirm(trimmedUrl, username.trim(), password) },
+        saveText = uiText("保存", "Save", "Сохранить"),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
+            OutlinedTextField(
+                value = serverUrl,
+                onValueChange = { serverUrl = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                textStyle = compactInputTextStyle(),
+                label = { CompactInputLabel(uiText("服务器地址", "Server address", "Адрес сервера")) },
+                placeholder = { CompactInputPlaceholder("https://dav.example.com/backups") },
+                isError = serverUrl.isNotBlank() && !urlValid,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors,
+            )
+            OutlinedTextField(
+                value = username,
+                onValueChange = { username = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                textStyle = compactInputTextStyle(),
+                label = { CompactInputLabel(uiText("账号", "Username", "Имя пользователя")) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors,
+            )
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                textStyle = compactInputTextStyle(),
+                label = { CompactInputLabel(uiText("密码", "Password", "Пароль")) },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors,
+            )
+            if (!canSave) {
+                Text(
+                    text = when {
+                        trimmedUrl.isEmpty() -> uiText("请填写服务器地址，例如 https://dav.example.com/backups。", "Enter the server address, e.g. https://dav.example.com/backups.", "Введите адрес сервера, например https://dav.example.com/backups.")
+                        !urlValid -> uiText("服务器地址不对：请填 http(s) 开头的地址，不要在地址里带账号密码。", "That server address is wrong: use an http(s) address, and don't put the username or password in it.", "Неверный адрес сервера: используйте адрес http(s) без имени и пароля в нём.")
+                        !userValid -> uiText("请填写账号。", "Enter the username.", "Введите имя пользователя.")
+                        else -> uiText("请填写密码。", "Enter the password.", "Введите пароль.")
+                    },
+                    color = Error,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                )
+            }
         }
     }
 }

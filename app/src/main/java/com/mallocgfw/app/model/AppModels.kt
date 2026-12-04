@@ -35,9 +35,18 @@ enum class AppScreen {
     PerAppNodePicker,
     PreProxyNodePicker,
     LogViewer,
+    RequestLog,
     LocalNodeBuilder,
     ManualNodes,
     AutoSelect,
+    /** Per-subscription config override editor (a3). */
+    SubscriptionOverride,
+    /** Hand-written full Xray config editor (a4). */
+    CustomConfig,
+    /** Read-only view of the effective Xray config (a4). */
+    ConfigPreview,
+    /** Developer screen: mode switch + log level (b4). */
+    Developer,
 }
 
 enum class MainTab {
@@ -310,6 +319,14 @@ data class SubscriptionItem(
     val usage: SubscriptionUsage? = null,
     /** The provider's website, when its subscription names one (ProviderProfile). */
     val webPageUrl: String? = null,
+    /**
+     * Per-subscription config override (a3, ConfigOverride): a validated
+     * JSON fragment merged into the Xray config generated for this
+     * subscription's nodes. Blank means none — the pure generated config.
+     * Survives refreshes (StateOps.applyImport keeps it); a refresh that
+     * replaces the subscription must never silently drop it.
+     */
+    val configOverrideJson: String = "",
 )
 
 /**
@@ -437,6 +454,8 @@ data class PersistedAppState(
      * "the group holding the selected node, else the first group"
      * (currentServerSection in MiscUiHelpers.kt). */
     val currentServerGroupId: String = "",
+    /** When the last "全部同步" batch finished; null until the first full update runs (b7). */
+    val lastRefreshAllAtMs: Long? = null,
     val proxyMode: ProxyMode,
     val settings: AppSettings,
 )
@@ -510,7 +529,40 @@ data class AppSettings(
     val speedTestSizeMb: Int = DEFAULT_SPEED_TEST_SIZE_MB,
     /** Download test server: a [SpeedTestServers] key, or a custom http(s) URL. */
     val speedTestServer: String = SpeedTestServers.CLOUDFLARE,
+    /**
+     * Delay (latency) test probe URL and per-request timeout (a8, FlClash
+     * delayTestTimeout + per-group testUrl): the address the real probe
+     * fetches through the node, and how long one probe waits for it.
+     */
+    val delayTestUrl: String = DEFAULT_DELAY_TEST_URL,
+    val delayTestTimeoutSeconds: Int = DEFAULT_DELAY_TEST_TIMEOUT_SECONDS,
     val autoSelect: AutoSelectSettings = AutoSelectSettings(),
+    /** Hand-written full Xray config (a4): on, the core runs [customConfigText] instead of the generated config. */
+    val customConfigEnabled: Boolean = false,
+    /** The raw hand-written Xray JSON; only used when [customConfigEnabled] and valid (see CustomConfig). */
+    val customConfigText: String = "",
+    /**
+     * WebDAV backup sync (FlClash parity): the user's own server + account,
+     * a daily auto-backup switch, and when the last backup succeeded. Stored
+     * in the same plain SharedPreferences state as the Tailscale auth key —
+     * the app has no encrypted store — and it travels inside backup files
+     * with the rest of the settings, so restoring a backup also restores
+     * the WebDAV account.
+     */
+    val webDavServerUrl: String = "",
+    val webDavUsername: String = "",
+    val webDavPassword: String = "",
+    val webDavAutoBackup: Boolean = false,
+    val webDavLastBackupMs: Long = 0L,
+    /**
+     * Developer mode (b4, FlClash developerMode): off by default; turned
+     * on by tapping the About hero five times within a second, off from
+     * the Developer screen. While on, the Advanced page shows the
+     * developer entry and the a4 debug rows (custom config + runtime
+     * preview); while off those rows are hidden, so a beginner never
+     * meets them.
+     */
+    val developerMode: Boolean = false,
 )
 
 /** First-run default: 5 MB ranks download speed fine (each node is capped
@@ -518,6 +570,11 @@ data class AppSettings(
  * Settings still offer up to 100 MB. */
 const val DEFAULT_SPEED_TEST_SIZE_MB = 5
 val SpeedTestSizeOptionsMb = listOf(5, 10, 25, 50, 100)
+
+/** Delay test defaults (a8): the probe address and per-request timeout. */
+const val DEFAULT_DELAY_TEST_URL = "http://www.gstatic.com/generate_204"
+const val DEFAULT_DELAY_TEST_TIMEOUT_SECONDS = 4
+val DelayTestTimeoutOptionsSeconds = listOf(2, 4, 8, 10)
 
 object SpeedTestServers {
     const val CLOUDFLARE = "cloudflare"

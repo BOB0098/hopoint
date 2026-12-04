@@ -13,6 +13,7 @@ import com.mallocgfw.app.model.ServerNode
 import com.mallocgfw.app.model.StreamingRouteSelection
 import com.mallocgfw.app.model.SubscriptionItem
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -659,5 +660,46 @@ class StateOpsTest {
         assertEquals(listOf("192.168.10.0/24"), routes)
         val off = StateOps.setTailscaleEnabled(s, false).settings
         assertEquals("", off.tailscaleExitNodeId)
+    }
+
+    @Test
+    fun delayTestSettingsAcceptHttpUrlsAndClampTheTimeout() {
+        val s = state(node("a", "local"))
+        val ok = StateOps.setDelayTest(s, "https://www.google.com/generate_204", 8)
+        assertNotNull(ok)
+        assertEquals("https://www.google.com/generate_204", ok!!.settings.delayTestUrl)
+        assertEquals(8, ok.settings.delayTestTimeoutSeconds)
+        // A typo keeps the old values (fail-closed, like setDns).
+        assertNull(StateOps.setDelayTest(s, "not a url", 4))
+        assertNull(StateOps.setDelayTest(s, "ftp://example.com/x", 4))
+        assertNull(StateOps.setDelayTest(s, "", 4))
+        assertNull(StateOps.setDelayTest(s, "https://example.com/generate_204", 0))
+        assertNull(StateOps.setDelayTest(s, "https://example.com/generate_204", 16))
+        // Defaults are the old hardcoded probe values.
+        assertEquals("http://www.gstatic.com/generate_204", s.settings.delayTestUrl)
+        assertEquals(4, s.settings.delayTestTimeoutSeconds)
+    }
+
+    @Test
+    fun reorderSubscriptionsKeepsUnknownIdsAtTheEndInOrder() {
+        val s = state(node("a", "local")).copy(
+            subscriptions = listOf(
+                SubscriptionItem("s1", "One", "Subscription", 1, "刚刚", nextSync = "手动", status = "已同步", autoUpdate = true, sourceUrl = "https://one.example.com/x"),
+                SubscriptionItem("s2", "Two", "Subscription", 1, "刚刚", nextSync = "手动", status = "已同步", autoUpdate = true, sourceUrl = "https://two.example.com/x"),
+                SubscriptionItem("s3", "Three", "Subscription", 1, "刚刚", nextSync = "手动", status = "已同步", autoUpdate = true, sourceUrl = "https://three.example.com/x"),
+            ),
+        )
+        assertEquals(listOf("s3", "s1", "s2"), StateOps.reorderSubscriptions(s, listOf("s3", "s1", "s2")).subscriptions.map { it.id })
+        // Unknown ids are ignored; unlisted ones keep their relative order at the end.
+        assertEquals(listOf("s2", "s1", "s3"), StateOps.reorderSubscriptions(s, listOf("s2", "missing")).subscriptions.map { it.id })
+        assertEquals(listOf("s1", "s2", "s3"), StateOps.reorderSubscriptions(s, emptyList()).subscriptions.map { it.id })
+    }
+
+    @Test
+    fun developerModeDefaultsOffAndToggles() {
+        val s = state(node("a", "local"))
+        assertFalse(s.settings.developerMode)
+        assertTrue(StateOps.setDeveloperMode(s, true).settings.developerMode)
+        assertFalse(StateOps.setDeveloperMode(s, false).settings.developerMode)
     }
 }

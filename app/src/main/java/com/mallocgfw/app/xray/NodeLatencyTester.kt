@@ -11,7 +11,7 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.URL
-import javax.net.ssl.HttpsURLConnection
+import java.net.HttpURLConnection
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -38,19 +38,10 @@ object NodeLatencyTester {
     private const val PROBE_URL = "http://www.gstatic.com/generate_204"
     private const val PROBE_TIMEOUT_SECONDS = 4
 
-    /**
-     * A probe request never waits forever: the worker could die between the
-     * queue and the answer (a process that didn't start, an aborted batch),
-     * and a caller blocked on [CompletableDeferred.await] would then keep the
-     * UI's "testing" state for the rest of the session.
-     */
-    private const val PROBE_WAIT_TIMEOUT_MS = (PROBE_TIMEOUT_SECONDS + 12) * 1_000L
-
     /** See [probeFailureStreak]. */
     private const val PROBE_COOLDOWN_MS = 30_000L
     private const val PROBE_COALESCE_MS = 40L
     private const val DIRECT_NETWORK_WAIT_MS = 1_500L
-    private const val PROXY_PROBE_URL = "https://www.gstatic.com/generate_204"
     private const val TAG = "NodeLatencyTester"
     private val processBindingLock = Any()
 
@@ -89,11 +80,14 @@ object NodeLatencyTester {
         context: Context,
         node: ServerNode,
         allowTemporaryCore: Boolean = true,
+        /** a8: the probe address + per-request timeout, from settings (defaults = the old constants). */
+        testUrl: String = PROBE_URL,
+        timeoutSeconds: Int = PROBE_TIMEOUT_SECONDS,
     ): Int = withContext(Dispatchers.IO) {
         if (!probePipeCoolingDown()) {
             probeConfig(context, node)?.let { config ->
                 try {
-                    val latency = realProbe(context, config)
+                    val latency = realProbe(context, config, testUrl, timeoutSeconds)
                     probeFailureStreak = 0
                     return@withContext latency
                 } catch (error: LatencyProbeClient.ProbeUnavailable) {
@@ -108,7 +102,10 @@ object NodeLatencyTester {
                     tr("临时内核探测已跳过（批量测速）", "The temporary-core probe was skipped (batch test)", "Проверка временным ядром пропущена (пакетная проверка)"),
                 )
             }
-            temporaryCoreMutex.withLock { withTimeout(TOTAL_TIMEOUT_MS) { measureViaTemporaryXray(context, node) } }
+            // The outer bound follows the timeout (+12s slack, same rule as
+            // the real probe's wait), never below the old 10s.
+            val totalTimeoutMs = maxOf(TOTAL_TIMEOUT_MS, (timeoutSeconds + 12) * 1_000L)
+            temporaryCoreMutex.withLock { withTimeout(totalTimeoutMs) { measureViaTemporaryXray(context, node, testUrl, timeoutSeconds) } }
         } else {
             directProbePermits.withPermit { withTimeout(TOTAL_TIMEOUT_MS) { measureViaDirectPort(context, node) } }
         }
@@ -161,18 +158,27 @@ object NodeLatencyTester {
 
     // ---- real probe: requests coalesced into batches of LatencyProbeClient.MAX_BATCH ----
 
-    private class ProbeRequest(val config: String, val result: CompletableDeferred<Int>)
+    // The URL + timeout ride with the request: a batch is coalesced from
+    // one test run (one settings value), and the batch uses the first
+    // request's values for the whole pingBatch call.
+    private class ProbeRequest(val config: String, val result: CompletableDeferred<Int>, val testUrl: String, val timeoutSeconds: Int)
 
     private val probeQueue = Channel<ProbeRequest>(Channel.UNLIMITED)
     private val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val probeWorkerStarted = AtomicBoolean(false)
 
-    private suspend fun realProbe(context: Context, config: String): Int {
-        val request = ProbeRequest(config, CompletableDeferred())
+    private suspend fun realProbe(context: Context, config: String, testUrl: String, timeoutSeconds: Int): Int {
+        val request = ProbeRequest(config, CompletableDeferred(), testUrl, timeoutSeconds)
         startProbeWorker(context.applicationContext)
         probeQueue.send(request)
         return try {
-            withTimeout(PROBE_WAIT_TIMEOUT_MS) { request.result.await() }
+            // A probe request never waits forever: the worker could die
+            // between the queue and the answer (a process that didn't
+            // start, an aborted batch), and a caller blocked on
+            // [CompletableDeferred.await] would then keep the UI's
+            // "testing" state for the rest of the session. The +12s is
+            // the worker's own start-up slack on top of the probe timeout.
+            withTimeout((timeoutSeconds + 12) * 1_000L) { request.result.await() }
         } catch (error: kotlinx.coroutines.TimeoutCancellationException) {
             throw LatencyProbeClient.ProbeUnavailable("the probe didn't answer in time", error)
         }
@@ -200,12 +206,14 @@ object NodeLatencyTester {
     }
 
     private suspend fun answerBatch(context: Context, batch: List<ProbeRequest>) {
+        val testUrl = batch.first().testUrl
+        val timeoutSeconds = batch.first().timeoutSeconds
         val results = runCatching {
             LatencyProbeClient.pingBatch(
                 context,
                 batch.map { LatencyProbeClient.Item(it.config) },
-                PROBE_TIMEOUT_SECONDS,
-                PROBE_URL,
+                timeoutSeconds,
+                testUrl,
             )
         }
         batch.forEachIndexed { index, request ->
@@ -219,7 +227,7 @@ object NodeLatencyTester {
                     )
                     result.delayMs != null -> request.result.complete(result.delayMs)
                     result.timedOut -> request.result.completeExceptionally(
-                        IllegalStateException(tr("节点在 $PROBE_TIMEOUT_SECONDS 秒内没有响应。", "The node didn't answer within $PROBE_TIMEOUT_SECONDS s.", "Узел не ответил за $PROBE_TIMEOUT_SECONDS с.")),
+                        IllegalStateException(tr("节点在 $timeoutSeconds 秒内没有响应。", "The node didn't answer within $timeoutSeconds s.", "Узел не ответил за $timeoutSeconds с.")),
                     )
                     // The outbound couldn't even be built in the probe core:
                     // not a verdict on the node, so the fallback test decides.
@@ -275,7 +283,7 @@ object NodeLatencyTester {
             "QUIC" in transport
     }
 
-    private suspend fun measureViaTemporaryXray(context: Context, node: ServerNode): Int {
+    private suspend fun measureViaTemporaryXray(context: Context, node: ServerNode, testUrl: String, timeoutSeconds: Int): Int {
         if (VpnServiceController.isActuallyRunning(context)) {
             error(tr("当前已连接 VPN，这类节点请先断开当前连接后再检测。", "VPN is connected. Disconnect first to test this kind of node.", "VPN подключён. Чтобы проверить такой узел, сначала отключитесь."))
         }
@@ -284,12 +292,14 @@ object NodeLatencyTester {
         return try {
             // Authenticated SOCKS inbound of the temporary core; the JDK SOCKS
             // client gets credentials from LocalProxyRuntime's scoped Authenticator.
+            // HttpURLConnection (not Https): the configured probe URL may be
+            // plain http (the default is), and https URLs are HttpURLConnections too.
             val proxy = LocalProxyRuntime.current()?.socks?.socksProxy()
                 ?: error(tr("临时 Xray 的本地代理未就绪。", "The temporary Xray local proxy isn't ready.", "Локальный прокси временного Xray не готов."))
-            val connection = (URL(PROXY_PROBE_URL).openConnection(proxy) as HttpsURLConnection).apply {
+            val connection = (URL(testUrl).openConnection(proxy) as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = CONNECT_TIMEOUT_MS
+                connectTimeout = timeoutSeconds * 1_000
+                readTimeout = timeoutSeconds * 1_000
                 instanceFollowRedirects = true
             }
             try {

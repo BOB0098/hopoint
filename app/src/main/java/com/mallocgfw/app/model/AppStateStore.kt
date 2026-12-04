@@ -58,6 +58,13 @@ object AppStateStore {
             tailscaleAlwaysUseDerp = false,
             proxyQuicEnabled = false,
             fallbackDirect = false,
+            delayTestUrl = DEFAULT_DELAY_TEST_URL,
+            delayTestTimeoutSeconds = DEFAULT_DELAY_TEST_TIMEOUT_SECONDS,
+            webDavServerUrl = "",
+            webDavUsername = "",
+            webDavPassword = "",
+            webDavAutoBackup = false,
+            webDavLastBackupMs = 0L,
         )
     }
 
@@ -323,6 +330,7 @@ object AppStateStore {
             protectedApps = json.optJSONArray("protectedApps").toProtectedApps(),
             selectedServerId = json.optString("selectedServerId"),
             currentServerGroupId = json.optString("currentServerGroupId"),
+            lastRefreshAllAtMs = json.optLong("lastRefreshAllAtMs", 0L).takeIf { it > 0L },
             proxyMode = json.optString("proxyMode").toEnumOrDefault(ProxyMode.Smart),
             settings = json.optJSONObject("settings").toSettings(),
         )
@@ -387,6 +395,7 @@ object AppStateStore {
                         put("autoUpdate", subscription.autoUpdate)
                         putOpt("sourceUrl", subscription.sourceUrl)
                         putOpt("webPageUrl", subscription.webPageUrl)
+                        putOpt("configOverrideJson", subscription.configOverrideJson.takeIf { it.isNotBlank() })
                         subscription.usage?.let { usage ->
                             put("usage", JSONObject().apply {
                                 putOpt("upload", usage.uploadBytes)
@@ -436,6 +445,7 @@ object AppStateStore {
             })
             put("selectedServerId", state.selectedServerId)
             put("currentServerGroupId", state.currentServerGroupId)
+            put("lastRefreshAllAtMs", state.lastRefreshAllAtMs ?: 0L)
             put("proxyMode", state.proxyMode.name)
             put("settings", JSONObject().apply {
                 put("autoConnectOnLaunch", state.settings.autoConnectOnLaunch)
@@ -469,6 +479,16 @@ object AppStateStore {
                 put("fallbackDirect", state.settings.fallbackDirect)
                 put("speedTestSizeMb", state.settings.speedTestSizeMb)
                 put("speedTestServer", state.settings.speedTestServer)
+                put("delayTestUrl", state.settings.delayTestUrl)
+                put("delayTestTimeoutSeconds", state.settings.delayTestTimeoutSeconds)
+                put("customConfigEnabled", state.settings.customConfigEnabled)
+                put("customConfigText", state.settings.customConfigText)
+                put("webDavServerUrl", state.settings.webDavServerUrl)
+                put("webDavUsername", state.settings.webDavUsername)
+                put("webDavPassword", state.settings.webDavPassword)
+                put("webDavAutoBackup", state.settings.webDavAutoBackup)
+                put("webDavLastBackupMs", state.settings.webDavLastBackupMs)
+                put("developerMode", state.settings.developerMode)
                 put("autoSelect", state.settings.autoSelect.toJson())
                 put("streamingSelections", JSONArray().apply {
                     state.settings.streamingSelections.forEach { selection ->
@@ -524,6 +544,18 @@ object AppStateStore {
                 .takeIf { it in SpeedTestSizeOptionsMb } ?: defaults.speedTestSizeMb,
             speedTestServer = optString("speedTestServer", defaults.speedTestServer)
                 .takeIf { SpeedTestServers.isPreset(it) || SpeedTestServers.isValidCustomUrl(it) } ?: defaults.speedTestServer,
+            delayTestUrl = optString("delayTestUrl", defaults.delayTestUrl)
+                .takeIf { SpeedTestServers.isValidCustomUrl(it) } ?: defaults.delayTestUrl,
+            delayTestTimeoutSeconds = optInt("delayTestTimeoutSeconds", defaults.delayTestTimeoutSeconds)
+                .takeIf { it in 1..15 } ?: defaults.delayTestTimeoutSeconds,
+            customConfigEnabled = optBoolean("customConfigEnabled", defaults.customConfigEnabled),
+            customConfigText = optString("customConfigText", defaults.customConfigText),
+            webDavServerUrl = optString("webDavServerUrl", defaults.webDavServerUrl),
+            webDavUsername = optString("webDavUsername", defaults.webDavUsername),
+            webDavPassword = optString("webDavPassword", defaults.webDavPassword),
+            webDavAutoBackup = optBoolean("webDavAutoBackup", defaults.webDavAutoBackup),
+            webDavLastBackupMs = optLong("webDavLastBackupMs", defaults.webDavLastBackupMs),
+            developerMode = optBoolean("developerMode", defaults.developerMode),
             autoSelect = AutoSelectSettings.fromJson(optJSONObject("autoSelect")),
         )
     }
@@ -598,6 +630,8 @@ object AppStateStore {
                     SubscriptionUsage(field("upload"), field("download"), field("total"), field("expire"))
                 },
                 webPageUrl = item.optNullableString("webPageUrl"),
+                // Missing on saves from before a3: no override.
+                configOverrideJson = item.optString("configOverrideJson", ""),
             )
         }
     }

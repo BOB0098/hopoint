@@ -114,10 +114,12 @@ object AutoSelectRunner {
                 compareByDescending<ServerNode> { it.favorite }
                     .thenBy { if (it.latencyMs > 0 && it.stable) it.latencyMs else Int.MAX_VALUE },
             )).distinctBy { it.id }.take(MAX_CHECKED)
-            val latencies = measureLatencies(app, toCheck).toMutableMap()
+            val latencies = measureLatencies(app, toCheck, state.settings.delayTestUrl, state.settings.delayTestTimeoutSeconds).toMutableMap()
             // One failed check of the node in use isn't enough to leave it.
             if (current != null && current.id in latencies && latencies[current.id] == null) {
-                latencies[current.id] = runCatching { NodeLatencyTester.measure(app, current) }.getOrNull()
+                latencies[current.id] = runCatching {
+                    NodeLatencyTester.measure(app, current, true, state.settings.delayTestUrl, state.settings.delayTestTimeoutSeconds)
+                }.getOrNull()
             }
             AppController.edit { StateOps.setNodeLatencies(it, latencies) }
             val measurements = AutoSelectEngine.Measurements(latencies)
@@ -158,9 +160,9 @@ object AutoSelectRunner {
         }
     }
 
-    private suspend fun measureLatencies(context: Context, nodes: List<ServerNode>): Map<String, Int?> = coroutineScope {
+    private suspend fun measureLatencies(context: Context, nodes: List<ServerNode>, testUrl: String, timeoutSeconds: Int): Map<String, Int?> = coroutineScope {
         nodes.map { node ->
-            async { node.id to runCatching { NodeLatencyTester.measure(context, node) }.getOrNull() }
+            async { node.id to runCatching { NodeLatencyTester.measure(context, node, true, testUrl, timeoutSeconds) }.getOrNull() }
         }.awaitAll().toMap()
     }
 

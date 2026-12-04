@@ -530,6 +530,58 @@ class XrayConfigFactoryTest {
         }
     }
 
+    @Test
+    fun overrideFragmentMergesIntoGeneratedVpnConfig() {
+        val config = JSONObject(
+            XrayConfigFactory.buildVpn(
+                node = testNode(),
+                geoRoutingRegion = AppGeoRoutingRegion.China,
+                overrideJson = """{
+                    "log": {"loglevel": "debug"},
+                    "routing": {"rules": [{"type": "field", "domain": ["domain:example.com"], "outboundTag": "direct"}]}
+                }""",
+            ),
+        )
+        assertEquals("debug", config.getJSONObject("log").getString("loglevel"))
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        // The override rule is first (first-match wins); the generated rules follow.
+        assertEquals("direct", rules.getJSONObject(0).getString("outboundTag"))
+        assertTrue(rules.getJSONObject(0).getJSONArray("domain").getString(0) == "domain:example.com")
+        assertTrue(rules.length() > 1)
+        // The final catch-all rule is still last.
+        assertEquals("proxy", rules.getJSONObject(rules.length() - 1).getString("outboundTag"))
+    }
+
+    @Test
+    fun invalidOverrideFallsBackToGeneratedConfig() {
+        val base = JSONObject(XrayConfigFactory.buildVpn(node = testNode(), geoRoutingRegion = AppGeoRoutingRegion.China))
+        val withBadOverride = JSONObject(
+            XrayConfigFactory.buildVpn(
+                node = testNode(),
+                geoRoutingRegion = AppGeoRoutingRegion.China,
+                overrideJson = """{"routing": {"rules": [{"type": "field"}]}}""",
+            ),
+        )
+        assertEquals(base.toString(), withBadOverride.toString())
+        val withGarbage = JSONObject(
+            XrayConfigFactory.buildVpn(
+                node = testNode(),
+                geoRoutingRegion = AppGeoRoutingRegion.China,
+                overrideJson = "{not json",
+            ),
+        )
+        assertEquals(base.toString(), withGarbage.toString())
+    }
+
+    @Test
+    fun emptyOverrideIsANoOp() {
+        val base = JSONObject(XrayConfigFactory.buildVpn(node = testNode(), geoRoutingRegion = AppGeoRoutingRegion.China))
+        val empty = JSONObject(
+            XrayConfigFactory.buildVpn(node = testNode(), geoRoutingRegion = AppGeoRoutingRegion.China, overrideJson = ""),
+        )
+        assertEquals(base.toString(), empty.toString())
+    }
+
     private fun JSONArray.indexOfFirstRule(predicate: (JSONObject) -> Boolean): Int {
         for (index in 0 until length()) {
             if (predicate(getJSONObject(index))) return index

@@ -174,6 +174,20 @@ internal fun SubscriptionLinkDialog(name: String, url: String, onDismiss: () -> 
                 textAlign = TextAlign.Center,
             )
             Spacer(modifier = Modifier.height(Spacing.ContentPadding))
+        } else {
+            // FlClash showQrCode shows qrcodeTooLongTip when the data does
+            // not fit; the node-share dialog already says the same thing
+            // ("内容较长，不生成二维码。") — the link dialog silently
+            // dropped the QR before, with no explanation.
+            Text(
+                text = uiText("链接较长，不生成二维码，可复制或发送。", "The link is too long for a QR code — copy or send it instead.", "Ссылка слишком длинна для QR-кода — скопируйте или отправьте её."),
+                color = TextSecondary,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(Spacing.ContentPadding))
         }
         SelectionContainer {
             Text(

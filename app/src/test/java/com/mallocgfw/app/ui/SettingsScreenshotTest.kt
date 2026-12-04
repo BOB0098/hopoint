@@ -1,6 +1,7 @@
 package com.mallocgfw.app.ui
 
 import app.cash.paparazzi.Paparazzi
+import com.mallocgfw.app.model.AppLogLevel
 import com.mallocgfw.app.xray.XrayCoreStatus
 import org.junit.Rule
 import org.junit.Test
@@ -108,7 +109,6 @@ class SettingsScreenshotTest {
                     onOpenPerApp = {},
                     onAddQuickSettingsTile = {},
                     onDnsChange = { _, _ -> },
-                    onViewLogs = {},
                     onOpenDiagnostics = {},
                     onOpenPermission = {},
                     onOpenTailscale = {},
@@ -140,11 +140,46 @@ class SettingsScreenshotTest {
                     onOpenPerApp = {},
                     onAddQuickSettingsTile = {},
                     onDnsChange = { _, _ -> },
-                    onViewLogs = {},
                     onOpenDiagnostics = {},
                     onOpenPermission = {},
                     onOpenTailscale = {},
                     onOpenMcp = {},
+                )
+            }
+        }
+    }
+
+    // b4: the Developer screen is a new surface, so it gets its own
+    // goldens (mode on, level Warning — the state right after enabling
+    // from About). No existing test covered it.
+    @Test
+    fun developer_light() {
+        paparazzi.snapshot("developer_light") {
+            ScreenshotTheme(light = true) {
+                DeveloperScreen(
+                    padding = ScreenshotFixtures.noPadding,
+                    developerMode = true,
+                    logLevel = AppLogLevel.Warning,
+                    onBack = {},
+                    onToggleDeveloperMode = {},
+                    onSelectLogLevel = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun developer_dark() {
+        paparazzi.unsafeUpdateConfig(deviceConfig = ScreenshotFixtures.darkConfig)
+        paparazzi.snapshot("developer_dark") {
+            ScreenshotTheme(light = false) {
+                DeveloperScreen(
+                    padding = ScreenshotFixtures.noPadding,
+                    developerMode = true,
+                    logLevel = AppLogLevel.Warning,
+                    onBack = {},
+                    onToggleDeveloperMode = {},
+                    onSelectLogLevel = {},
                 )
             }
         }

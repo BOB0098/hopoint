@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Star
@@ -73,17 +74,20 @@ import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.Warning
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -102,6 +106,14 @@ import com.mallocgfw.app.model.ServerNode
 import com.mallocgfw.app.model.SubscriptionItem
 import com.mallocgfw.app.model.ServerGroupType
 import com.mallocgfw.app.model.ssrCompatibilityLabel
+import com.mallocgfw.app.stats.ConnectionMonitor
+import com.mallocgfw.app.stats.LabeledConnection
+import com.mallocgfw.app.stats.TrafficCount
+import com.mallocgfw.app.stats.TrafficHistory
+import com.mallocgfw.app.stats.TrafficLabels
+import com.mallocgfw.app.stats.TrafficStatsStore
+import com.mallocgfw.app.stats.TrafficSummary
+import com.mallocgfw.app.stats.liveConnectionRates
 import com.mallocgfw.app.ui.theme.Primary
 import com.mallocgfw.app.ui.theme.Secondary
 import com.mallocgfw.app.ui.theme.SurfaceHigh
@@ -109,7 +121,10 @@ import com.mallocgfw.app.ui.theme.SurfaceLow
 import com.mallocgfw.app.ui.theme.TextSecondary
 import com.mallocgfw.app.xray.NodeLatencyTester
 import com.mallocgfw.app.xray.VpnRuntimeSnapshot
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Tabular figures for values that change (better-typography: "Tabular
@@ -370,6 +385,28 @@ internal fun HomeScreen(
                         onOpenServers = onOpenServers,
                     )
                 }
+            }
+            // a2: live connections (FlClash dashboard ConnectionsTableCard,
+            // connections tab): the top 20 active connections by traffic,
+            // refreshed every second while this card is composed. The
+            // monitor itself only runs while the VPN is up (XrayVpnService
+            // starts it on connect, stops it on disconnect); the card only
+            // asks it to poll live via touch(), the same contract the Stats
+            // screen uses. Tap opens the full list on the Stats screen.
+            item(key = "home-connections") {
+                HomeLiveConnectionsCard(
+                    connectionStatus = connectionStatus,
+                    onOpenStats = onOpenStats,
+                )
+            }
+            // a7: traffic totals (FlClash dashboard traffic widget shows
+            // the running total under the live speed): today + cumulative
+            // over the kept 90 days. Tap opens the full breakdown on the
+            // Stats screen.
+            item(key = "home-traffic") {
+                HomeTrafficCard(
+                    onOpenStats = onOpenStats,
+                )
             }
             item(key = "home-quick-settings") {
                 HomeQuickSettingsLabel(onClick = { showQuickSettings = true })
@@ -748,6 +785,313 @@ private fun HomeStatsCard(
                 )
             }
         }
+    }
+}
+
+/** Rows shown in the home live-connections card: the busiest first, so a phone with hundreds of open sockets still renders a short list. */
+private const val MAX_HOME_LIVE_CONNECTIONS = 20
+
+/**
+ * a2: live connections on Home (FlClash `ConnectionsTableCard`, connections
+ * tab: source, target, protocol, rule, exit, up/down, duration — here as
+ * compact rows, capped at [MAX_HOME_LIVE_CONNECTIONS] by traffic).
+ *
+ * The data is the real [ConnectionMonitor] feed, the same source the Stats
+ * screen reads: cumulative bytes per connection, turned into live per-second
+ * rates from consecutive snapshots ([liveConnectionRates]). The monitor only
+ * runs while the VPN is up; this card only keeps it on the 1s poll while it
+ * is composed (touch every 3s, the 6s live hold — the Stats screen's exact
+ * contract), so an idle Home costs the monitor its 30s background cadence
+ * and nothing more. When the VPN is off, or nothing is connected yet, the
+ * card says so instead of showing rows.
+ */
+@Composable
+private fun HomeLiveConnectionsCard(
+    connectionStatus: ConnectionStatus,
+    onOpenStats: () -> Unit,
+) {
+    val view by ConnectionMonitor.view.collectAsState()
+    // Keep the 1s poll alive while this card is composed.
+    LaunchedEffect(Unit) {
+        while (true) {
+            ConnectionMonitor.touch()
+            delay(3_000)
+        }
+    }
+    // Previous (up, down, timeMs) per connection id, for the live-rate math.
+    // A plain map, not state: only the derived rates below are state, so a
+    // poll that changes nothing recomposes nothing.
+    var rates by remember { mutableStateOf<Map<Long, Pair<Long, Long>>>(emptyMap()) }
+    val previousTotals = remember { mutableMapOf<Long, Triple<Long, Long, Long>>() }
+    LaunchedEffect(view) {
+        rates = liveConnectionRates(previousTotals, view.active.map { it.connection }, view.updatedMs)
+        view.active.forEach { item ->
+            previousTotals[item.connection.id] = Triple(item.connection.up, item.connection.down, view.updatedMs)
+        }
+        previousTotals.keys.retainAll(view.active.map { it.connection.id }.toSet())
+    }
+
+    val connected = connectionStatus == ConnectionStatus.Connected ||
+        connectionStatus == ConnectionStatus.Disconnecting
+    val nowMs = view.updatedMs.takeIf { it > 0 } ?: System.currentTimeMillis()
+    // Busiest first (FlClash's table sorts by the same columns); the full
+    // list, closed connections and search live on the Stats screen.
+    val top = remember(view.active) {
+        view.active.sortedByDescending { it.connection.up + it.connection.down }.take(MAX_HOME_LIVE_CONNECTIONS)
+    }
+    val tcpCount = view.active.count { it.connection.network.equals("tcp", ignoreCase = true) }
+    val udpCount = view.active.size - tcpCount
+
+    SurfaceCard(
+        modifier = Modifier.clickable(
+            onClickLabel = uiText("查看全部连接", "View all connections", "Все соединения"),
+            onClick = onOpenStats,
+        ),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = uiText("实时连接", "Live connections", "Соединения"),
+                color = TextPrimary,
+                fontSize = TypeScale.ListTitle,
+                lineHeight = TypeScale.ListTitleLine,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.weight(1f))
+            if (view.active.isNotEmpty()) {
+                Text(
+                    text = uiText(
+                        "${view.active.size} 个 · TCP $tcpCount · UDP $udpCount",
+                        "${view.active.size} · TCP $tcpCount · UDP $udpCount",
+                        "${view.active.size} · TCP $tcpCount · UDP $udpCount",
+                    ),
+                    color = TextSecondary,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                    style = TabularNumbers,
+                    maxLines = 1,
+                )
+            }
+        }
+        when {
+            !connected -> {
+                Text(
+                    text = uiText("当前没有连接", "No connections right now", "Нет соединений"),
+                    color = TextSecondary,
+                    fontSize = TypeScale.Body,
+                    lineHeight = TypeScale.BodyLine,
+                    modifier = Modifier.padding(top = Spacing.Medium),
+                )
+                Text(
+                    text = uiText("VPN 未连接。连接后，这里会实时列出每条连接。", "VPN is off. Once connected, every connection shows here live.", "VPN выключен. После подключения соединения появятся здесь."),
+                    color = TextSecondary,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                    modifier = Modifier.padding(top = Spacing.XSmall),
+                )
+            }
+            view.active.isEmpty() -> {
+                Text(
+                    text = uiText("当前没有连接", "No connections right now", "Нет соединений"),
+                    color = TextSecondary,
+                    fontSize = TypeScale.Body,
+                    lineHeight = TypeScale.BodyLine,
+                    modifier = Modifier.padding(top = Spacing.Medium),
+                )
+                Text(
+                    text = uiText("有应用联网时，这里会实时出现。", "Connections appear here live as apps go online.", "Как только приложения выйдут в сеть, соединения появятся здесь."),
+                    color = TextSecondary,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                    modifier = Modifier.padding(top = Spacing.XSmall),
+                )
+            }
+            else -> {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(Spacing.Large),
+                    modifier = Modifier.padding(top = Spacing.Large),
+                ) {
+                    top.forEach { item ->
+                        HomeLiveConnectionRow(item, rates[item.connection.id], nowMs)
+                    }
+                }
+                if (view.active.size > MAX_HOME_LIVE_CONNECTIONS) {
+                    Text(
+                        text = uiText(
+                            "共 ${view.active.size} 条，仅显示流量最大的 $MAX_HOME_LIVE_CONNECTIONS 条，点按查看全部。",
+                            "${view.active.size} total, showing the top $MAX_HOME_LIVE_CONNECTIONS by traffic. Tap for all.",
+                            "Всего ${view.active.size}, показаны топ-$MAX_HOME_LIVE_CONNECTIONS по трафику. Нажмите для всех.",
+                        ),
+                        color = TextSecondary,
+                        fontSize = TypeScale.Meta,
+                        lineHeight = TypeScale.MetaLine,
+                        modifier = Modifier.padding(top = Spacing.Medium),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * a7: traffic totals (FlClash dashboard traffic widget shows the running
+ * total under the live speed): today + cumulative, from the same
+ * TrafficStatsStore the Stats screen reads — real measured bytes only,
+ * never invented. "累计" is the kept 90 days (TrafficHistory.KEEP_DAYS):
+ * the store prunes older days, so the label says so instead of
+ * pretending it is all-time. Tap opens the full breakdown on the Stats
+ * screen. In screenshots the store is empty, so the card deterministically
+ * shows the zero state (no test writes to the store).
+ */
+@Composable
+private fun HomeTrafficCard(
+    onOpenStats: () -> Unit,
+) {
+    val context = LocalContext.current
+    val version by TrafficStatsStore.version.collectAsState()
+    val summary by produceState<TrafficSummary?>(initialValue = null, version) {
+        value = withContext(Dispatchers.IO) {
+            TrafficStatsStore.history(context).summarize(TrafficStatsStore.today(), TrafficHistory.KEEP_DAYS)
+        }
+    }
+    // daily is oldest first, so the last entry is today.
+    val today = summary?.daily?.lastOrNull()?.second ?: TrafficCount()
+    val total = summary?.total ?: TrafficCount()
+    SurfaceCard(
+        modifier = Modifier.clickable(
+            onClickLabel = uiText("查看流量统计", "View traffic statistics", "Статистика трафика"),
+            onClick = onOpenStats,
+        ),
+    ) {
+        Text(
+            text = uiText("流量统计", "Traffic", "Трафик"),
+            color = TextPrimary,
+            fontSize = TypeScale.ListTitle,
+            lineHeight = TypeScale.ListTitleLine,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Column(
+            verticalArrangement = Arrangement.spacedBy(Spacing.Medium),
+            modifier = Modifier.padding(top = Spacing.Medium),
+        ) {
+            HomeTrafficRow(
+                label = uiText("今日", "Today", "Сегодня"),
+                count = today,
+            )
+            HomeTrafficRow(
+                label = uiText("累计（90 天）", "Total (90 days)", "Всего (90 дней)"),
+                count = total,
+            )
+            Text(
+                text = uiText("只统计经过 VPN 的流量。", "Only traffic through the VPN is counted.", "Учитывается только трафик через VPN."),
+                color = TextSecondary,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeTrafficRow(label: String, count: TrafficCount) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = label,
+            color = TextSecondary,
+            fontSize = TypeScale.Body,
+            lineHeight = TypeScale.BodyLine,
+            maxLines = 1,
+        )
+        Spacer(Modifier.weight(1f))
+        Text(
+            text = "↑ ${formatDataSize(count.up)}   ↓ ${formatDataSize(count.down)}",
+            color = TextPrimary,
+            fontSize = TypeScale.Body,
+            lineHeight = TypeScale.BodyLine,
+            style = TabularNumbers,
+            maxLines = 1,
+        )
+    }
+}
+
+/** One live row: app, destination, rule → node, live up/down rate, age. */
+@Composable
+private fun HomeLiveConnectionRow(
+    item: LabeledConnection,
+    rate: Pair<Long, Long>?,
+    nowMs: Long,
+) {
+    val c = item.connection
+    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Large), verticalAlignment = Alignment.Top) {
+        PackageIcon(item.appKey.takeIf(TrafficLabels::isPackage), size = 36.dp)
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "${c.host}:${c.port}",
+                color = TextPrimary,
+                fontSize = TypeScale.ListTitle,
+                lineHeight = TypeScale.ListTitleLine,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "${item.appLabel} · ${c.network.uppercase()}",
+                color = TextSecondary,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "${item.ruleLabel} → ${item.nodeLabel}",
+                color = Primary,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            // Live rates from consecutive snapshots; "—" until the second
+            // poll (~1s after the card appears) has a previous sample.
+            Text(
+                text = "↑ ${rate?.first?.let { formatRate(it) } ?: "—"}",
+                color = TextSecondary,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                style = TabularNumbers,
+                maxLines = 1,
+            )
+            Text(
+                text = "↓ ${rate?.second?.let { formatRate(it) } ?: "—"}",
+                color = TextSecondary,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                style = TabularNumbers,
+                maxLines = 1,
+            )
+            Text(
+                text = formatLiveConnectionAge(nowMs - c.startMs),
+                color = TextSecondary,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                style = TabularNumbers,
+                maxLines = 1,
+            )
+        }
+    }
+}
+
+/** Compact connection age ("5m 3s"); the Stats screen keeps the same shape in its own private copy. */
+private fun formatLiveConnectionAge(ms: Long): String {
+    val seconds = (ms / 1000).coerceAtLeast(0)
+    return when {
+        seconds < 60 -> "${seconds}s"
+        seconds < 3600 -> "${seconds / 60}m ${seconds % 60}s"
+        else -> "${seconds / 3600}h ${(seconds % 3600) / 60}m"
     }
 }
 
@@ -1402,6 +1746,18 @@ internal fun ServersScreen(
     val gridGroupId = currentSection?.group?.id.orEmpty()
     val gridState = rememberSaveable(key = "servers-grid-$gridGroupId", saver = LazyGridState.Saver) { LazyGridState() }
 
+    // b3 (FlClash proxies.dart:169 top-bar locate icon → tab.dart:79
+    // scrollToGroupSelected → common.dart:57 selectedRowOffset):
+    // scroll the grid to the selected node. FlClash computes the row
+    // offset as (index ~/ columns) * rowExtent and animates the scroll
+    // controller; LazyGrid animateScrollToItem(index) is the Compose
+    // equivalent — it lands the selected card at the top of the grid.
+    val gridScope = rememberCoroutineScope()
+    fun scrollToSelectedNode() {
+        val index = visible.indexOfFirst { it.id == selectedServerId }.takeIf { it >= 0 } ?: return
+        gridScope.launch { gridState.animateScrollToItem(index) }
+    }
+
     // Which conditional states are shown: the loading gate replaces the
     // empty state, never both (research pattern 8).
     val showLoading = serversLoading && subscriptionSections.isEmpty()
@@ -1466,13 +1822,30 @@ internal fun ServersScreen(
         // FlClash proxies tab: the chip bar switches group; the grid
         // below shows only the current group's cards. Hidden while the
         // sections are still loading (no groups to switch between yet).
+        // The locate button at the end of the row is FlClash's top-bar
+        // locate icon (b3): it scrolls the grid to the selected node,
+        // which auto-sort may have pushed off-screen. It is dimmed when
+        // the selected node is not in this group (the user switched
+        // groups) — there is nothing to scroll to then.
         if (subscriptionSections.isNotEmpty()) {
-            GroupChipBar(
-                groups = subscriptionSections.map { it.group },
-                currentGroupId = currentSection?.group?.id.orEmpty(),
-                onSelectGroup = onSelectGroup,
+            Row(
                 modifier = Modifier.padding(bottom = Spacing.XXLarge),
-            )
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GroupChipBar(
+                    groups = subscriptionSections.map { it.group },
+                    currentGroupId = currentSection?.group?.id.orEmpty(),
+                    onSelectGroup = onSelectGroup,
+                    modifier = Modifier.weight(1f),
+                )
+                CompactIconAction(
+                    icon = Icons.Rounded.MyLocation,
+                    tint = TextSecondary,
+                    contentDescription = uiText("滚动到已选节点", "Scroll to selected node", "К выбранному узлу"),
+                    onClick = ::scrollToSelectedNode,
+                    enabled = selectedServerId != null && visible.any { it.id == selectedServerId },
+                )
+            }
         }
         Box(modifier = Modifier.weight(1f)) {
             if (showLoading) {

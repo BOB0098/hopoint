@@ -1,5 +1,7 @@
 package com.mallocgfw.app.ui
 
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -14,6 +16,10 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
@@ -39,10 +45,26 @@ internal fun AboutScreen(
     onOpenUpdates: () -> Unit,
     onOpenLicenses: () -> Unit,
     onOpenFailed: () -> Unit,
+    /** b4: fired when the hero is tapped five times within a second (FlClash about.dart _DeveloperModeDetector). */
+    onDeveloperModeEnabled: () -> Unit = {},
 ) {
     val uriHandler = LocalUriHandler.current
     fun open(url: String) {
         runCatching { uriHandler.openUri(url) }.onFailure { onOpenFailed() }
+    }
+    // b4: the hidden developer-mode gesture — five hero taps inside one
+    // second, exactly FlClash's window (about.dart: _DeveloperModeDetector
+    // counts taps while the gap stays under 1s, enables at five).
+    var developerTapCount by remember { mutableStateOf(0) }
+    var lastDeveloperTapMs by remember { mutableStateOf(0L) }
+    fun onHeroTap() {
+        val now = System.currentTimeMillis()
+        developerTapCount = if (now - lastDeveloperTapMs < 1000) developerTapCount + 1 else 1
+        lastDeveloperTapMs = now
+        if (developerTapCount >= 5) {
+            developerTapCount = 0
+            onDeveloperModeEnabled()
+        }
     }
     LazyColumn(
         modifier = Modifier
@@ -59,6 +81,13 @@ internal fun AboutScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    // b4: the whole hero is the tap target (logo + name +
+                    // version), no ripple — it is a hidden gesture, not a
+                    // visible button.
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                    ) { onHeroTap() }
                     .padding(vertical = Spacing.Large),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(Spacing.Small),

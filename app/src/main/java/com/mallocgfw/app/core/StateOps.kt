@@ -5,6 +5,7 @@ import com.mallocgfw.app.model.RuleSourceManager
 import com.mallocgfw.app.model.StreamingMediaManager
 import com.mallocgfw.app.model.AppGeoRoutingRegion
 import com.mallocgfw.app.model.AppLanguage
+import com.mallocgfw.app.model.AppLogLevel
 import com.mallocgfw.app.model.ImportParser
 import com.mallocgfw.app.model.subscriptionMergeKey
 import com.mallocgfw.app.model.ImportPreview
@@ -20,6 +21,7 @@ import com.mallocgfw.app.model.ServerGroupType
 import com.mallocgfw.app.model.ServerNode
 import com.mallocgfw.app.model.withMeasurementsOf
 import com.mallocgfw.app.model.SubscriptionItem
+import com.mallocgfw.app.model.SpeedTestServers
 import com.mallocgfw.app.model.StreamingRouteSelection
 import com.mallocgfw.app.model.isSameImportedNode
 import com.mallocgfw.app.model.mergedSubscriptionGroupNodes
@@ -225,6 +227,11 @@ object StateOps {
                 // to clients they know) keeps what was last reported.
                 usage = subscription.usage ?: subscriptions.firstOrNull { it.id == targetGroupId }?.usage,
                 webPageUrl = subscription.webPageUrl ?: subscriptions.firstOrNull { it.id == targetGroupId }?.webPageUrl,
+                // A refresh rebuilds the subscription item from the fetched
+                // link: the user's per-subscription override (a3) is not in
+                // the fetch, so it is kept — otherwise every refresh would
+                // silently drop it.
+                configOverrideJson = subscriptions.firstOrNull { it.id == targetGroupId }?.configOverrideJson.orEmpty(),
                 id = targetGroupId,
                 name = targetGroup.name,
                 nodes = mergedNodeCount,
@@ -886,6 +893,20 @@ object StateOps {
     fun setSpeedTestOptions(state: PersistedAppState, sizeMb: Int, server: String): PersistedAppState =
         state.copy(settings = state.settings.copy(speedTestSizeMb = sizeMb, speedTestServer = server))
 
+    /**
+     * b2: persist a manual subscription order (drag reorder on the Config
+     * tab). Ids not in [ids] keep their relative order at the end (a
+     * subscription added mid-drag, or one the caller didn't list);
+     * unknown ids are ignored. The stored list order is the order —
+     * subscriptions are serialized as a JSON array in order.
+     */
+    fun reorderSubscriptions(state: PersistedAppState, ids: List<String>): PersistedAppState {
+        val byId = state.subscriptions.associateBy { it.id }
+        val ordered = ids.mapNotNull { byId[it] }
+        val rest = state.subscriptions.filter { it.id !in ids.toSet() }
+        return state.copy(subscriptions = ordered + rest)
+    }
+
     fun toggleFavorite(state: PersistedAppState, nodeId: String): PersistedAppState =
         state.copy(servers = state.servers.map { if (it.id == nodeId) it.copy(favorite = !it.favorite) else it })
 
@@ -904,6 +925,23 @@ object StateOps {
     private fun SubscriptionItem.withAutoUpdate(enabled: Boolean): SubscriptionItem {
         val on = enabled && !sourceUrl.isNullOrBlank()
         return copy(autoUpdate = on, nextSync = if (on) "手动" else "快照")
+    }
+
+    /**
+     * Stores a validated config-override fragment on one subscription
+     * (a3, ConfigOverride): [fragment] is the normalized JSON from
+     * ConfigOverride.validate (blank clears the override). The fragment
+     * is stored verbatim — it is validated again at merge time, so a
+     * stored value can never break a connection. Null when the
+     * subscription is gone.
+     */
+    fun setSubscriptionConfigOverride(state: PersistedAppState, id: String, fragment: String): PersistedAppState? {
+        if (state.subscriptions.none { it.id == id }) return null
+        return state.copy(
+            subscriptions = state.subscriptions.map {
+                if (it.id == id) it.copy(configOverrideJson = fragment) else it
+            },
+        )
     }
 
     fun setSubscriptionStatus(state: PersistedAppState, id: String, status: String, syncedAtMs: Long? = null): PersistedAppState =
@@ -1009,6 +1047,17 @@ object StateOps {
         return state.copy(settings = state.settings.copy(dnsMode = mode, customDnsValue = if (mode == AppDnsMode.Custom) custom else state.settings.customDnsValue))
     }
 
+    fun setDelayTest(state: PersistedAppState, url: String, timeoutSeconds: Int): PersistedAppState? {
+        // Fail-closed like setDns: a bad URL or timeout keeps the old
+        // values, so a typo can never leave the tester with an address
+        // it cannot fetch. The URL validator is the download test's
+        // (SpeedTestServers.isValidCustomUrl): http(s) with a host.
+        val trimmed = url.trim()
+        if (!SpeedTestServers.isValidCustomUrl(trimmed)) return null
+        if (timeoutSeconds !in 1..15) return null
+        return state.copy(settings = state.settings.copy(delayTestUrl = trimmed, delayTestTimeoutSeconds = timeoutSeconds))
+    }
+
     fun setMtu(state: PersistedAppState, mtu: Int): PersistedAppState =
         state.copy(settings = state.settings.copy(vpnMtu = normalizedAppVpnMtu(mtu)))
 
@@ -1017,6 +1066,22 @@ object StateOps {
 
     fun setFallbackDirect(state: PersistedAppState, direct: Boolean): PersistedAppState =
         state.copy(settings = state.settings.copy(fallbackDirect = direct))
+
+    /** Request Log screen's recording switch: Info writes the Xray access log, Warning turns it off. */
+    fun setLogLevel(state: PersistedAppState, level: AppLogLevel): PersistedAppState =
+        state.copy(settings = state.settings.copy(logLevel = level))
+
+    /** b4: developer mode on/off (About hero 5 taps to enable, Developer screen switch to disable). */
+    fun setDeveloperMode(state: PersistedAppState, enabled: Boolean): PersistedAppState =
+        state.copy(settings = state.settings.copy(developerMode = enabled))
+
+    /**
+     * Hand-written config (a4). Stores exactly what the user typed; whether
+     * it may run is decided by CustomConfig.validate at the call site (the
+     * editor refuses to enable invalid text) and again at apply time.
+     */
+    fun setCustomConfig(state: PersistedAppState, enabled: Boolean, text: String): PersistedAppState =
+        state.copy(settings = state.settings.copy(customConfigEnabled = enabled, customConfigText = text))
 
     fun setHeartbeat(state: PersistedAppState, minutes: Int): PersistedAppState =
         state.copy(settings = state.settings.copy(heartbeatIntervalMinutes = minutes.takeIf { it in HeartbeatOptionsMinutes } ?: 5))

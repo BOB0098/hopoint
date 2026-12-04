@@ -1,6 +1,7 @@
 package com.mallocgfw.app.xray
 
 import com.mallocgfw.app.model.DnsInput
+import com.mallocgfw.app.model.ConfigOverride
 import com.mallocgfw.app.model.ManualNodeFactory
 import com.mallocgfw.app.model.NodeCompatibility
 import com.mallocgfw.app.model.AppGeoRoutingRegion
@@ -82,8 +83,16 @@ object XrayConfigFactory {
         /** Rule mode: send traffic no rule matched direct instead of through the proxy. */
         fallbackDirect: Boolean = false,
         localProxy: LocalProxyAllocation = LocalProxyRuntime.current() ?: LocalProxyAllocation.ephemeral(),
+        /**
+         * Per-subscription config override (a3, ConfigOverride): a validated
+         * JSON fragment merged into the generated config AFTER it is built.
+         * Blank means none. The merge never throws and never corrupts the
+         * base config — a bad fragment leaves it untouched.
+         */
+        overrideJson: String = "",
     ): String {
-        return JSONObject().apply {
+        return ConfigOverride.applyTo(
+            JSONObject().apply {
             put(
                 "log",
                 JSONObject().apply {
@@ -141,7 +150,7 @@ object XrayConfigFactory {
                     )
                 },
             )
-        }.toString(2)
+        }, overrideJson).toString(2)
     }
 
     fun buildVpn(
@@ -170,9 +179,17 @@ object XrayConfigFactory {
         /** Encrypted custom DNS; [dnsServer] is then [ENCRYPTED_DNS_ADDRESS]. */
         encryptedDns: DnsInput.EncryptedDns? = null,
         localProxy: LocalProxyAllocation = LocalProxyRuntime.current() ?: LocalProxyAllocation.ephemeral(),
+        /**
+         * Per-subscription config override (a3, ConfigOverride): a validated
+         * JSON fragment merged into the generated config AFTER it is built.
+         * Blank means none. The merge never throws and never corrupts the
+         * base config — a bad fragment leaves it untouched.
+         */
+        overrideJson: String = "",
     ): String {
         val normalizedMtu = normalizedAppVpnMtu(vpnMtu)
-        return JSONObject().apply {
+        return ConfigOverride.applyTo(
+            JSONObject().apply {
             put(
                 "log",
                 JSONObject().apply {
@@ -261,7 +278,7 @@ object XrayConfigFactory {
                 encryptedDns != null -> put("dns", encryptedDnsSettings(encryptedDns, magicDnsHosts))
                 magicDnsHosts != null -> put("dns", magicDnsSettings(magicDnsHosts))
             }
-        }.toString(2)
+        }, overrideJson).toString(2)
     }
 
     private fun buildRoutingRules(
