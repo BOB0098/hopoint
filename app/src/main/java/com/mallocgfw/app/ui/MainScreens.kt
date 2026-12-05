@@ -871,18 +871,44 @@ private fun HomeLiveConnectionsCard(
             onClick = onOpenStats,
         ),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = uiText("实时连接", "Live connections", "Соединения"),
-                color = TextPrimary,
-                fontSize = TypeScale.ListTitle,
-                lineHeight = TypeScale.ListTitleLine,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.weight(1f))
-            if (view.active.isNotEmpty()) {
+        // Feedback round 3 (user, 2026-12-05): the empty state is a
+        // single inline line — title and "no connections" on one
+        // baseline — not a two-line prompt card. The populated state
+        // keeps the header + list exactly as before.
+        if (!connected || view.active.isEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = uiText("实时连接", "Live connections", "Соединения"),
+                    color = TextPrimary,
+                    fontSize = TypeScale.ListTitle,
+                    lineHeight = TypeScale.ListTitleLine,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.alignByBaseline(),
+                )
+                Text(
+                    text = uiText(" · 当前没有连接", " · No connections right now", " · Нет соединений"),
+                    color = TextSecondary,
+                    fontSize = TypeScale.Body,
+                    lineHeight = TypeScale.BodyLine,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.alignByBaseline(),
+                )
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = uiText("实时连接", "Live connections", "Соединения"),
+                    color = TextPrimary,
+                    fontSize = TypeScale.ListTitle,
+                    lineHeight = TypeScale.ListTitleLine,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.weight(1f))
                 Text(
                     text = uiText(
                         "${view.active.size} 个 · TCP $tcpCount · UDP $udpCount",
@@ -896,62 +922,26 @@ private fun HomeLiveConnectionsCard(
                     maxLines = 1,
                 )
             }
-        }
-        when {
-            !connected -> {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(Spacing.Large),
+                modifier = Modifier.padding(top = Spacing.Large),
+            ) {
+                top.forEach { item ->
+                    HomeLiveConnectionRow(item, rates[item.connection.id], nowMs)
+                }
+            }
+            if (view.active.size > MAX_HOME_LIVE_CONNECTIONS) {
                 Text(
-                    text = uiText("当前没有连接", "No connections right now", "Нет соединений"),
-                    color = TextSecondary,
-                    fontSize = TypeScale.Body,
-                    lineHeight = TypeScale.BodyLine,
-                    modifier = Modifier.padding(top = Spacing.Medium),
-                )
-                Text(
-                    text = uiText("VPN 未连接。连接后，这里会实时列出每条连接。", "VPN is off. Once connected, every connection shows here live.", "VPN выключен. После подключения соединения появятся здесь."),
+                    text = uiText(
+                        "共 ${view.active.size} 条，仅显示流量最大的 $MAX_HOME_LIVE_CONNECTIONS 条，点按查看全部。",
+                        "${view.active.size} total, showing the top $MAX_HOME_LIVE_CONNECTIONS by traffic. Tap for all.",
+                        "Всего ${view.active.size}, показаны топ-$MAX_HOME_LIVE_CONNECTIONS по трафику. Нажмите для всех.",
+                    ),
                     color = TextSecondary,
                     fontSize = TypeScale.Meta,
                     lineHeight = TypeScale.MetaLine,
-                    modifier = Modifier.padding(top = Spacing.XSmall),
-                )
-            }
-            view.active.isEmpty() -> {
-                Text(
-                    text = uiText("当前没有连接", "No connections right now", "Нет соединений"),
-                    color = TextSecondary,
-                    fontSize = TypeScale.Body,
-                    lineHeight = TypeScale.BodyLine,
                     modifier = Modifier.padding(top = Spacing.Medium),
                 )
-                Text(
-                    text = uiText("有应用联网时，这里会实时出现。", "Connections appear here live as apps go online.", "Как только приложения выйдут в сеть, соединения появятся здесь."),
-                    color = TextSecondary,
-                    fontSize = TypeScale.Meta,
-                    lineHeight = TypeScale.MetaLine,
-                    modifier = Modifier.padding(top = Spacing.XSmall),
-                )
-            }
-            else -> {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(Spacing.Large),
-                    modifier = Modifier.padding(top = Spacing.Large),
-                ) {
-                    top.forEach { item ->
-                        HomeLiveConnectionRow(item, rates[item.connection.id], nowMs)
-                    }
-                }
-                if (view.active.size > MAX_HOME_LIVE_CONNECTIONS) {
-                    Text(
-                        text = uiText(
-                            "共 ${view.active.size} 条，仅显示流量最大的 $MAX_HOME_LIVE_CONNECTIONS 条，点按查看全部。",
-                            "${view.active.size} total, showing the top $MAX_HOME_LIVE_CONNECTIONS by traffic. Tap for all.",
-                            "Всего ${view.active.size}, показаны топ-$MAX_HOME_LIVE_CONNECTIONS по трафику. Нажмите для всех.",
-                        ),
-                        color = TextSecondary,
-                        fontSize = TypeScale.Meta,
-                        lineHeight = TypeScale.MetaLine,
-                        modifier = Modifier.padding(top = Spacing.Medium),
-                    )
-                }
             }
         }
     }
