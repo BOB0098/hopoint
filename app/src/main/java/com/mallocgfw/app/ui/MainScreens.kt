@@ -360,12 +360,11 @@ internal fun HomeScreen(
                     sharedKeyPrefix = sharedKeyPrefix,
                 )
             }
-            item(key = "home-mode") {
-                OutboundModeCard(
-                    proxyMode = proxyMode,
-                    onOpenQuickSettings = { showQuickSettings = true },
-                )
-            }
+            // Feedback round 3 (user, 2026-12-05): the outbound-mode card
+            // left Home — the mode's canonical home is Settings ->
+            // Advanced -> Routing & rules, which already hosts the same
+            // picker (ProxyModeDialog, same persisted value). The Home
+            // quick-settings sheet keeps its picker as a shortcut.
             // a2: live connections (FlClash dashboard ConnectionsTableCard,
             // connections tab): the top 20 active connections by traffic,
             // refreshed every second while this card is composed. The
@@ -1158,30 +1157,6 @@ private fun StatCell(
             lineHeight = TypeScale.TinyLine,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-/**
- * Outbound-mode card (research §7 item 4: FlClash `outboundMode`, third
- * of the five phone-default cards). The mode is a card, not a setting
- * buried in Settings: tapping it opens the quick-settings sheet (§7
- * item 9), where the mode is picked. The descriptions are the app's own
- * words — Global: SettingsScreens "全局代理模式下，所有应用都经过
- * VPN"; PerApp: updateProxyMode "只代理指定应用".
- */
-@Composable
-private fun OutboundModeCard(
-    proxyMode: ProxyMode,
-    onOpenQuickSettings: () -> Unit,
-) {
-    GroupedCard {
-        ListRow(
-            title = uiText("出站模式", "Outbound mode"),
-            subtitle = proxyModeDescription(proxyMode),
-            value = uiText(proxyModeText(proxyMode)),
-            icon = Icons.Rounded.SwapHoriz,
-            onClick = onOpenQuickSettings,
         )
     }
 }
