@@ -55,15 +55,15 @@ object VpnServiceController {
      * connects stand down at [XrayVpnService.beginConnect] when another
      * app's VPN owns the slot; manual connects always go through.
      */
-    fun start(context: Context, server: ServerNode, automatic: Boolean = false) {
+    fun start(context: Context, server: ServerNode, automatic: Boolean = false, settingsChange: Boolean = false) {
         ContextCompat.startForegroundService(
             context,
-            connectIntent(context, server, automatic),
+            connectIntent(context, server, automatic, settingsChange),
         )
     }
 
-    fun connectIntent(context: Context, server: ServerNode, automatic: Boolean = false): Intent {
-        return XrayVpnService.connectIntent(context, server.id, automatic)
+    fun connectIntent(context: Context, server: ServerNode, automatic: Boolean = false, settingsChange: Boolean = false): Intent {
+        return XrayVpnService.connectIntent(context, server.id, automatic, settingsChange)
     }
 
     /** The user turning the VPN off; refused in lockdown mode (see [manualDisconnectBlocked]). */

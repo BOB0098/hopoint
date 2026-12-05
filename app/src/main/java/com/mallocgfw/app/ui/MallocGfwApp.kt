@@ -147,6 +147,7 @@ import com.mallocgfw.app.xray.NodeLatencyTester
 import com.mallocgfw.app.xray.NodeMonitor
 import com.mallocgfw.app.xray.NodeSpeedTester
 import com.mallocgfw.app.xray.AutoSelectRunner
+import com.mallocgfw.app.xray.CoreFailureCategory
 import com.mallocgfw.app.xray.TailscaleRuntimeManager
 import com.mallocgfw.app.xray.normalizePrivateTailscaleSubnet
 import com.mallocgfw.app.xray.VpnRuntimeStore
@@ -350,10 +351,14 @@ fun MallocGfwApp(
     var pendingVpnServerId by rememberSaveable { mutableStateOf<String?>(null) }
     /** Whether the pending permission-grant connect was automatic: carried to beginConnect's guard. */
     var pendingVpnAutomatic by rememberSaveable { mutableStateOf(false) }
+    /** Whether the pending permission-grant connect was a settings-change reconnect: carried to the breaker's exemption. */
+    var pendingVpnSettingsChange by rememberSaveable { mutableStateOf(false) }
     var pendingReconnectServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingReconnectMessage by rememberSaveable { mutableStateOf<String?>(null) }
     /** Whether the queued blocking reconnect was automatic (not a tap): carried to beginConnect's guard. */
     var pendingReconnectAutomatic by rememberSaveable { mutableStateOf(false) }
+    /** Whether the queued blocking reconnect re-applies a settings change: exempt from breaker accounting. */
+    var pendingReconnectSettingsChange by rememberSaveable { mutableStateOf(false) }
     var blockingReconnectInFlight by rememberSaveable { mutableStateOf(false) }
     var ruleAnalysisReport by remember { mutableStateOf<RuleAnalysisReport?>(null) }
     var ruleAnalysisInFlight by remember { mutableStateOf(false) }
@@ -505,11 +510,11 @@ fun MallocGfwApp(
         screen = target
     }
 
-    fun startVpnService(serverId: String, automatic: Boolean = false) {
+    fun startVpnService(serverId: String, automatic: Boolean = false, settingsChange: Boolean = false) {
         lastRequestedConnectionServerId = serverId
         val server = servers.firstOrNull { it.id == serverId }
             ?: error("未找到要连接的节点。")
-        VpnServiceController.start(context, server, automatic = automatic)
+        VpnServiceController.start(context, server, automatic = automatic, settingsChange = settingsChange)
     }
 
     fun scheduleBlockingReconnect(
@@ -517,10 +522,12 @@ fun MallocGfwApp(
         message: String,
         disconnectFirst: Boolean,
         automatic: Boolean = true,
+        settingsChange: Boolean = false,
     ) {
         pendingReconnectServerId = server.id
         pendingReconnectMessage = message
         pendingReconnectAutomatic = automatic
+        pendingReconnectSettingsChange = settingsChange
         blockingReconnectInFlight = true
         blockingReconnectMessage = message
         blockingReconnectSawDrop = !disconnectFirst
@@ -542,12 +549,18 @@ fun MallocGfwApp(
      * [connectOrSwitchServer] is automatic. Automatic reconnects stand
      * down at the service when another app's VPN owns the slot.
      */
-    fun reconnectVpnForSettingsChange(server: ServerNode, message: String, automatic: Boolean = true) {
+    fun reconnectVpnForSettingsChange(server: ServerNode, message: String, automatic: Boolean = true, settingsChange: Boolean = false) {
+        // This entry point is the settings-change reconnect chain: an
+        // automatic call here re-applies a settings change, so it is
+        // exempt from breaker accounting. The one automatic=false caller
+        // (the manual node switch in connectOrSwitchServer) is a tap and
+        // stays unmarked unless a caller passes settingsChange explicitly.
         scheduleBlockingReconnect(
             server = server,
             message = message,
             disconnectFirst = true,
             automatic = automatic,
+            settingsChange = automatic || settingsChange,
         )
     }
 
@@ -611,6 +624,8 @@ fun MallocGfwApp(
         pendingVpnServerId = null
         val automatic = pendingVpnAutomatic
         pendingVpnAutomatic = false
+        val settingsChange = pendingVpnSettingsChange
+        pendingVpnSettingsChange = false
         vpnPermissionGranted = VpnService.prepare(context) == null
         if (serverId == null) {
             // Asked from the permission page only: no connection to start.
@@ -620,7 +635,7 @@ fun MallocGfwApp(
             disconnectInFlight = false
             connectionStatus = ConnectionStatus.Connecting
             runtimeMessage = "VPN 权限已授予，正在启动连接…"
-            startVpnService(serverId, automatic = automatic)
+            startVpnService(serverId, automatic = automatic, settingsChange = settingsChange)
         } else {
             disconnectInFlight = false
             connectionStatus = ConnectionStatus.Disconnected
@@ -927,7 +942,7 @@ fun MallocGfwApp(
         }
     }
 
-    fun requestVpnConnection(server: ServerNode?, navigateHomeAfterStart: Boolean = false, automatic: Boolean = false) {
+    fun requestVpnConnection(server: ServerNode?, navigateHomeAfterStart: Boolean = false, automatic: Boolean = false, settingsChange: Boolean = false) {
         if (server == null) {
             runtimeMessage = "请先导入并选择一个节点。"
             goToMain(MainTab.Import)
@@ -940,14 +955,16 @@ fun MallocGfwApp(
         if (prepareIntent != null) {
             pendingVpnServerId = server.id
             pendingVpnAutomatic = automatic
+            pendingVpnSettingsChange = settingsChange
             vpnPermissionLauncher.launch(prepareIntent)
         } else {
             pendingVpnServerId = null
             pendingVpnAutomatic = false
+            pendingVpnSettingsChange = false
             disconnectInFlight = false
             connectionStatus = ConnectionStatus.Connecting
             runtimeMessage = "正在申请系统 VPN 并启动连接…"
-            startVpnService(server.id, automatic = automatic)
+            startVpnService(server.id, automatic = automatic, settingsChange = settingsChange)
         }
     }
 
@@ -959,6 +976,7 @@ fun MallocGfwApp(
         }
         pendingVpnServerId = null
         pendingVpnAutomatic = false
+        pendingVpnSettingsChange = false
         vpnPermissionLauncher.launch(prepareIntent)
     }
 
@@ -2521,6 +2539,7 @@ fun MallocGfwApp(
                     pendingReconnectServerId = null
                     pendingReconnectMessage = null
                     pendingReconnectAutomatic = false
+                    pendingReconnectSettingsChange = false
                     lastRequestedConnectionServerId = null
                     lastFallbackTargetServerId = null
                     appSettings = appSettings.copy(resumeConnectionOnLaunch = false)
@@ -3404,8 +3423,8 @@ fun MallocGfwApp(
                 }
             }
 
-            override fun reconnect(server: ServerNode, message: String, automatic: Boolean) {
-                reconnectVpnForSettingsChange(server, message, automatic = automatic)
+            override fun reconnect(server: ServerNode, message: String, automatic: Boolean, settingsChange: Boolean) {
+                reconnectVpnForSettingsChange(server, message, automatic = automatic, settingsChange = settingsChange)
             }
 
             override fun restartTailscale(settings: com.mallocgfw.app.model.AppSettings, message: String) {
@@ -3595,6 +3614,7 @@ fun MallocGfwApp(
             pendingReconnectServerId = null
             pendingReconnectMessage = null
             pendingReconnectAutomatic = false
+            pendingReconnectSettingsChange = false
             return@LaunchedEffect
         }
         val server = servers.firstOrNull { it.id == reconnectServerId }
@@ -3603,6 +3623,8 @@ fun MallocGfwApp(
         pendingReconnectMessage = null
         val automatic = pendingReconnectAutomatic
         pendingReconnectAutomatic = false
+        val settingsChange = pendingReconnectSettingsChange
+        pendingReconnectSettingsChange = false
         if (server == null) {
             blockingReconnectInFlight = false
             blockingReconnectMessage = null
@@ -3618,7 +3640,7 @@ fun MallocGfwApp(
             return@LaunchedEffect
         }
         runtimeMessage = message ?: "设置已更新，正在重新连接当前线路…"
-        requestVpnConnection(server, automatic = automatic)
+        requestVpnConnection(server, automatic = automatic, settingsChange = settingsChange)
     }
 
     LaunchedEffect(xraySnapshot.status, xraySnapshot.message, vpnSnapshot.status) {
@@ -3628,8 +3650,20 @@ fun MallocGfwApp(
                     vpnSnapshot.activeServerId?.takeIf { it.isNotBlank() }
                         ?: lastRequestedConnectionServerId
                     )?.let { failedId -> servers.firstOrNull { it.id == failedId } }
+                // A-F7: a deterministic Config failure must not trigger
+                // the fallback reconnect either — the node needs fixing,
+                // not routing around, and the failure is already shown
+                // as the page state from the core snapshot's message.
+                if (xraySnapshot.failureCategory == CoreFailureCategory.Config && failedServer != null) {
+                    AppLogManager.append(
+                        context,
+                        "FALLBACK",
+                        "节点 ${failedServer.name} 是配置类错误 [failureCategory=Config]，不触发备用节点重连：${xraySnapshot.message.orEmpty()}",
+                    )
+                }
                 val fallbackServer = if (
                     failedServer != null &&
+                    xraySnapshot.failureCategory != CoreFailureCategory.Config &&
                     !blockingReconnectInFlight &&
                     pendingReconnectServerId.isNullOrBlank()
                 ) {
@@ -3677,6 +3711,7 @@ fun MallocGfwApp(
             pendingReconnectServerId = null
             pendingReconnectMessage = null
             pendingReconnectAutomatic = false
+            pendingReconnectSettingsChange = false
         }
     }
 

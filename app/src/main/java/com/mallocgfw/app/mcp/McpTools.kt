@@ -515,7 +515,7 @@ object McpTools {
             if (mode !in listOf("rule", "global")) throw ToolError("mode must be rule or global.")
             PreparedCall(tr("切换为${if (mode == "global") "全局代理" else "规则分流"}", "Set routing mode to $mode", "Режим маршрутизации: ${if (mode == "global") "глобальный" else "по правилам"}")) {
                 AppController.update { StateOps.setGlobalProxy(it, mode == "global") }
-                val reconnected = AppController.reconnectIfRunning(if (mode == "global") "全局代理已开启，正在重连 VPN…" else "全局代理已关闭，正在重连 VPN 以恢复规则分流…")
+                val reconnected = AppController.reconnectIfRunning(if (mode == "global") "全局代理已开启，正在重连 VPN…" else "全局代理已关闭，正在重连 VPN 以恢复规则分流…", settingsChange = true)
                 ToolResult(JSONObject().put("mode", mode).put("reconnected", reconnected), "Routing mode: $mode.")
             }
         }
@@ -552,7 +552,7 @@ object McpTools {
             }
             PreparedCall(tr("DNS 改为 $target", "Set DNS to $target", "DNS: $target")) {
                 AppController.update { StateOps.setDns(it, mode, custom) }
-                val reconnected = AppController.reconnectIfRunning("DNS 已更新，正在重连 VPN…")
+                val reconnected = AppController.reconnectIfRunning("DNS 已更新，正在重连 VPN…", settingsChange = true)
                 ToolResult(
                     JSONObject().put("mode", mode.name.lowercase()).put("custom_value", custom).put("reconnected", reconnected),
                     "DNS set to ${mode.name.lowercase()}${if (custom.isNotBlank() && mode == AppDnsMode.Custom) " ($custom)" else ""}.",
@@ -573,7 +573,7 @@ object McpTools {
             }
             PreparedCall(tr("直连地区改为 ${regionName(region)}", "Set direct region to ${regionName(region)}", "Регион прямого доступа: ${regionName(region)}")) {
                 AppController.update { StateOps.setGeoRoutingRegion(it, region) }
-                val reconnected = AppController.reconnectIfRunning("Geo 分流国家已更新，正在重连 VPN 以应用新规则…")
+                val reconnected = AppController.reconnectIfRunning("Geo 分流国家已更新，正在重连 VPN 以应用新规则…", settingsChange = true)
                 ToolResult(JSONObject().put("region", regionName(region)).put("reconnected", reconnected), "Direct region: ${regionName(region)}.")
             }
         }
@@ -587,7 +587,7 @@ object McpTools {
             if (mtu !in AppVpnMtuOptions) throw ToolError("mtu must be one of $AppVpnMtuOptions.")
             PreparedCall(tr("VPN MTU 改为 $mtu", "Set MTU to $mtu", "VPN MTU: $mtu")) {
                 AppController.update { StateOps.setMtu(it, mtu) }
-                val reconnected = AppController.reconnectIfRunning("VPN MTU 已设置为 $mtu，正在重连 VPN…")
+                val reconnected = AppController.reconnectIfRunning("VPN MTU 已设置为 $mtu，正在重连 VPN…", settingsChange = true)
                 ToolResult(JSONObject().put("mtu", mtu).put("reconnected", reconnected), "MTU set to $mtu.")
             }
         }
@@ -619,7 +619,7 @@ object McpTools {
                 else tr("其余流量改为走代理", "Send everything else through the proxy", "Остальной трафик — через прокси"),
             ) {
                 AppController.update { StateOps.setFallbackDirect(it, direct) }
-                val reconnected = AppController.reconnectIfRunning("其余流量的去向已更新，正在重连 VPN…")
+                val reconnected = AppController.reconnectIfRunning("其余流量的去向已更新，正在重连 VPN…", settingsChange = true)
                 ToolResult(JSONObject().put("default_route", route).put("reconnected", reconnected), "Unmatched traffic: $route.")
             }
         }
@@ -637,7 +637,7 @@ object McpTools {
                 else tr("国外 QUIC 改用 TCP", "Make foreign QUIC fall back to TCP", "Зарубежный QUIC через TCP"),
             ) {
                 AppController.update { StateOps.setProxyQuic(it, enabled) }
-                val reconnected = AppController.reconnectIfRunning("QUIC 设置已更新，正在重连 VPN…")
+                val reconnected = AppController.reconnectIfRunning("QUIC 设置已更新，正在重连 VPN…", settingsChange = true)
                 ToolResult(JSONObject().put("proxy_quic", enabled).put("reconnected", reconnected), if (enabled) "QUIC may use the proxy." else "Foreign QUIC falls back to TCP.")
             }
         }
@@ -735,7 +735,7 @@ object McpTools {
                     if (refreshed.status != RuleSourceStatus.Ready) {
                         throw ToolError("Saved, but the rules didn't parse: ${Redactor.text(refreshed.lastError ?: "unknown error")}")
                     }
-                    val reconnected = AppController.reconnectIfRunning(tr("最高优先级规则已更新，正在重连 VPN…", "Top-priority rules updated. Reconnecting VPN…", "Правила высшего приоритета обновлены. Переподключение VPN…"))
+                    val reconnected = AppController.reconnectIfRunning(tr("最高优先级规则已更新，正在重连 VPN…", "Top-priority rules updated. Reconnecting VPN…", "Правила высшего приоритета обновлены. Переподключение VPN…"), settingsChange = true)
                     ToolResult(ruleJson(refreshed).put("reconnected", reconnected), "Saved ${refreshed.convertedRules} top-priority rules.")
                 }
             }
@@ -752,7 +752,7 @@ object McpTools {
                 if (refreshed.status != RuleSourceStatus.Ready) {
                     throw ToolError("Saved, but the rules didn't parse: ${Redactor.text(refreshed.lastError ?: "unknown error")}")
                 }
-                val reconnected = AppController.reconnectIfRunning("规则已更新，正在重连 VPN…")
+                val reconnected = AppController.reconnectIfRunning("规则已更新，正在重连 VPN…", settingsChange = true)
                 ToolResult(ruleJson(refreshed).put("reconnected", reconnected), "Saved ${refreshed.convertedRules} rules.")
             }
         }
@@ -815,7 +815,7 @@ object McpTools {
                 val commit = AppController.refreshRuleSourceAndCommit(draft, expected = null, keepFailure = false)
                 commit.error?.let { throw ToolError("Couldn't download the list: ${Redactor.text(it.message ?: "unknown error")}") }
                 val refreshed = commit.stored ?: throw ToolError("A rule source with this id already exists; nothing was saved.")
-                val reconnected = AppController.reconnectIfRunning("规则源已添加，正在重连 VPN…")
+                val reconnected = AppController.reconnectIfRunning("规则源已添加，正在重连 VPN…", settingsChange = true)
                 ToolResult(
                     ruleJson(refreshed).put("reconnected", reconnected),
                     "Added ${Redactor.name(refreshed.name)}: ${refreshed.convertedRules} rules" +
@@ -841,7 +841,7 @@ object McpTools {
                     if (commit.stored == null) throw ToolError("${Redactor.name(source.name)} was changed or deleted meanwhile; nothing was saved.")
                 }
                 AppController.update { s -> StateOps.setRuleSourceEnabled(s, id, enabled) }
-                val reconnected = AppController.reconnectIfRunning("规则源已变更，正在重连 VPN…")
+                val reconnected = AppController.reconnectIfRunning("规则源已变更，正在重连 VPN…", settingsChange = true)
                 ToolResult(JSONObject().put("source_id", id).put("enabled", enabled).put("reconnected", reconnected), "Rule source ${if (enabled) "enabled" else "disabled"}.")
             }
         }
@@ -935,7 +935,7 @@ object McpTools {
                     val next = StateOps.setStreamingRoute(s, serviceId, nodeId)
                     if (enable) StateOps.setStreamingRoutingEnabled(next, true) else next
                 }
-                val reconnected = AppController.reconnectIfRunning("正在重连 VPN 以应用新的流媒体分流设置…")
+                val reconnected = AppController.reconnectIfRunning("正在重连 VPN 以应用新的流媒体分流设置…", settingsChange = true)
                 val shownNodeId = if (direct) "direct" else nodeId
                 ToolResult(JSONObject().put("service_id", serviceId).put("node_id", shownNodeId).put("reconnected", reconnected), "${service.name} → ${shownNodeId.ifBlank { "normal rules" }}.")
             }
@@ -1025,7 +1025,7 @@ object McpTools {
                     nodeChanges.forEach { (appId, nodeId) -> next = StateOps.setProtectedAppRoute(next, appId, true, nodeId) }
                     if (enabled == null) next else StateOps.setProxyMode(next, if (enabled) ProxyMode.PerApp else ProxyMode.Smart)
                 }
-                val reconnected = AppController.reconnectIfRunning("正在重连 VPN 以应用新的分应用代理设置…")
+                val reconnected = AppController.reconnectIfRunning("正在重连 VPN 以应用新的分应用代理设置…", settingsChange = true)
                 ToolResult(
                     JSONObject().put("per_app_mode", state().proxyMode == ProxyMode.PerApp)
                         .put("changed_apps", changes.size).put("changed_nodes", nodeChanges.size).put("reconnected", reconnected),
@@ -1121,7 +1121,7 @@ object McpTools {
                     AppController.update { StateOps.setTailscaleExitNode(it, previous) }
                     throw ToolError(Redactor.text(error.message ?: "Couldn't switch the exit node."))
                 }
-                if (previous.isBlank() != id.isBlank()) AppController.reconnectIfRunning("出口路由模式已变更，正在重新加载分流…")
+                if (previous.isBlank() != id.isBlank()) AppController.reconnectIfRunning("出口路由模式已变更，正在重新加载分流…", settingsChange = true)
                 ToolResult(JSONObject().put("exit_node_id", id), "Exit node: ${peer?.let { Redactor.name(it.name) } ?: "none"}.")
             }
         }
@@ -1136,7 +1136,7 @@ object McpTools {
             PreparedCall(tr("Tailscale 子网改为 ${normalized.ifEmpty { listOf("无") }.joinToString()}", "Set Tailscale subnets to ${normalized.ifEmpty { listOf("none") }.joinToString()}", "Подсети Tailscale: ${normalized.ifEmpty { listOf("нет") }.joinToString()}")) {
                 val before = state().settings.tailscaleSubnetRoutes.toSet()
                 AppController.update { StateOps.setTailscaleSubnets(it, normalized) }
-                val reconnected = if (before != normalized.toSet()) AppController.reconnectIfRunning("Tailscale 子网设置已变更，正在重新加载分流…") else false
+                val reconnected = if (before != normalized.toSet()) AppController.reconnectIfRunning("Tailscale 子网设置已变更，正在重新加载分流…", settingsChange = true) else false
                 val advertised = TailscaleRuntimeManager.snapshot.value.peers.flatMap { it.routes }.mapNotNull(::normalizePrivateTailscaleSubnet).toSet()
                 ToolResult(
                     JSONObject().put("routes", JSONArray(normalized)).put("not_advertised", JSONArray(normalized.filterNot { it in advertised })).put("reconnected", reconnected),

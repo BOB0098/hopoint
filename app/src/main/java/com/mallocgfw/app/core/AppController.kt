@@ -61,7 +61,7 @@ object AppController {
          */
         fun disconnect(internal: Boolean = false)
         /** [automatic]: a settings-change / removal reconnect, not a tap. Defaults to true — every caller here is automatic. */
-        fun reconnect(server: ServerNode, message: String, automatic: Boolean = true)
+        fun reconnect(server: ServerNode, message: String, automatic: Boolean = true, settingsChange: Boolean = false)
         fun restartTailscale(settings: AppSettings, message: String)
     }
 
@@ -367,8 +367,12 @@ object AppController {
         return true
     }
 
-    /** Reconnects so changed settings take effect; does nothing when the VPN is off. */
-    suspend fun reconnectIfRunning(message: String): Boolean {
+    /**
+     * Reconnects so changed settings take effect; does nothing when the VPN is off.
+     * [settingsChange]: the reconnect only re-applies a settings change (MCP
+     * settings tools) — exempt from the auto-connect breaker's accounting.
+     */
+    suspend fun reconnectIfRunning(message: String, settingsChange: Boolean = false): Boolean {
         if (!vpnBusy()) return false
         val state = current()
         val server = listOf(VpnRuntimeStore.snapshot.value.activeServerId, state.selectedServerId, state.settings.lastConnectedServerId)
@@ -378,11 +382,11 @@ object AppController {
             ?: return false
         val host = uiHost
         if (host != null) {
-            withContext(Dispatchers.Main) { (uiHost ?: host).reconnect(server, message, automatic = true) }
+            withContext(Dispatchers.Main) { (uiHost ?: host).reconnect(server, message, automatic = true, settingsChange = settingsChange) }
         } else {
             AppLogManager.append(appContext, "MCP", "设置已变更，重新连接：${server.name}")
             // ACTION_CONNECT on a running service stops the old core first.
-            VpnServiceController.start(appContext, server, automatic = true)
+            VpnServiceController.start(appContext, server, automatic = true, settingsChange = settingsChange)
         }
         return true
     }
