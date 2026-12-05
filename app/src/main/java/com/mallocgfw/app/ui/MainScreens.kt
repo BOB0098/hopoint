@@ -1911,9 +1911,10 @@ internal fun ServersScreen(
                 )
             } else {
                 // FlClash proxies tab (tab.dart:260-268): 2 columns,
-                // 8.dp gaps, min 86.dp card height (grows by one line
-                // on cards with a measured download rate), per-group scroll
-                // memory. Cards re-order themselves as results land
+                // 8.dp gaps, fixed 120.dp card height (phase 2: equal
+                // heights, the meta and download lines always keep
+                // their slot), per-group scroll memory. Cards re-order
+                // themselves as results land
                 // (sortSectionNodes, Hiddify default) — no style or sort
                 // menu: one fixed style, one fixed sort (user decision).
                 LazyVerticalGrid(

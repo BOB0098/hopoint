@@ -66,6 +66,11 @@ internal object ScreenshotFixtures {
             transport = "tcp", description = "", address = "jp-1.example.com",
             port = "443", flow = "", stable = true, favorite = false,
             rawUri = "", latencyTestedAtMs = 1_700_000_000_000L,
+            // A measured download rate so the grid golden exercises the
+            // card's download line. downloadTestedAtMs stays 0: a real
+            // timestamp would render a relative "N 天前" that changes
+            // with the run date and makes the golden unreproducible.
+            downloadBps = 25_000_000L,
         ),
         ServerNode(
             id = "hk-1", groupId = "sub-1", name = "🇭🇰 香港 IEPL 02",
