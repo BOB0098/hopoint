@@ -1338,8 +1338,6 @@ private fun HomeQuickSettingsSheet(
     )
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
-@Composable
 /**
  * Badge for a node: the country flag when one can be told from the name
  * (see NodeFlags), otherwise the first letter / emoji of the name.
