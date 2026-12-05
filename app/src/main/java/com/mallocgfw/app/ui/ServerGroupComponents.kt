@@ -25,7 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.NightlightRound
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -46,6 +46,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.mallocgfw.app.model.DOWNLOAD_FAILED
 import com.mallocgfw.app.model.ServerGroup
 import com.mallocgfw.app.model.ServerNode
 import com.mallocgfw.app.ui.theme.Error
@@ -182,15 +183,22 @@ internal fun GroupChipBar(
 
 /**
  * One node in the grid (FlClash proxies/card.dart ProxyCard, standard
- * type). 2 columns, min 86dp tall — FlClash's getItemHeight(standard):
- * 16 + subheadline x2 + footnote + 8 + 4. Top row: Hopoint's round
- * flag (FlClash has none — its flag is emoji in the node name) + name
- * up to 2 lines + the 22dp selected badge. Bottom row: protocol type
- * + latency, right-aligned, with the measured download rate on its own
- * small line underneath (user feedback 2026-12-04: the results panel
- * is gone, so the card carries the number); only when one was measured,
- * never a 0 — and never an upload number, the engine has no upload
- * test. Selected is a 1dp Primary border + the badge (the badge is the
+ * type). 2 columns. Top row: Hopoint's round flag (FlClash has none —
+ * its flag is emoji in the node name) + name up to 2 lines + the 22dp
+ * selected badge. Bottom row: protocol type + latency, right-aligned.
+ *
+ * Phase 2 (DESIGN.md §3.4; layout audit: 网格卡高度不齐、卡内信息稀疏):
+ * every card is the same fixed height — the old min-86dp card grew by
+ * one line only on cards with a measured download rate, so a row of
+ * the grid mixed two heights. Under protocol + latency the card now
+ * always carries two small lines: a meta line (security / transport,
+ * e.g. "TLS · WS", from fields the engine already stores) and a
+ * download line (the measured rate + when it was measured, or the
+ * failure label). Both lines keep their slot when there is nothing to
+ * show, so heights never depend on test state; nothing is fabricated —
+ * an untested node shows an empty download slot, never a 0, and there
+ * is no upload number anywhere (the engine has no upload test).
+ * Selected is a 1dp Primary border + the badge (the badge is the
  * non-colour signal; the card is not filled).
  * Tapping selects an unselected card and opens the detail of the
  * already-selected one (same as the old list row). The latency slot is
@@ -218,12 +226,18 @@ internal fun ServerGridCard(
     val isStaleLatency = server.latencyMs > 0 &&
         System.currentTimeMillis() - server.latencyTestedAtMs > NodeLatencyStaleAfterMs
     SurfaceCard(
-        shape = Radius.LargeShape,
+        // Cards on the 8dp tier (DESIGN.md §3.3, phase 2 radius consolidation).
+        shape = Radius.MediumShape,
         border = if (selected) BorderStroke(1.dp, Primary) else null,
         contentPadding = PaddingValues(horizontal = Spacing.ContentPadding, vertical = Spacing.Medium),
         modifier = modifier
-            .heightIn(min = 86.dp)
-            .clip(Radius.LargeShape)
+            // Fixed height (phase 2): every card in the grid is the
+            // same height whether or not it carries test results.
+            // 120 = 8+8 card padding + 34 name row (2 lines) + 8 gap
+            // + 21 protocol/latency row + 4+15 meta line + 4+15
+            // download line, rounded up 3 for font-metric slack.
+            .height(120.dp)
+            .clip(Radius.MediumShape)
             // TalkBack action label: tap selects an unselected card and
             // opens the detail of the already-selected one; the label
             // says which (same as the old list row).
@@ -306,7 +320,7 @@ internal fun ServerGridCard(
                 modifier = Modifier.weight(1f),
             )
             // Latency states (same as the old list row, compact):
-            // testing "…", fresh number, stale faded number + moon,
+            // testing "…", fresh number, stale faded number + clock,
             // failed red "失败", untested bolt (FlClash _DelayText).
             // The whole slot taps through to re-test the node.
             Box(
@@ -326,14 +340,14 @@ internal fun ServerGridCard(
                         horizontalArrangement = Arrangement.spacedBy(Spacing.TightGap),
                     ) {
                         // Hiddify resting state: keep the last latency
-                        // at 0.55 alpha + a moon icon beside it.
+                        // at 0.55 alpha + a clock icon beside it.
                         Box(modifier = Modifier.alpha(0.55f)) {
                             LatencyText(latencyMs = server.latencyMs)
                         }
                         Icon(
-                            Icons.Rounded.NightlightRound,
+                            Icons.Rounded.Schedule,
                             // Decorative: the faded number is the
-                            // information; the moon only marks it stale.
+                            // information; the clock only marks it stale.
                             contentDescription = null,
                             tint = TextSecondary,
                             modifier = Modifier.size(14.dp),
@@ -359,24 +373,64 @@ internal fun ServerGridCard(
                 }
             }
         }
-        // Measured download rate, one small line under protocol +
-        // latency (user feedback 2026-12-04: the results panel is gone,
-        // the card carries the number). Only when a download was
-        // actually measured (downloadBps > 0): untested is 0 and a
-        // failed test is DOWNLOAD_FAILED (-1) — both show nothing, no
-        // fabricated 0. No upload number anywhere: the engine has no
-        // upload test, so nothing is invented. The card is min 86dp,
-        // not fixed, so only cards with a rate grow by this line.
-        if (server.downloadBps > 0) {
-            Text(
-                text = "↓ ${formatRate(server.downloadBps)}",
-                color = TextSecondary,
-                fontSize = TypeScale.Tiny,
-                lineHeight = TypeScale.TinyLine,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = Spacing.TightGap),
-            )
+        // Meta line: security / transport the engine already stored
+        // (e.g. "TLS · WS"). Blank fields drop out; a node with neither
+        // falls back to its region code, and a node with nothing at all
+        // keeps the slot empty (a single space — the line height is
+        // what reserves the slot, not the glyphs).
+        val securityLabel = when (server.security.lowercase()) {
+            "", "none" -> null
+            "tls" -> "TLS"
+            "reality" -> "REALITY"
+            else -> server.security
         }
+        val transportLabel = when (server.transport.lowercase()) {
+            "" -> null
+            "tcp" -> "TCP"
+            "ws" -> "WS"
+            "grpc" -> "gRPC"
+            else -> server.transport.uppercase()
+        }
+        val metaText = listOfNotNull(securityLabel, transportLabel)
+            .joinToString(" · ")
+            .ifBlank { server.region }
+        Text(
+            text = metaText.ifBlank { " " },
+            color = TextSecondary,
+            fontSize = TypeScale.Tiny,
+            lineHeight = TypeScale.TinyLine,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = Spacing.TightGap),
+        )
+        // Download line: the measured rate + when it was measured
+        // (user feedback 2026-12-04: the results panel is gone, the
+        // card carries the number). Only real measurements render:
+        // untested is 0 (empty slot), a failed test is DOWNLOAD_FAILED
+        // (-1) and shows the failure label — never a fabricated 0.
+        val downloadText = when {
+            server.downloadBps > 0L -> {
+                val measuredWhen = if (server.downloadTestedAtMs > 0L) {
+                    formatRelativeSyncTime(server.downloadTestedAtMs, "", System.currentTimeMillis())
+                } else {
+                    ""
+                }
+                listOf("↓ ${formatRate(server.downloadBps)}", measuredWhen)
+                    .filter { it.isNotBlank() }
+                    .joinToString(" · ")
+            }
+            server.downloadBps == DOWNLOAD_FAILED ->
+                uiText("↓ 测速失败", "↓ Test failed", "↓ Ошибка теста")
+            else -> " "
+        }
+        Text(
+            text = downloadText,
+            color = TextSecondary,
+            fontSize = TypeScale.Tiny,
+            lineHeight = TypeScale.TinyLine,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = Spacing.TightGap),
+        )
     }
 }

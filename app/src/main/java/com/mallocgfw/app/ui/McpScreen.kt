@@ -313,7 +313,7 @@ internal fun McpScreen(
                     Text(uiText("暂无记录。", "No calls yet.", "Вызовов пока нет."), color = TextSecondary, fontSize = TypeScale.Body)
                 } else {
                     val shown = if (showAllAudit) audit else audit.take(20)
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                         shown.forEach { AuditRow(it) }
                     }
                 }
@@ -464,7 +464,7 @@ private fun CommandBlock(label: String, command: String, onCopy: () -> Unit) {
                 .fillMaxWidth()
                 .clip(Radius.MediumShape)
                 .background(SurfaceLow)
-                .padding(10.dp),
+                .padding(Spacing.Large),
         ) {
             // The token stays masked on screen; Copy puts the real command on the clipboard.
             Text(
@@ -533,7 +533,7 @@ private fun McpTextDialog(
             value = value,
             onValueChange = { value = it },
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = Radius.MediumShape,
             singleLine = false,
         )
     }

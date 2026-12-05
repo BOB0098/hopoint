@@ -100,7 +100,7 @@ internal fun <T> OptionSheet(
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(start = Spacing.XXLarge, end = Spacing.XXLarge, top = Spacing.Medium, bottom = Spacing.XXLarge),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(Spacing.Large),
         ) {
             Column(
                 modifier = Modifier.padding(start = Spacing.XSmall, bottom = Spacing.Small),
@@ -162,9 +162,9 @@ private fun <T> OptionCard(
             .background(background)
             .border(1.5.dp, borderColor, shape)
             .clickable(onClick = onClick)
-            .padding(horizontal = Spacing.XLarge, vertical = 14.dp),
+            .padding(horizontal = Spacing.XLarge, vertical = Spacing.Large),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
         when {
             option.emoji != null -> Box(
@@ -186,7 +186,7 @@ private fun <T> OptionCard(
                 Icon(option.icon, contentDescription = null, tint = option.iconTint, modifier = Modifier.size(22.dp))
             }
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Spacing.XSmall)) {
             Text(
                 text = option.title,
                 color = TextPrimary,
