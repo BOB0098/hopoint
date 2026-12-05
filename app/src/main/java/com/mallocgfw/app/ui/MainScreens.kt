@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -738,72 +740,89 @@ private fun HomeStatsCard(
         animationSpec = motionSpec(MotionDuration.Card),
         label = "stats-upload-rate",
     )
-    SurfaceCard(
+    // Feedback round 3 (user, 2026-12-05): download and upload are two
+    // separate cards side by side — equal width, equal height, and the
+    // same three segments (label row, rate, sample subtitle) at the same
+    // offsets in both — instead of two columns inside one card. The
+    // latency-retest control keeps its slot at the end of the download
+    // card's label row; the upload card reserves the identical slot
+    // empty, so the segments line up card-to-card.
+    Row(
         modifier = Modifier
             .sharedElementOrSelf(
                 key = sharedKeyPrefix?.let { "stats-$it" },
                 sharedTransitionScope = sharedTransitionScope,
                 animatedVisibilityScope = animatedVisibilityScope,
             )
-            // TalkBack action label (was just the numbers + "double tap
-            // to activate" with no stated destination).
-            .clickable(
-                onClickLabel = uiText("查看统计", "View statistics", "Статистика"),
-                onClick = onOpenStats,
-            ),
+            .height(IntrinsicSize.Max),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+        SurfaceCard(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                // TalkBack action label (was just the numbers + "double
+                // tap to activate" with no stated destination).
+                .clickable(
+                    onClickLabel = uiText("查看统计", "View statistics", "Статистика"),
+                    onClick = onOpenStats,
+                ),
         ) {
             StatCell(
                 icon = Icons.Rounded.ArrowDownward,
                 label = "下载",
                 value = downloadRateOverride ?: formatRate(animatedDownloadRate.toLong()),
                 subtitle = downloadSubtitle,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = Spacing.Medium),
+                modifier = Modifier.fillMaxWidth(),
+                trailing = {
+                    // P3-A: the retest control is a real spinner only
+                    // while a latency test is actually in flight
+                    // (latencyTesting); the moment it clears, the
+                    // refresh icon is back.
+                    if (latencyTesting) {
+                        Box(
+                            modifier = Modifier.size(TouchTarget.Min),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = Primary,
+                                strokeWidth = 2.dp,
+                            )
+                        }
+                    } else {
+                        CompactIconAction(
+                            icon = Icons.Rounded.Sync,
+                            tint = TextSecondary,
+                            // TalkBack name (was unnamed): retests the
+                            // current node's latency; the spinner
+                            // replaces it while running.
+                            contentDescription = uiText("重新测速", "Retest latency", "Проверить снова"),
+                            onClick = onRefresh,
+                        )
+                    }
+                },
             )
-            Box(
-                modifier = Modifier
-                    .height(40.dp)
-                    .width(1.dp)
-                    .background(DividerColor),
-            )
+        }
+        SurfaceCard(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .clickable(
+                    onClickLabel = uiText("查看统计", "View statistics", "Статистика"),
+                    onClick = onOpenStats,
+                ),
+        ) {
             StatCell(
                 icon = Icons.Rounded.ArrowUpward,
                 label = "上传",
                 value = uploadRateOverride ?: formatRate(animatedUploadRate.toLong()),
                 subtitle = uploadSubtitle,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = Spacing.Medium),
+                modifier = Modifier.fillMaxWidth(),
+                // Mirror of the download card's retest slot: same size,
+                // left empty so both cards keep identical geometry.
+                trailing = { Spacer(Modifier.size(TouchTarget.Min)) },
             )
-            // P3-A: the retest control is a real spinner only while a
-            // latency test is actually in flight (latencyTesting); the
-            // moment it clears, the refresh icon is back.
-            if (latencyTesting) {
-                Box(
-                    modifier = Modifier.size(TouchTarget.Min),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        color = Primary,
-                        strokeWidth = 2.dp,
-                    )
-                }
-            } else {
-                CompactIconAction(
-                    icon = Icons.Rounded.Sync,
-                    tint = TextSecondary,
-                    // TalkBack name (was unnamed): retests the current
-                    // node's latency; the spinner replaces it while running.
-                    contentDescription = uiText("重新测速", "Retest latency", "Проверить снова"),
-                    onClick = onRefresh,
-                )
-            }
         }
     }
 }
@@ -1115,25 +1134,34 @@ private fun StatCell(
     value: String,
     subtitle: String,
     modifier: Modifier = Modifier,
+    /** Slot at the end of the label row (the download cell hosts the
+     * latency-retest control; the upload cell passes an equal-size
+     * spacer so the two split cards stay geometrically identical). */
+    trailing: @Composable () -> Unit = {},
 ) {
     Column(modifier = modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             // Decorative: the label text beside it carries the meaning.
             Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(IconSize.Small))
             Eyebrow(label)
+            Spacer(Modifier.weight(1f))
+            trailing()
         }
-        // The rate is the card's metric, not another 17.sp label: 20.sp Bold
-        // (better-typography: "Type scale with semantic names" + "Heading
-        // sizes descend" — status title 30 Bold, rate 20 Bold, node name 16
-        // Bold, section label 13 SemiBold, caption 12). 23.sp was measured
-        // first and rejected: "44.0 KB/s" is ~103.dp at 23.sp and the cell
-        // is only ~96.dp wide at 320.dp, so it would ellipsize; at 20.sp
-        // it is ~90.dp and fits. Tabular figures keep it from jittering.
+        // The rate at CardTitle 17.sp Bold: the split cards are half the
+        // old card's width, and feedback round 3 (user, 2026-12-05)
+        // asked for one notch down from the old 20.sp SectionTitle —
+        // no longer a hero-size number. At 17.sp the longest realistic
+        // rate ("1023.9 MB/s", ~85.dp tabular) still fits the ~126.dp
+        // cell at 360.dp wide. Tabular figures keep it from jittering.
         Text(
             text = value,
             color = TextPrimary,
-            fontSize = TypeScale.SectionTitle,
-            lineHeight = TypeScale.SectionTitleLine,
+            fontSize = TypeScale.CardTitle,
+            lineHeight = TypeScale.CardTitleLine,
             fontWeight = FontWeight.Bold,
             style = TabularNumbers,
             maxLines = 1,
