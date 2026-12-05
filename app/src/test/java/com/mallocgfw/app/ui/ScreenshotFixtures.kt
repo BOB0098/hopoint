@@ -27,6 +27,7 @@ import com.mallocgfw.app.model.SubscriptionItem
 import com.mallocgfw.app.model.SubscriptionUsage
 import com.mallocgfw.app.ui.theme.Background
 import com.mallocgfw.app.ui.theme.MallocGfwTheme
+import com.mallocgfw.app.ui.theme.applyThemePreference
 import com.mallocgfw.app.xray.GeoDataStatus
 
 /**
@@ -217,6 +218,14 @@ internal fun ScreenshotTheme(
     light: Boolean,
     content: @Composable () -> Unit,
 ) {
+    // Set the process-global palette state synchronously, before the
+    // first frame composes. MallocGfwTheme also sets it, but from a
+    // SideEffect — under Paparazzi the first captured frame could then
+    // still read the previous test's leftover value through the global
+    // accessors (Background/Surface/...), which is how several light
+    // goldens came out on the dark navy canvas while their
+    // MaterialTheme-driven content was already light.
+    applyThemePreference(light)
     MallocGfwTheme(lightTheme = light) {
         CompositionLocalProvider(LocalAppLanguage provides ResolvedLanguage.Chinese) {
             // Screens are shot without the scaffold, so nothing else
