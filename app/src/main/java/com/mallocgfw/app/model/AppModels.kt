@@ -534,6 +534,21 @@ data class AppSettings(
     val fallbackDirect: Boolean = false,
     /** Download test: how much to download at most per node (MB). */
     val speedTestSizeMb: Int = DEFAULT_SPEED_TEST_SIZE_MB,
+    /**
+     * Download test: which nodes a top-bar run tests (user decision
+     * 2026-12-05: default the fastest 10 — a first full-group run must
+     * not become the standing default, so re-tapping the download button
+     * never re-tests the whole group by default). Persisted in
+     * Settings → General → Speed test, where the whole adjustment page
+     * now lives; the Nodes top-bar button runs with these defaults and
+     * no longer opens an adjustment dialog.
+     */
+    val speedTestScope: SpeedTestScope = SpeedTestScope.Top10,
+    /**
+     * Download test: retest nodes whose download was tested in the last
+     * 15 minutes. Off by default — a repeat tap skips them (S8).
+     */
+    val speedTestForceRetest: Boolean = false,
     /** Download test server: a [SpeedTestServers] key, or a custom http(s) URL. */
     val speedTestServer: String = SpeedTestServers.CLOUDFLARE,
     /**
@@ -588,10 +603,27 @@ data class AppSettings(
 /** First-run default: 5 MB (user decision 2026-12-04 20:53, superseding
  * the 17:50 decision for 1 MB — 1 MB finishes in ~0.3 s on a fast node,
  * mostly connection noise, so 5 MB ranks download speed); each node is
- * capped at ~10 s anyway; the dialog and Settings still offer up to
- * 100 MB. */
+ * capped at ~10 s anyway.
+ *
+ * 100 MB removed 2026-12-05 (user decision: too much traffic for a
+ * speed test). A stored 100 from an older version is out of set, so
+ * both clamps (AppStateStore load, StateOps.setSpeedTestOptions) fall
+ * back to this 5 MB default — no migration code needed. */
 const val DEFAULT_SPEED_TEST_SIZE_MB = 5
-val SpeedTestSizeOptionsMb = listOf(1, 5, 10, 25, 50, 100)
+val SpeedTestSizeOptionsMb = listOf(1, 5, 10, 25, 50)
+
+/**
+ * Which nodes a download-test run covers (user decision 2026-12-05).
+ * TopN ranks by fresh latency results, fastest first; with no latency
+ * results yet it takes the first N in group order ("前十个"), so a
+ * first tap still tests something instead of nothing.
+ */
+enum class SpeedTestScope(val count: Int?) {
+    Top5(5),
+    Top10(10),
+    Top20(20),
+    All(null),
+}
 
 /** Delay test defaults (a8): the probe address and per-request timeout. */
 const val DEFAULT_DELAY_TEST_URL = "http://www.gstatic.com/generate_204"
