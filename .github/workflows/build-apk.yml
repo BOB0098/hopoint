@@ -24,16 +24,27 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      - name: Configure preinstalled Android SDK
+        # ubuntu-latest already ships the Android SDK under /usr/local/lib/android/sdk.
+        # Do NOT use android-actions/setup-android@v3: it runs the removed
+        # `sdkmanager tools` package and fails on current SDK tools.
+        run: |
+          SDK=/usr/local/lib/android/sdk
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+          ls "$SDK/cmdline-tools" || true
 
-      - name: Install required SDK platform and build tools
+      - name: Accept licenses and install SDK platform and build tools
         # AGP 9 compileSdk is release(37) with minorApiLevel = 1.
         run: |
-          sdkmanager --install "platform-tools" "platforms;android-37" "build-tools;37.0.0"
-          yes | sdkmanager --licenses > /dev/null || true
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          sdkmanager --list_installed | grep -E "platforms;android-37|build-tools;37" || true
+          SDK=/usr/local/lib/android/sdk
+          SM=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          echo "sdkmanager=$SM"
+          yes | "$SM" --licenses > /dev/null || true
+          "$SM" --install "platform-tools" "platforms;android-37" "build-tools;37.0.0"
+          "$SM" --list_installed | grep -E "platforms;android-37|build-tools;37" || true
 
       - name: Generate temporary release signing key
         # A throwaway key so assembleRelease emits a fully signed, installable
