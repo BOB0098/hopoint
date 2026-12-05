@@ -3,6 +3,9 @@ package com.mallocgfw.app.xray
 import android.content.Context
 import android.net.VpnService
 import com.mallocgfw.app.core.AppController
+import com.mallocgfw.app.wifi.WifiAccess
+import com.mallocgfw.app.wifi.WifiRules
+import com.mallocgfw.app.wifi.WifiRulesConfig
 
 /**
  * Boot/update-only auto-connect (v2rayNG / Throne mode — the peer consensus).
@@ -28,6 +31,13 @@ import com.mallocgfw.app.core.AppController
  * 3. Guard (Hopoint-only — no peer has it): another app owns the slot, so
  *    stand down and log it. No retry loop: the next trigger is the next
  *    boot / update. A manual tap still connects and overrides the guard.
+ * 4. Home Wi-Fi (T1-2): the Wi-Fi rule wants the proxy OFF on a home
+ *    network, so auto-connect must not fire while already there —
+ *    connecting would be undone ~3s later when the watcher settles
+ *    (boot, where lastZone was cleared) or left on forever (update,
+ *    where lastZone is not cleared and the watcher sees Home -> Home ->
+ *    None). Only a positively-identified home SSID skips; an unreadable
+ *    name does not skip — the watcher sorts it out.
  */
 object VpnBootAutoConnect {
     private const val TAG = "VpnBootAutoConnect"
@@ -52,8 +62,23 @@ object VpnBootAutoConnect {
             AppLogManager.append(context, TAG, "开机自动连接：检测到已有 VPN 在运行，跳过。")
             return
         }
+        // 4. Already on a home Wi-Fi network — the Wi-Fi rule wants the
+        // proxy OFF there, so don't connect; the watcher confirms once it
+        // settles (and on update there is no lastZone reset to save us).
+        if (shouldSkipForHomeWifi(WifiRules.load(context), WifiAccess.currentWifiName(context))) {
+            AppLogManager.append(context, TAG, "开机自动连接：当前在家用 Wi-Fi，按 Wi-Fi 规则不连接。")
+            return
+        }
         AppLogManager.append(context, TAG, "开机自动连接：正在连接 ${server.name}。")
         runCatching { VpnServiceController.start(context, server, automatic = true) }
             .onFailure { AppLogManager.append(context, TAG, "开机自动连接：启动失败：${it.message}") }
     }
+
+    /**
+     * T1-2: pure decision for the Home skip. Only a positively-identified
+     * home SSID skips; an unreadable name (null) or disabled rules never
+     * skip — the watcher sorts those out once it settles.
+     */
+    internal fun shouldSkipForHomeWifi(rules: WifiRulesConfig, currentWifiName: String?): Boolean =
+        rules.enabled && currentWifiName != null && currentWifiName in rules.homeNetworks
 }

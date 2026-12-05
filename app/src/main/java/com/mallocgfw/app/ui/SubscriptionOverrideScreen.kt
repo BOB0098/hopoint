@@ -1,5 +1,6 @@
 package com.mallocgfw.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -25,6 +26,14 @@ import com.mallocgfw.app.model.SubscriptionItem
 import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.Warning
+
+/**
+ * T3-4 (2026-12-05): whether the override editor has unsaved changes.
+ * Pure decision — no state, no I/O — so the unit test pins it.
+ */
+internal fun isOverrideDirty(text: String, storedJson: String): Boolean {
+    return text != storedJson
+}
 
 /**
  * Per-subscription config override editor (a3; FlClash "override" +
@@ -54,6 +63,43 @@ internal fun SubscriptionOverrideScreen(
     var warning by rememberSaveable { mutableStateOf<String?>(null) }
     var warnedText by rememberSaveable { mutableStateOf<String?>(null) }
     val hasStoredOverride = subscription.configOverrideJson.isNotBlank()
+    val isDirty = isOverrideDirty(text, subscription.configOverrideJson)
+    // T3-4: back used to drop unsaved edits silently. Like the rule editor
+    // (exitAttempt), leaving auto-saves when the text is valid; invalid
+    // text, or a Valid result whose built-in-outbound warning has not been
+    // confirmed yet, stays on screen with the reason, and the discard
+    // button below offers the explicit way out.
+    fun trySave(): Boolean {
+        return when (val result = ConfigOverride.validate(text)) {
+            is ConfigOverride.Validation.Valid -> {
+                // D3: replacing a built-in outbound needs an explicit
+                // second tap — an exit must not confirm it silently.
+                if (result.warning != null && warnedText != text) {
+                    error = null
+                    warning = result.warning
+                    warnedText = text
+                    false
+                } else {
+                    onSave(result.normalizedJson)
+                    true
+                }
+            }
+            is ConfigOverride.Validation.Invalid -> {
+                warning = null
+                warnedText = null
+                error = result.reason
+                false
+            }
+        }
+    }
+    fun exitAttempt() {
+        if (!isDirty) {
+            onBack()
+            return
+        }
+        if (trySave()) onBack()
+    }
+    BackHandler { exitAttempt() }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -65,7 +111,7 @@ internal fun SubscriptionOverrideScreen(
             AppTopBar(
                 title = "配置覆写",
                 subtitle = subscription.name,
-                onBack = onBack,
+                onBack = { exitAttempt() },
             )
         }
         item {
@@ -138,31 +184,25 @@ internal fun SubscriptionOverrideScreen(
                         CompactPrimaryActionButton(
                             text = uiText(if (warning != null) "确认替换并保存" else "保存", if (warning != null) "Confirm replacement & save" else "Save", if (warning != null) "Подтвердить замену и сохранить" else "Сохранить"),
                             enabled = true,
-                            onClick = {
-                                when (val result = ConfigOverride.validate(text)) {
-                                    is ConfigOverride.Validation.Valid -> {
-                                        // D3: replacing a built-in outbound
-                                        // needs an explicit second tap.
-                                        if (result.warning != null && warnedText != text) {
-                                            error = null
-                                            warning = result.warning
-                                            warnedText = text
-                                        } else {
-                                            onSave(result.normalizedJson)
-                                        }
-                                    }
-                                    is ConfigOverride.Validation.Invalid -> {
-                                        warning = null
-                                        warnedText = null
-                                        error = result.reason
-                                    }
-                                }
-                            },
+                            onClick = { trySave() },
                         )
                         if (hasStoredOverride) {
                             TextButton(onClick = { onSave("") }) {
                                 Text(
                                     text = uiText("清除覆写", "Clear override", "Убрать переопределение"),
+                                    color = Error,
+                                    fontSize = TypeScale.Body,
+                                    lineHeight = TypeScale.BodyLine,
+                                )
+                            }
+                        }
+                        // T3-4: the way out when an exit auto-save failed
+                        // (invalid text, or an unconfirmed warning) — the
+                        // error/warning above says why the exit stayed.
+                        if (error != null || warning != null) {
+                            TextButton(onClick = onBack) {
+                                Text(
+                                    text = uiText("放弃修改", "Discard changes", "Отменить изменения"),
                                     color = Error,
                                     fontSize = TypeScale.Body,
                                     lineHeight = TypeScale.BodyLine,

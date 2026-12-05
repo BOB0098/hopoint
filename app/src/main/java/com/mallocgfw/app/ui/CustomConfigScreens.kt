@@ -3,6 +3,7 @@ package com.mallocgfw.app.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,6 +46,14 @@ import com.mallocgfw.app.xray.PreviewOrigin
 import com.mallocgfw.app.xray.XrayCoreManager
 
 /**
+ * T3-4 (2026-12-05): whether the custom-config editor has unsaved changes.
+ * Pure decision — no state, no I/O — so the unit test pins it.
+ */
+internal fun isCustomConfigDirty(text: String, enabled: Boolean, settings: AppSettings): Boolean {
+    return text != settings.customConfigText || enabled != settings.customConfigEnabled
+}
+
+/**
  * Hand-written full Xray config (a4, FlClash custom profile): the user writes
  * the whole config; enabling requires [CustomConfig.validate] to pass, and
  * the core falls back to the generated config when it rejects the text at
@@ -77,13 +86,34 @@ internal fun CustomConfigScreen(
     val restoredMessage = uiText("已恢复生成配置，手写内容已保留。", "Generated config restored. Your hand-written text is kept.", "Сгенерированная конфигурация восстановлена. Ваш текст сохранён.")
     val restoredReconnectingMessage = uiText("已恢复生成配置，正在重连 VPN…", "Generated config restored. Reconnecting VPN…", "Сгенерированная конфигурация восстановлена. Переподключение VPN…")
 
+    val isDirty = isCustomConfigDirty(text.text, enabled, settings)
+    // T3-4: back used to drop unsaved edits silently. Like the rule editor
+    // (exitAttempt), leaving auto-saves when the text is valid; an invalid
+    // config that is enabled stays on screen with the error, and the discard
+    // button below offers the explicit way out. (An invalid config that is
+    // disabled still saves — it is kept, not run.)
+    fun exitAttempt() {
+        if (!isDirty) {
+            onBack()
+            return
+        }
+        val outcome = onSave(text.text, enabled)
+        if (outcome.error != null) {
+            message = outcome.error
+            messageIsError = true
+        } else {
+            onBack()
+        }
+    }
+    BackHandler { exitAttempt() }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(padding),
         verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
-        AppTopBar(title = uiText("自定义配置", "Custom config", "Пользовательская конфигурация"), onBack = onBack)
+        AppTopBar(title = uiText("自定义配置", "Custom config", "Пользовательская конфигурация"), onBack = { exitAttempt() })
         SettingsGroup(title = null, contentPadding = SettingsRowGroupPadding) {
             SettingToggleRow(
                 title = uiText("启用自定义配置", "Use custom config", "Использовать свою конфигурацию"),
@@ -154,6 +184,15 @@ internal fun CustomConfigScreen(
                 color = if (messageIsError) Error else TextSecondary,
                 fontSize = TypeScale.Meta,
                 lineHeight = TypeScale.MetaLine,
+            )
+        }
+        // T3-4: the error only appears when a save (or an exit auto-save)
+        // failed on invalid content; "放弃修改" next to it is the explicit
+        // way out — nothing is silently discarded.
+        if (messageIsError) {
+            TextAction(
+                text = uiText("放弃修改并返回", "Discard changes and go back", "Отменить изменения и выйти"),
+                onClick = onBack,
             )
         }
         Row(

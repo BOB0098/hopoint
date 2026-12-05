@@ -1046,18 +1046,23 @@ object StateOps {
     fun removeRuleSource(state: PersistedAppState, id: String): PersistedAppState? {
         val source = state.ruleSources.firstOrNull { it.id == id } ?: return null
         return if (source.systemDefault) {
-            upsertRuleSource(
-                state,
-                source.copy(
-                    enabled = true,
-                    updatedAt = "未更新",
-                    status = RuleSourceStatus.Idle,
-                    totalRules = 0,
-                    convertedRules = 0,
-                    skippedRules = 0,
-                    lastError = null,
-                ),
+            // T3-5: "restore default" must restore the factory definition.
+            // The old code forced enabled=true (the ad blocker ships OFF)
+            // and kept an edited name/URL. The factory item already carries
+            // cleared stats, so it replaces the edited source wholesale. A
+            // missing factory entry (should not happen for a built-in) falls
+            // back to the old reset.
+            val factory = RuleSourceManager.defaultSources.firstOrNull { it.id == id }
+            val restored = factory ?: source.copy(
+                enabled = true,
+                updatedAt = "未更新",
+                status = RuleSourceStatus.Idle,
+                totalRules = 0,
+                convertedRules = 0,
+                skippedRules = 0,
+                lastError = null,
             )
+            upsertRuleSource(state, restored)
         } else {
             state.copy(ruleSources = state.ruleSources.filterNot { it.id == id })
         }

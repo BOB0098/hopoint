@@ -1,5 +1,6 @@
 package com.mallocgfw.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -55,6 +56,19 @@ import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
 import com.mallocgfw.app.model.tr
 
+/**
+ * T3-4 (2026-12-05): whether the node builder holds anything worth
+ * keeping. A fresh, untouched draft is clean; anything else (a filled
+ * address, a chosen protocol, a half-typed password) is dirty and must
+ * not be dropped by a back press. In edit mode a real node's data is
+ * never the empty default, so back always tries to save — re-saving an
+ * unchanged node is a no-op. Pure decision — no state, no I/O — so the
+ * unit test pins it.
+ */
+internal fun isLocalNodeDraftDirty(draft: LocalNodeDraft): Boolean {
+    return draft != LocalNodeDraft()
+}
+
 @Composable
 internal fun LocalNodeBuilderScreen(
     padding: PaddingValues,
@@ -70,6 +84,21 @@ internal fun LocalNodeBuilderScreen(
     var advancedExpanded by rememberSaveable(protocol) { mutableStateOf(false) }
     var prefillDialogVisible by rememberSaveable { mutableStateOf(false) }
     var inlineMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    // T3-4: back used to drop a half-filled form silently (and reopening
+    // reset the draft, so the edits were gone for good). Like the rule
+    // editor (exitAttempt), leaving now saves the draft when it is valid;
+    // an invalid draft stays on screen with the error, and the discard
+    // button below offers the explicit way out. onSave itself navigates
+    // on success and reports the error on failure, so it is the attempt.
+    val isDirty = isLocalNodeDraftDirty(draft)
+    fun exitAttempt() {
+        if (!isDirty) {
+            onBack()
+            return
+        }
+        onSave()
+    }
+    BackHandler { exitAttempt() }
     val transportChoices = ManualNodeFactory.transportOptions(protocol).map {
         BuilderDropdownOption(it, it.displayName)
     }
@@ -93,7 +122,7 @@ internal fun LocalNodeBuilderScreen(
         verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
         item {
-            AppTopBar(title = if (editing) "编辑节点" else "新建节点", subtitle = "Local", onBack = onBack)
+            AppTopBar(title = if (editing) "编辑节点" else "新建节点", subtitle = "Local", onBack = { exitAttempt() })
         }
         item {
             ScreenHeader(
@@ -625,6 +654,19 @@ internal fun LocalNodeBuilderScreen(
                 text = if (editing) "保存修改" else "保存到 Local",
                 onClick = onSave,
             )
+            // T3-4: the way out when a save (or an exit auto-save) failed —
+            // the error above says what is missing. `message` is only set
+            // by a failed save, so the button appears exactly when stuck.
+            if (message != null) {
+                Spacer(Modifier.height(Spacing.Medium))
+                TextButton(onClick = onBack) {
+                    Text(
+                        text = uiText("放弃修改并返回", "Discard changes and go back", "Отменить изменения и выйти"),
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
+            }
         }
     }
 

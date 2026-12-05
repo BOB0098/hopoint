@@ -34,7 +34,16 @@ import kotlinx.coroutines.withContext
  */
 object NodeSpeedTester {
     const val DURATION_MS = 10_000L
-    private const val HEADER_TIMEOUT_SECONDS = 8
+    const val HEADER_TIMEOUT_SECONDS = 8
+
+    /**
+     * T2-4: real per-node wall-clock ceiling — the 8 s header wait plus
+     * the 10 s download window. The estimate and the user-facing copy used
+     * to say 10 s, which is only the download half; a slow node burns the
+     * full 18 s, so a 20-node round was underestimated by ~2.7 min (and a
+     * 332-node round by ~44 min).
+     */
+    const val MAX_SECONDS_PER_NODE = HEADER_TIMEOUT_SECONDS + DURATION_MS / 1000
     private val mutex = Mutex()
 
     /** Nodes without an Xray outbound (saved by an older build) can't be probed this way. */

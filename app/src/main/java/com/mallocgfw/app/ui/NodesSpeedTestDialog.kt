@@ -12,8 +12,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -92,14 +94,16 @@ internal fun computeDownloadEstimate(
     val downloadBytes = toTest.size.toLong() * sizeBytes
     // Serial wall-clock math, one term per node that will actually run:
     // size ÷ that node's last measured download speed, capped at the
-    // 10 s download window (NodeSpeedTester.DURATION_MS); never-measured
-    // nodes count 10 s, and no node counts 0 s (a download never takes
-    // 0 s — the 1 s floor is the handshake/setup).
+    // real per-node ceiling (NodeSpeedTester.MAX_SECONDS_PER_NODE: the 8 s
+    // header wait + the 10 s download window — T2-4, was 10 s, which is
+    // only the download half); never-measured nodes count the full
+    // ceiling, and no node counts 0 s (a download never takes 0 s — the
+    // 1 s floor is the handshake/setup).
     val estimateSeconds = toTest.sumOf { node ->
         if (node.downloadBps > 0) {
-            minOf(sizeBytes / node.downloadBps, 10L).coerceAtLeast(1L)
+            minOf(sizeBytes / node.downloadBps, NodeSpeedTester.MAX_SECONDS_PER_NODE).coerceAtLeast(1L)
         } else {
-            10L
+            NodeSpeedTester.MAX_SECONDS_PER_NODE
         }
     }
     return DownloadEstimate(
@@ -230,6 +234,9 @@ internal fun NodesSpeedTestDialog(
     // "已清除" check state (Hiddify behavior): the dialog stays open so
     // the user can still start a fresh test right after clearing.
     var resultsCleared by rememberSaveable { mutableStateOf(false) }
+    // T2-6: confirm before clearing — the clear is global (all groups)
+    // and irreversible, so it must not fire on a single tap.
+    var showClearConfirm by rememberSaveable { mutableStateOf(false) }
     // E4: the full option set, including 100 MB — Settings offers it, so
     // the dialog must too, or a stored 100 opens with no segment
     // selected and saving silently rewrites it to 50.
@@ -333,10 +340,16 @@ internal fun NodesSpeedTestDialog(
                 lineHeight = TypeScale.BodyLine,
                 fontWeight = FontWeight.SemiBold,
             )
+            // F-TRUNC: 6 options at Body (15sp) cut "100 MB" to "100 …"
+            // on a 360dp phone (~43dp per segment, ~44dp label) — Meta
+            // (13sp) fits. T2-5: the scope control below (4 options) has
+            // the same problem — "最快 20 个" (~68dp) overflows its ~65dp
+            // segment at Body — so it moves to Meta too.
             SegmentedControl(
                 options = sizeOptions.map { it to uiText("$it MB") },
                 selected = chosenSizeMb,
                 onSelect = { chosenSizeMb = it },
+                fontSize = TypeScale.Meta,
             )
             if (settingsMode) {
                 Text(
@@ -374,6 +387,9 @@ internal fun NodesSpeedTestDialog(
                 ),
                 selected = effectiveScope,
                 onSelect = { scope = it },
+                // T2-5: Meta (13sp) like the size group above — "最快 20 个"
+                // (~68dp) overflows its ~65dp segment at Body (15sp).
+                fontSize = TypeScale.Meta,
                 disabledOptions = buildSet {
                     if (byLatency.size < 5) add("top5")
                     if (byLatency.size < 10) add("top10")
@@ -492,9 +508,9 @@ internal fun NodesSpeedTestDialog(
                         }
                     } else {
                         uiText(
-                            "${toTest.size} 个代理，下载一个接一个，各最多 $chosenSizeMb MB、单节点最多 10 秒；时间按各节点上次测到的速度估算，没测过速度的按 10 秒算。不支持的节点会跳过。",
-                            "${toTest.size} proxies, downloads run one after another, each at most $chosenSizeMb MB and at most 10 s per node; time is estimated from each node's last measured speed (10 s for unmeasured ones). Unsupported nodes are skipped.",
-                            "${toTest.size} прокси, загрузки одна за другой, до $chosenSizeMb МБ и не более 10 с на узел; время оценено по последней измеренной скорости каждого узла (10 с для непроверенных). Неподдерживаемые пропускаются.",
+                            "${toTest.size} 个代理，下载一个接一个，各最多 $chosenSizeMb MB、单节点最多 ${NodeSpeedTester.MAX_SECONDS_PER_NODE} 秒；时间按各节点上次测到的速度估算，没测过速度的按 ${NodeSpeedTester.MAX_SECONDS_PER_NODE} 秒算。不支持的节点会跳过。",
+                            "${toTest.size} proxies, downloads run one after another, each at most $chosenSizeMb MB and at most ${NodeSpeedTester.MAX_SECONDS_PER_NODE} s per node; time is estimated from each node's last measured speed (${NodeSpeedTester.MAX_SECONDS_PER_NODE} s for unmeasured ones). Unsupported nodes are skipped.",
+                            "${toTest.size} прокси, загрузки одна за другой, до $chosenSizeMb МБ и не более ${NodeSpeedTester.MAX_SECONDS_PER_NODE} с на узел; время оценено по последней измеренной скорости каждого узла (${NodeSpeedTester.MAX_SECONDS_PER_NODE} с для непроверенных). Неподдерживаемые пропускаются.",
                         )
                     },
                     color = TextSecondary,
@@ -539,12 +555,51 @@ internal fun NodesSpeedTestDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = TouchTarget.Min)
-                            .clickable(onClick = { onClearResults(); resultsCleared = true })
+                            .clickable(onClick = { showClearConfirm = true })
                             .padding(vertical = Spacing.Medium),
                     )
                 }
             }
             } // if (!settingsMode): scope + estimate + clear-results
         }
+    }
+    // T2-6: the clear is global and irreversible — confirm first, and
+    // state the full scope in the dialog (all groups, latency + download
+    // speed + auto-select's learned history), so a tap on the red row in
+    // one group's dialog can never silently wipe everything.
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            title = { Text(uiText("清除全部测速结果？", "Clear all test results?", "Очистить все результаты проверки?")) },
+            text = {
+                Text(
+                    uiText(
+                        "将清除全部分组的全部测速结果：延迟、下载速度，以及自动选择的学习记录。此操作不可撤销。",
+                        "This clears every group's test results: latency, download speed, and auto-select's learned history. This can't be undone.",
+                        "Будут удалены результаты всех групп: задержка, скорость загрузки и история обучения автовыбора. Отменить нельзя.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearConfirm = false
+                        // Non-null here: the confirm dialog is only opened
+                        // from the clear row, which only exists when
+                        // onClearResults != null — but the parameter is
+                        // nullable, so invoke safely.
+                        onClearResults?.invoke()
+                        resultsCleared = true
+                    },
+                ) {
+                    Text(uiText("清除", "Clear", "Очистить"), color = Error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text(uiText("取消", "Cancel", "Отмена"))
+                }
+            },
+        )
     }
 }

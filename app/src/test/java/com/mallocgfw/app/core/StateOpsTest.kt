@@ -7,6 +7,11 @@ import com.mallocgfw.app.model.ManualNodeFactory
 import com.mallocgfw.app.model.NodeQualityHistory
 import com.mallocgfw.app.model.PersistedAppState
 import com.mallocgfw.app.model.ProxyMode
+import com.mallocgfw.app.model.RuleSourceItem
+import com.mallocgfw.app.model.RuleSourceManager
+import com.mallocgfw.app.model.RuleSourceStatus
+import com.mallocgfw.app.model.RuleSourceType
+import com.mallocgfw.app.model.RuleTargetPolicy
 import com.mallocgfw.app.model.ServerGroup
 import com.mallocgfw.app.model.ServerGroupType
 import com.mallocgfw.app.model.ServerNode
@@ -705,5 +710,97 @@ class StateOpsTest {
         assertFalse(s.settings.developerMode)
         assertTrue(StateOps.setDeveloperMode(s, true).settings.developerMode)
         assertFalse(StateOps.setDeveloperMode(s, false).settings.developerMode)
+    }
+
+    @Test
+    fun resettingBuiltInRuleSourceRestoresFactoryDefaults() {
+        // T3-5 (2026-12-05): "restore default" on a built-in source must
+        // restore the factory definition. The old code forced enabled=true
+        // (the ad blocker ships OFF) and kept an edited name/URL. The
+        // sharpest case is the ad blocker: edited to ON with a custom URL,
+        // a reset must turn it back OFF with the factory name and URL and
+        // cleared stats — not leave it ON with the custom URL.
+        val editedAds = RuleSourceItem(
+            id = RuleSourceManager.ADS_RULE_ID,
+            name = "我的广告拦截",
+            url = "https://example.com/my-ads.list",
+            type = RuleSourceType.Surge,
+            policy = RuleTargetPolicy.Block,
+            enabled = true,
+            systemDefault = true,
+            updatedAt = "2026-12-01",
+            status = RuleSourceStatus.Ready,
+            totalRules = 1234,
+            convertedRules = 1200,
+            skippedRules = 34,
+        )
+        val s = state(node("a", "local")).copy(ruleSources = listOf(editedAds))
+        val next = StateOps.removeRuleSource(s, RuleSourceManager.ADS_RULE_ID)!!
+        val restored = next.ruleSources.single()
+        val factory = RuleSourceManager.defaultSources.first { it.id == RuleSourceManager.ADS_RULE_ID }
+        assertEquals(factory.enabled, restored.enabled)
+        assertFalse(restored.enabled)
+        assertEquals(factory.name, restored.name)
+        assertEquals(factory.url, restored.url)
+        assertEquals(factory.type, restored.type)
+        assertEquals(factory.policy, restored.policy)
+        assertEquals(0, restored.totalRules)
+        assertEquals(0, restored.convertedRules)
+        assertEquals(0, restored.skippedRules)
+        assertEquals(RuleSourceStatus.Idle, restored.status)
+        assertEquals("未更新", restored.updatedAt)
+    }
+
+    @Test
+    fun resettingEnabledBuiltInKeepsItEnabledWithFactoryUrl() {
+        // The other direction: the China-direct list ships ON. Edited to
+        // OFF with a custom URL, a reset must turn it back ON with the
+        // factory URL (and the caller re-fetches its rules, since it is
+        // enabled again).
+        val edited = RuleSourceItem(
+            id = RuleSourceManager.HOME_SITES_ID,
+            name = "我的直连",
+            url = "https://example.com/my-direct.list",
+            type = RuleSourceType.Shadowrocket,
+            policy = RuleTargetPolicy.Direct,
+            enabled = false,
+            systemDefault = true,
+            updatedAt = "2026-12-01",
+            status = RuleSourceStatus.Ready,
+            totalRules = 99,
+            convertedRules = 99,
+            skippedRules = 0,
+        )
+        val s = state(node("a", "local")).copy(ruleSources = listOf(edited))
+        val next = StateOps.removeRuleSource(s, RuleSourceManager.HOME_SITES_ID)!!
+        val restored = next.ruleSources.single()
+        val factory = RuleSourceManager.defaultSources.first { it.id == RuleSourceManager.HOME_SITES_ID }
+        assertTrue(restored.enabled)
+        assertEquals(factory.name, restored.name)
+        assertEquals(factory.url, restored.url)
+        assertEquals(0, restored.totalRules)
+    }
+
+    @Test
+    fun removingCustomRuleSourceStillDeletesIt() {
+        // A non-built-in source is still fully removed, not reset.
+        val custom = RuleSourceItem(
+            id = "rule_custom_1",
+            name = "Custom",
+            url = "https://example.com/custom.list",
+            type = RuleSourceType.Surge,
+            policy = RuleTargetPolicy.Block,
+            enabled = true,
+            systemDefault = false,
+            updatedAt = "2026-12-01",
+            status = RuleSourceStatus.Ready,
+            totalRules = 10,
+            convertedRules = 10,
+            skippedRules = 0,
+        )
+        val s = state(node("a", "local")).copy(ruleSources = listOf(custom))
+        val next = StateOps.removeRuleSource(s, "rule_custom_1")!!
+        assertTrue(next.ruleSources.isEmpty())
+        assertNull(StateOps.removeRuleSource(s, "missing"))
     }
 }

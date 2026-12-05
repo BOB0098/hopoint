@@ -116,6 +116,16 @@ internal fun regionSummary(settings: AutoSelectSettings): String = when (setting
         ?: uiText("保持当前节点的地区", "Stay in the current node's country", "Страна текущего узла")
 }
 
+/**
+ * T2-7: max download-test traffic per auto-select round. The runner tests
+ * the top-N candidates PLUS the node in use when it is not already among
+ * them (AutoSelectRunner.runDownloadTests), so a round can use (N+1) x
+ * size — the footnote used to say N x size (default 25 MB stated vs
+ * 30 MB actual with 5 candidates at 5 MB).
+ */
+internal fun maxAutoSelectRoundTrafficMb(speedCandidates: Int, sizeMb: Int): Int =
+    (speedCandidates + 1) * sizeMb
+
 /** "On · Japan · lowest latency", for the Nodes card. */
 @Composable
 internal fun autoSelectSummary(settings: AutoSelectSettings): String = if (!settings.enabled) {
@@ -406,9 +416,9 @@ internal fun AutoSelectScreen(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     uiText(
-                        "每轮最多用约 ${settings.speedCandidates * appSettings.speedTestSizeMb} MB 流量（${settings.speedCandidates} 个 × ${appSettings.speedTestSizeMb} MB），${settings.speedRetestHours} 小时内不重复测。当前版本不支持的协议不能测下载速度，只按延迟排在后面。",
-                        "Each round uses up to about ${settings.speedCandidates * appSettings.speedTestSizeMb} MB (${settings.speedCandidates} × ${appSettings.speedTestSizeMb} MB), at most once in ${settings.speedRetestHours} h. Nodes run by the compatibility core can't be download-tested and rank after, by latency.",
-                        "За раунд до ~${settings.speedCandidates * appSettings.speedTestSizeMb} МБ (${settings.speedCandidates} × ${appSettings.speedTestSizeMb} МБ), не чаще раза в ${settings.speedRetestHours} ч. Узлы ядра совместимости не проверяются загрузкой и идут после, по задержке.",
+                        "每轮最多用约 ${maxAutoSelectRoundTrafficMb(settings.speedCandidates, appSettings.speedTestSizeMb)} MB 流量（最多 ${settings.speedCandidates} 个候选 + 当前在用节点，各 ${appSettings.speedTestSizeMb} MB），${settings.speedRetestHours} 小时内不重复测。当前版本不支持的协议不能测下载速度，只按延迟排在后面。",
+                        "Each round uses up to about ${maxAutoSelectRoundTrafficMb(settings.speedCandidates, appSettings.speedTestSizeMb)} MB (up to ${settings.speedCandidates} candidates + the node in use, ${appSettings.speedTestSizeMb} MB each), at most once in ${settings.speedRetestHours} h. Nodes run by the compatibility core can't be download-tested and rank after, by latency.",
+                        "За раунд до ~${maxAutoSelectRoundTrafficMb(settings.speedCandidates, appSettings.speedTestSizeMb)} МБ (до ${settings.speedCandidates} кандидатов + используемый узел, по ${appSettings.speedTestSizeMb} МБ), не чаще раза в ${settings.speedRetestHours} ч. Узлы ядра совместимости не проверяются загрузкой и идут после, по задержке.",
                     ),
                     color = TextSecondary,
                     fontSize = TypeScale.Meta,
@@ -1078,9 +1088,9 @@ internal fun SpeedTestOptionsDialog(
         icon = Icons.Rounded.Download,
         title = uiText("下载测速", "Download test", "Проверка загрузки"),
         subtitle = uiText(
-            "每个节点最多下载这么多，最长 ${NodeSpeedTester.DURATION_MS / 1000} 秒。文件越大结果越准，也越费流量。",
-            "Each node downloads at most this much, for at most ${NodeSpeedTester.DURATION_MS / 1000} s. Bigger is more accurate and uses more data.",
-            "Каждый узел качает не больше этого объёма, до ${NodeSpeedTester.DURATION_MS / 1000} с. Больше — точнее, но дороже по трафику.",
+            "每个节点最多下载这么多，最长 ${NodeSpeedTester.MAX_SECONDS_PER_NODE} 秒。文件越大结果越准，也越费流量。",
+            "Each node downloads at most this much, for at most ${NodeSpeedTester.MAX_SECONDS_PER_NODE} s. Bigger is more accurate and uses more data.",
+            "Каждый узел качает не больше этого объёма, до ${NodeSpeedTester.MAX_SECONDS_PER_NODE} с. Больше — точнее, но дороже по трафику.",
         ),
         note = null,
         canSave = pendingServer != "custom" || customValid,

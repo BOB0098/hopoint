@@ -186,6 +186,18 @@ internal fun ImportScreen(
     }
 }
 
+/**
+ * T3-6 (2026-12-05): the "enable auto-update" pill on the import
+ * confirmation page must reflect whether this subscription actually
+ * auto-updates — not merely whether a subscription object exists. A file
+ * import and a one-time snapshot link both build a SubscriptionItem with
+ * autoUpdate=false, so the old `preview?.subscription != null` check
+ * showed the pill ON for imports that will never update.
+ */
+internal fun importAutoUpdateChecked(subscription: SubscriptionItem?): Boolean {
+    return subscription?.autoUpdate == true
+}
+
 @Composable
 internal fun ConfirmImportScreen(
     padding: PaddingValues,
@@ -197,6 +209,9 @@ internal fun ConfirmImportScreen(
     val localNode = preview?.nodes?.firstOrNull()
     val isBatchLocalImport = isLocalImport && (preview?.nodes?.size ?: 0) > 1
     val localNodeCount = preview?.nodes?.count { !it.hiddenUnsupported } ?: 0
+    // T3-6: the pill and the info row below must use this, not merely
+    // "a subscription exists" — a file import / one-time link never updates.
+    val subscriptionAutoUpdate = importAutoUpdateChecked(preview?.subscription)
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -270,7 +285,7 @@ internal fun ConfirmImportScreen(
                             }
                             add("更新时间" to (preview?.group?.updatedAt?.let { uiText(it) } ?: "--"))
                             add("导入类型" to uiText("订阅"))
-                            add("自动更新" to if (preview?.subscription != null) uiText("可开启") else uiText("不适用"))
+                            add("自动更新" to if (preview?.subscription == null) uiText("不适用") else if (subscriptionAutoUpdate) uiText("可开启") else uiText("不自动更新", "No auto-update", "Без автообновления"))
                         }
                     },
                     compact = isLocalImport,
@@ -282,7 +297,7 @@ internal fun ConfirmImportScreen(
                 SurfaceCard {
                     SettingRow(title = "覆盖同来源节点", subtitle = "替换同 group 旧节点。", checked = true)
                     Spacer(modifier = Modifier.height(Spacing.ContentPadding))
-                    SettingRow(title = "启用自动更新", subtitle = "订阅链接可用。", checked = preview?.subscription != null)
+                    SettingRow(title = "启用自动更新", subtitle = if (preview?.subscription == null) "不适用。" else if (subscriptionAutoUpdate) "订阅链接可用。" else "不自动更新。", checked = subscriptionAutoUpdate)
                 }
             }
         }

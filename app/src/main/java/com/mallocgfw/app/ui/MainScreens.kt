@@ -817,7 +817,7 @@ private fun HomeLiveConnectionsCard(
     onOpenStats: () -> Unit,
 ) {
     val view by ConnectionMonitor.view.collectAsState()
-    // Keep the 1s poll alive while this card is composed.
+    // T2-9: keep the 3s poll alive while this card is composed.
     LaunchedEffect(Unit) {
         while (true) {
             ConnectionMonitor.touch()

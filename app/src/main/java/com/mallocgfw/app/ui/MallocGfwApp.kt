@@ -158,6 +158,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Collections
 
 /**
@@ -296,6 +297,11 @@ fun MallocGfwApp(
         mutableIntStateOf(initialLoad.newlyHiddenUnsupportedNodeCount)
     }
     var runtimeMessage by remember { mutableStateOf<String?>(null) }
+    // T3-2: a failed camera scan must unlock the camera and show the error
+    // on the scan page. importScannedCode bumps this on failure; the scan
+    // screen resets its lock and shows the message when it changes.
+    var qrScanFailureNonce by remember { mutableIntStateOf(0) }
+    var qrScanFailureMessage by remember { mutableStateOf<String?>(null) }
     var ruleMessage by remember { mutableStateOf<String?>(null) }
     /** "Geo data updated", shown for a moment in the Geo line at the bottom of Rules. */
     var geoDataUpdatedNotice by remember { mutableStateOf(false) }
@@ -1348,9 +1354,13 @@ fun MallocGfwApp(
      */
     /** Batch subscription import: true when at least one subscription was imported. */
     suspend fun importBatchSubscriptions(urls: List<String>): Boolean {
-        val distinct = urls.distinct()
-        val existingUrls = subscriptions.mapNotNull { it.sourceUrl?.trim() }.toSet()
-        val fresh = distinct.filter { it !in existingUrls }
+        // T3-7: de-duplicate by the normalised URL — a trailing slash or a
+        // differently-cased host is the same subscription, not a new one.
+        // (The stored group id is still the raw URL's hash, so a variant
+        // pasted singly can still land as a second group — see the log.)
+        val distinct = urls.distinctBy { ImportParser.normalizeSubscriptionUrl(it) }
+        val existingUrls = subscriptions.mapNotNull { it.sourceUrl?.let(ImportParser::normalizeSubscriptionUrl) }.toSet()
+        val fresh = distinct.filter { ImportParser.normalizeSubscriptionUrl(it) !in existingUrls }
         val skipped = distinct.size - fresh.size
         if (fresh.isEmpty()) {
             importError = tr(
@@ -2314,7 +2324,12 @@ fun MallocGfwApp(
         val scanned = rawValue.trim()
         importInput = ""
         if (scanned.isBlank()) {
+            // T3-2: report the failure to the scan page too, so the camera
+            // unlocks and the user can retry (the lock was already set by
+            // the time onDetected fired).
             runtimeMessage = "二维码里没有可导入的链接。"
+            qrScanFailureMessage = "二维码里没有可导入的链接。"
+            qrScanFailureNonce++
             return
         }
         scope.launch {
@@ -2324,7 +2339,12 @@ fun MallocGfwApp(
                 pendingImport = preview
                 navigateSecondary(AppScreen.ConfirmImport)
             }.onFailure { error ->
-                runtimeMessage = error.message ?: "二维码内容无法识别为订阅或节点链接。"
+                val message = error.message ?: "二维码内容无法识别为订阅或节点链接。"
+                runtimeMessage = message
+                // T3-2: the scan page must learn the failure, or the camera
+                // stays locked with no retry and no visible reason.
+                qrScanFailureMessage = message
+                qrScanFailureNonce++
                 AppLogManager.append(context, "SCAN", "二维码导入失败", error)
             }
         }
@@ -2459,6 +2479,18 @@ fun MallocGfwApp(
         if (selectedRuleSourceId == sourceId && !source.systemDefault) {
             selectedRuleSourceId = ruleSources.firstOrNull()?.id.orEmpty()
         }
+        // T3-5: resetting a built-in source deletes its compiled rules; if
+        // the factory default has it enabled, re-fetch them now instead of
+        // leaving an enabled source with an empty list until next launch.
+        // (ruleSources is a live delegate, so it already sees the reset.)
+        if (source.systemDefault) {
+            val factory = RuleSourceManager.defaultSources.firstOrNull { it.id == sourceId }
+            if (factory?.enabled == true && factory.sourceKind == RuleSourceKind.RemoteUrl &&
+                !RuleSourceManager.usesGeoData(factory, appSettings.geoRoutingRegion)
+            ) {
+                refreshRuleSource(sourceId)
+            }
+        }
         ruleMessage = tr("${RuleSourceManager.displayName(source)} 已移除。", "${RuleSourceManager.displayName(source)} removed.", "${RuleSourceManager.displayName(source)}: удалено.")
     }
 
@@ -2545,9 +2577,18 @@ fun MallocGfwApp(
         // finally) — a single test started under it would have its flag
         // cleared early by the group run, leaving the detail button live
         // while the test still runs and allowing a second test on top.
-        if (downloadGroupJob?.isActive == true) {
-            runtimeMessage = tr("分组下载测速进行中，请等它完成或先停止。", "A group download test is running; wait for it to finish or stop it first.", "Идёт групповая проверка загрузки; дождитесь её завершения или остановите её.")
-            return false
+        // T2-1: the same check now also covers a latency run (group or
+        // single) — both hold the shared probe lock. See speedTestBlocker.
+        when (speedTestBlocker(SpeedTestKind.SingleDownload, latencyTestInFlight.isNotEmpty(), downloadTestInFlight.isNotEmpty(), downloadGroupJob?.isActive == true)) {
+            SpeedTestBlocker.Latency -> {
+                runtimeMessage = tr("正在测延迟，请等它完成后再测下载。", "A latency test is running; wait for it to finish before testing downloads.", "Идёт проверка задержки; дождитесь её завершения, затем проверяйте загрузку.")
+                return false
+            }
+            SpeedTestBlocker.GroupDownload -> {
+                runtimeMessage = tr("分组下载测速进行中，请等它完成或先停止。", "A group download test is running; wait for it to finish or stop it first.", "Идёт групповая проверка загрузки; дождитесь её завершения или остановите её.")
+                return false
+            }
+            else -> {}
         }
         if (!NodeSpeedTester.supports(context, server)) {
             runtimeMessage = NodeSpeedTester.unsupportedMessage()
@@ -2582,18 +2623,30 @@ fun MallocGfwApp(
     }
 
     fun testGroupDownload(groupId: String, nodeIds: List<String>, forceRetest: Boolean = false) {
-        if (downloadGroupJob?.isActive == true) {
-            showAppSnackbar(tr("已经有分组在测速，请等它完成或先停止。", "Another group is being tested; wait or stop it first.", "Уже идёт проверка другой группы; дождитесь или остановите её."))
-            return
-        }
         // B3: mirror of the latency guard above — a latency batch holds
         // the same probe lock, and downloads queue behind it (up to 10 s
         // + 8 s header each), so refuse instead of silently timing out.
         // There is no stop for a latency batch, so the message only asks
         // to wait.
-        if (latencyTestInFlight.isNotEmpty()) {
-            showAppSnackbar(tr("正在测延迟，请等它完成后再测下载。", "A latency test is running; wait for it to finish before testing downloads.", "Идёт проверка задержки; дождитесь её завершения, затем проверяйте загрузку."))
-            return
+        // T2-1: the same check now also covers a single download test —
+        // it owns its node's in-flight flag, and this run's finally clears
+        // the flag for every supported node, so a group run started under
+        // a single test would clear the single test's flag early (and the
+        // two would contend on the probe lock). See speedTestBlocker.
+        when (speedTestBlocker(SpeedTestKind.GroupDownload, latencyTestInFlight.isNotEmpty(), downloadTestInFlight.isNotEmpty(), downloadGroupJob?.isActive == true)) {
+            SpeedTestBlocker.Latency -> {
+                showAppSnackbar(tr("正在测延迟，请等它完成后再测下载。", "A latency test is running; wait for it to finish before testing downloads.", "Идёт проверка задержки; дождитесь её завершения, затем проверяйте загрузку."))
+                return
+            }
+            SpeedTestBlocker.SingleDownload -> {
+                showAppSnackbar(tr("正在测单个节点的下载速度，请等它完成后再测分组。", "A single-node download test is running; wait for it to finish before testing a group.", "Идёт проверка загрузки одного узла; дождитесь её завершения, затем проверяйте группу."))
+                return
+            }
+            SpeedTestBlocker.GroupDownload -> {
+                showAppSnackbar(tr("已经有分组在测速，请等它完成或先停止。", "Another group is being tested; wait or stop it first.", "Уже идёт проверка другой группы; дождитесь или остановите её."))
+                return
+            }
+            else -> {}
         }
         val targets = nodeIds.mapNotNull { id -> servers.firstOrNull { it.id == id } }
         // S8 (download parity with the latency path): nodes whose download
@@ -2955,6 +3008,25 @@ fun MallocGfwApp(
     }
 
     fun testServerLatency(nodeId: String) {
+        // T2-1: a single latency test must not start under a download run
+        // (single or group) — both contend on the probe lock and the loser
+        // times out into a false failure. This check lives here, not in
+        // beginLatencyTest, because testGroupLatency calls beginLatencyTest
+        // before it preempts a group download (F-LOCKOUT); putting the
+        // check in beginLatencyTest would make every group-latency node
+        // refuse and break the preemption. A single test is not worth
+        // cancelling a batch for, so it refuses instead of preempting.
+        when (speedTestBlocker(SpeedTestKind.SingleLatency, latencyTestInFlight.isNotEmpty(), downloadTestInFlight.isNotEmpty(), downloadGroupJob?.isActive == true)) {
+            SpeedTestBlocker.SingleDownload -> {
+                runtimeMessage = tr("正在测单个节点的下载速度，请等它完成或先停止。", "A single-node download test is running; wait for it to finish or stop it first.", "Идёт проверка загрузки одного узла; дождитесь её завершения или остановите её.")
+                return
+            }
+            SpeedTestBlocker.GroupDownload -> {
+                runtimeMessage = tr("正在测下载速度，请等它完成或先停止。", "A download test is running; wait for it to finish or stop it first.", "Идёт проверка загрузки; дождитесь её завершения или остановите её.")
+                return
+            }
+            else -> {}
+        }
         if (!beginLatencyTest(nodeId)) return
         scope.launch { runLatencyTest(nodeId, allowTemporaryCore = true, announce = true) }
     }
@@ -2989,14 +3061,14 @@ fun MallocGfwApp(
      * results panel from firing early.
      */
     fun testGroupLatency(nodeIds: List<String>, forceRetest: Boolean = false) {
-        // B3: latency and download batches share the probe lock
-        // (NodeSpeedTester: probes and downloads take turns), so the two
-        // runs are mutually exclusive — the later one is refused with a
-        // word, instead of queueing behind a download and timing out
-        // into false failures. Same shape as the download-vs-download
-        // guard in testGroupDownload.
-        if (downloadGroupJob?.isActive == true) {
-            showAppSnackbar(tr("正在测下载速度，请等它完成或先停止。", "A download test is running; wait for it to finish or stop it first.", "Идёт проверка загрузки; дождитесь её завершения или остановите её."))
+        // T2-1: a single download test is running — the group latency run
+        // would contend with it on the probe lock. (A group download is
+        // preempted instead — F-LOCKOUT — but a single download has no Job
+        // to join, and it finishes within ~33 s, so waiting is the right
+        // call.) This sits before the S8 partition so a refused tap never
+        // marks nodes in flight. See speedTestBlocker.
+        if (speedTestBlocker(SpeedTestKind.GroupLatency, latencyTestInFlight.isNotEmpty(), downloadTestInFlight.isNotEmpty(), downloadGroupJob?.isActive == true) == SpeedTestBlocker.SingleDownload) {
+            runtimeMessage = tr("正在测单个节点的下载速度，请等它完成或先停止。", "A single-node download test is running; wait for it to finish or stop it first.", "Идёт проверка загрузки одного узла; дождитесь её завершения или остановите её.")
             return
         }
         // S8: partition out the recently tested first — they never reach
@@ -3011,6 +3083,14 @@ fun MallocGfwApp(
             }
         }
         val skippedRecentCount = recentlyTested.size
+        // T2-3: nodes that require disconnect to test are rejected by
+        // beginLatencyTest below and never reach the run — count them here
+        // so the end summary can say so instead of silently dropping them.
+        // (requiresDisconnectToTest short-circuits on protocol/transport,
+        // so this second call is cheap for nodes that don't need it.)
+        val requiresDisconnectCount = candidates.count { id ->
+            servers.firstOrNull { it.id == id }?.let { NodeLatencyTester.requiresDisconnectToTest(context, it) } == true
+        }
         val pending = candidates.filter { beginLatencyTest(it) }
         if (pending.isEmpty()) {
             // Nothing to run: either everything was recently tested (say
@@ -3025,6 +3105,22 @@ fun MallocGfwApp(
             }
             return
         }
+        // F-LOCKOUT (2026-12-05): a download run no longer refuses the
+        // fast latency check. B3's mutual exclusion stays — the two runs
+        // still never probe at once (the probes would queue behind the
+        // download's probe-core lock and time out into false failures) —
+        // but the shape changes from "refuse" to "preempt": the download
+        // is stopped here and the latency run starts once the download's
+        // current node finishes (the bounded join in the launch below).
+        // The download's already-stamped results stay; its own finally
+        // clears its run state. This sits after the empty check above,
+        // so a tap that would test nothing never cancels a download
+        // run for no reason.
+        val downloadJob = downloadGroupJob?.takeIf { it.isActive }
+        if (latencyStartAction(downloadJob != null) == LatencyStartAction.PREEMPT_DOWNLOAD) {
+            stopGroupDownload()
+            showAppSnackbar(tr("正在停止下载测速，改测延迟…", "Stopping the download test to run a latency test…", "Останавливаю проверку загрузки, запускаю проверку задержки…"))
+        }
         // S5: fastest first from the cached latencies (untested
         // interleaved, failed last), so the user sees the fastest nodes
         // first instead of waiting for the whole batch in subscription
@@ -3036,6 +3132,15 @@ fun MallocGfwApp(
             pending.filter { it !in byId }
         runtimeMessage = tr("正在检测 ${pending.size} 个节点…", "Testing ${pending.size} nodes…", "Проверка узлов: ${pending.size}…")
         scope.launch {
+            if (downloadJob != null) {
+                // B3: wait for the download run to actually end before
+                // the probes start. Bounded: one node finishes within
+                // ~20 s (the Go download context); past that the probe
+                // is wedged and the latency probes fall back to the
+                // direct test, which needs no probe lock — so the run
+                // still proceeds instead of hanging on the join.
+                withTimeoutOrNull(DOWNLOAD_PREEMPT_WAIT_MS) { downloadJob.join() }
+            }
             // S7: one DNS answer per hostname for the whole round (both
             // passes share it — a dead domain resolved in pass 1 is not
             // re-resolved for its pass-2 retry).
@@ -3132,20 +3237,9 @@ fun MallocGfwApp(
                 flushBatch()
                 val tested = synchronized(latestResults) { latestResults.size }
                 val failed = synchronized(latestResults) { latestResults.count { it.value == null } }
-                runtimeMessage = buildString {
-                    append(
-                        if (failed > 0) {
-                            tr("检测完成：$tested 个节点，$failed 个失败。", "Test done: $tested nodes, $failed failed.", "Проверка завершена: узлов — $tested, неудач — $failed.")
-                        } else {
-                            tr("检测完成：$tested 个节点。", "Test done: $tested nodes.", "Проверка завершена: узлов — $tested.")
-                        },
-                    )
-                    // S8: say how many were skipped, so "检测完成：0 个节点"
-                    // can never hide a run that tested nothing.
-                    if (skippedRecentCount > 0) {
-                        append(tr("另跳过 $skippedRecentCount 个（15 分钟内已测）。", " Skipped $skippedRecentCount more (tested in the last 15 min).", " Пропущено ещё $skippedRecentCount (проверялись за последние 15 мин)."))
-                    }
-                }
+                // T2-3: the summary now also counts nodes skipped because
+                // they require disconnect to test (see latencySummaryMessage).
+                runtimeMessage = latencySummaryMessage(tested, failed, skippedRecentCount, requiresDisconnectCount)
                 // One last rebuild so the fastest-node line isn't a second stale.
                 lastLatencyWarmAtMs = 0L
                 warmServerSections()
@@ -3227,6 +3321,21 @@ fun MallocGfwApp(
             delay(NOTICE_VISIBLE_MS)
             ruleMessage = null
         }
+    }
+
+    // T3-1: runtimeMessage was only rendered in NodeDetailScreen and never
+    // cleared, so the ~60 write points on other screens were invisible
+    // (scan failures, camera denied, 0-node power tap, Tailscale errors…)
+    // and old messages resurfaced in unrelated detail pages. Route every
+    // message through the root snackbar so it is visible on any screen,
+    // then clear it after a few seconds like the other transient notices.
+    LaunchedEffect(runtimeMessage) {
+        val message = runtimeMessage ?: return@LaunchedEffect
+        if (shouldShowRuntimeMessageAsSnackbar(message)) {
+            showAppSnackbar(message)
+        }
+        delay(NOTICE_VISIBLE_MS)
+        runtimeMessage = null
     }
 
     LaunchedEffect(Unit) {
@@ -3998,7 +4107,18 @@ fun MallocGfwApp(
                             // later-tapped node until activeServerId was
                             // written back on reconnect).
                             onSelectServer = { id ->
-                                if (connectionStatus == ConnectionStatus.Disconnecting) return@ServersScreen
+                                // T2-2: treat Connecting like Disconnecting —
+                                // a tap on another node while a connection is
+                                // in flight must be a no-op. Before this, the
+                                // tap moved the selection to the new node and
+                                // set manualPaused=true (via
+                                // stopAutoSelectForManualChoice below), but
+                                // connectOrSwitchServer only runs when
+                                // Connected, so the in-flight connection
+                                // completed and the selection snapped back —
+                                // leaving a spurious manual pause behind.
+                                // See canSelectServerNow.
+                                if (!canSelectServerNow(connectionStatus)) return@ServersScreen
                                 stopAutoSelectForManualChoice(id)
                                 selectServerForUi(id)
                                 if (connectionStatus == ConnectionStatus.Connected) {
@@ -4500,7 +4620,11 @@ fun MallocGfwApp(
                             // Nodes page. No results panel arms here — the
                             // panel lives on the Nodes page; the run still
                             // refreshes the pool data for the next connect.
-                            keepTopRetestEnabled = servers.any { it.groupId != ImportParser.LOCAL_GROUP_ID } && latencyTestInFlight.isEmpty() && downloadGroupId == null,
+                            // T2-1: a single download test also blocks the
+                            // KeepTop retest (it holds the probe lock too);
+                            // latency and group downloads were already
+                            // covered. See speedTestBlocker.
+                            keepTopRetestEnabled = servers.any { it.groupId != ImportParser.LOCAL_GROUP_ID } && latencyTestInFlight.isEmpty() && downloadGroupId == null && downloadTestInFlight.isEmpty(),
                             onRetestKeepTop = {
                                 val ids = servers.filter { it.groupId != ImportParser.LOCAL_GROUP_ID }.map { it.id }
                                 if (ids.isNotEmpty()) testGroupLatency(ids, true)
@@ -4766,6 +4890,8 @@ fun MallocGfwApp(
                             onScanError = { message ->
                                 runtimeMessage = message
                             },
+                            scanFailureNonce = qrScanFailureNonce,
+                            scanFailureMessage = qrScanFailureMessage,
                         )
 
                         // Me is dismantled (simplify/nav, research §7.2):
@@ -5059,6 +5185,154 @@ private const val FIRST_PASS_TIMEOUT_SECONDS = 2
  * caller forces a full retest. Shared with the speed-test dialog, which
  * shows how many of the chosen nodes would be skipped. */
 internal const val LATENCY_RECENT_SKIP_MS = 15 * 60 * 1000L
+
+/**
+ * F-LOCKOUT (2026-12-05): what a latency run does about a download run
+ * already in progress. The old behaviour was REFUSE — the guard in
+ * testGroupLatency turned the tap away with a toast — which left both
+ * speed-test buttons dead for the whole serial download run (up to
+ * ~11 min for 20 nodes) and read as "speed test can never be tapped
+ * again". Latency is the fast check, so it preempts: the download is
+ * stopped and the latency run starts once the download's current node
+ * finishes. Pure decision — no state, no I/O — so the unit test pins
+ * the behaviour.
+ */
+internal enum class LatencyStartAction {
+    /** No download running: start the latency run at once. */
+    START,
+
+    /** A download run is in progress: stop it, wait for it to end, then start. */
+    PREEMPT_DOWNLOAD,
+}
+
+internal fun latencyStartAction(downloadJobActive: Boolean): LatencyStartAction =
+    if (downloadJobActive) LatencyStartAction.PREEMPT_DOWNLOAD else LatencyStartAction.START
+
+/**
+ * How long a preempting latency run waits for the download run to end
+ * before its probes start. One node finishes within ~20 s (the Go
+ * download context: 8 s header + 10 s duration + 2 s); past that the
+ * probe is wedged and the wait gives up — the latency probes fall back
+ * to the direct test, which needs no probe lock.
+ */
+internal const val DOWNLOAD_PREEMPT_WAIT_MS = 25_000L
+
+/**
+ * T2-1: which speed test is being started (mutual exclusion). The probe
+ * lock (coreServerMu) is shared, so two tests at once contend and the
+ * loser times out (33 s client timeout) into a false failure. Before this
+ * fix the guards only covered batch-vs-batch (B3/B6): a single test could
+ * start under a batch run (and vice versa).
+ */
+internal enum class SpeedTestKind {
+    /** One node's download test (node detail page). */
+    SingleDownload,
+
+    /** One node's latency test (node detail page). */
+    SingleLatency,
+
+    /** A whole group's download test (speed-test dialog / top bar). */
+    GroupDownload,
+
+    /** A whole group's latency test (lightning button / dialog). */
+    GroupLatency,
+}
+
+/** What blocks a speed test from starting (T2-1), or [None]. */
+internal enum class SpeedTestBlocker {
+    None,
+    Latency,
+    SingleDownload,
+    GroupDownload,
+}
+
+/**
+ * T2-1: the mutual-exclusion policy. Returns the blocker for starting
+ * [kind] given the tests already running, or [SpeedTestBlocker.None].
+ * Group latency is the one exception to "refuse": it preempts a group
+ * download (F-LOCKOUT) instead of being blocked by it, so a running
+ * group download does not block it — but a single download does (it has
+ * no Job to join, and it finishes within ~33 s, so waiting is right).
+ * A single download on another node does not block a single download
+ * (out of scope: only the same-node check in beginDownloadTest covers
+ * that, as before).
+ */
+internal fun speedTestBlocker(
+    kind: SpeedTestKind,
+    latencyRunning: Boolean,
+    singleDownloadRunning: Boolean,
+    groupDownloadRunning: Boolean,
+): SpeedTestBlocker = when (kind) {
+    SpeedTestKind.SingleDownload -> when {
+        latencyRunning -> SpeedTestBlocker.Latency
+        groupDownloadRunning -> SpeedTestBlocker.GroupDownload
+        else -> SpeedTestBlocker.None
+    }
+    SpeedTestKind.SingleLatency -> when {
+        singleDownloadRunning -> SpeedTestBlocker.SingleDownload
+        groupDownloadRunning -> SpeedTestBlocker.GroupDownload
+        else -> SpeedTestBlocker.None
+    }
+    SpeedTestKind.GroupDownload -> when {
+        latencyRunning -> SpeedTestBlocker.Latency
+        singleDownloadRunning -> SpeedTestBlocker.SingleDownload
+        groupDownloadRunning -> SpeedTestBlocker.GroupDownload
+        else -> SpeedTestBlocker.None
+    }
+    SpeedTestKind.GroupLatency -> when {
+        singleDownloadRunning -> SpeedTestBlocker.SingleDownload
+        else -> SpeedTestBlocker.None
+    }
+}
+
+/**
+ * T2-2: whether tapping a node may change the selection right now. While
+ * the connection is transitioning (Connecting or Disconnecting) the tap
+ * must be a no-op: the in-flight connection still completes for the old
+ * node, so a selection change would only move the highlight and set a
+ * spurious manual pause (via stopAutoSelectForManualChoice), then snap
+ * back when the connection lands.
+ */
+internal fun canSelectServerNow(status: ConnectionStatus): Boolean =
+    status != ConnectionStatus.Connecting && status != ConnectionStatus.Disconnecting
+
+/**
+ * T2-3: the end-of-run summary for a group latency test. A node that
+ * requires disconnect to test (UDP-like protocols, gRPC/KCP, Hysteria /
+ * QUIC while connected) is rejected by beginLatencyTest before it ever
+ * reaches the run, so without [requiresDisconnectCount] it vanished from
+ * the summary entirely — the user saw "检测完成：N 个节点" with no hint
+ * that M more nodes were skipped for this reason.
+ */
+internal fun latencySummaryMessage(tested: Int, failed: Int, skippedRecentCount: Int, requiresDisconnectCount: Int): String = buildString {
+    append(
+        if (failed > 0) {
+            tr("检测完成：$tested 个节点，$failed 个失败。", "Test done: $tested nodes, $failed failed.", "Проверка завершена: узлов — $tested, неудач — $failed.")
+        } else {
+            tr("检测完成：$tested 个节点。", "Test done: $tested nodes.", "Проверка завершена: узлов — $tested.")
+        },
+    )
+    // S8: say how many were skipped, so "检测完成：0 个节点"
+    // can never hide a run that tested nothing.
+    if (skippedRecentCount > 0) {
+        append(tr("另跳过 $skippedRecentCount 个（15 分钟内已测）。", " Skipped $skippedRecentCount more (tested in the last 15 min).", " Пропущено ещё $skippedRecentCount (проверялись за последние 15 мин)."))
+    }
+    if (requiresDisconnectCount > 0) {
+        append(tr("另跳过 $requiresDisconnectCount 个（连接中无法检测，断开 VPN 后再测）。", " Skipped $requiresDisconnectCount more (cannot test while connected; disconnect the VPN and test again).", " Пропущено ещё $requiresDisconnectCount (нельзя проверить при подключении; отключите VPN и повторите)."))
+    }
+}
+
+/**
+ * T3-1 (2026-12-05): whether a runtimeMessage should be routed to the
+ * root snackbar. Blank messages are no-ops. The "official Xray core is
+ * ready" startup notice is filtered out — the detail page's NoteBox
+ * already filters it (MainScreens.kt), and it is not an action result
+ * worth surfacing on every screen. Pure decision — no state, no I/O —
+ * so the unit test pins the behaviour.
+ */
+internal fun shouldShowRuntimeMessageAsSnackbar(message: String?): Boolean {
+    return !message.isNullOrBlank() && message != "官方 Xray 内核已就绪"
+}
 
 /**
  * S5: fastest-first test order, from the cached latencies already in the

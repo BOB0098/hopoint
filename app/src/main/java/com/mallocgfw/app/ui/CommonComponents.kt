@@ -71,6 +71,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import com.mallocgfw.app.model.DiagnosticStatus
 import com.mallocgfw.app.model.DiagnosticStep
@@ -868,6 +869,14 @@ internal fun <T> SegmentedControl(
      * disabled to TalkBack; they can never be the selected one.
      */
     disabledOptions: Set<T> = emptySet(),
+    /**
+     * Label size. Body (15sp) fits up to 4 segments; the 6-option size
+     * control ("100 MB") needs Meta (13sp) — at Body its widest label
+     * is ~44dp against a ~43dp segment on a 360dp phone and renders
+     * "100 …" (F-TRUNC). Default Body keeps every existing caller
+     * unchanged.
+     */
+    fontSize: TextUnit = TypeScale.Body,
 ) {
     Row(
         modifier = modifier
@@ -904,7 +913,7 @@ internal fun <T> SegmentedControl(
                 Text(
                     text = label,
                     color = if (active) AccentContentColor else if (disabled) TextSecondary.copy(alpha = 0.45f) else TextSecondary,
-                    fontSize = TypeScale.Body,
+                    fontSize = fontSize,
                     lineHeight = TypeScale.BodyLine,
                     fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
                     textAlign = TextAlign.Center,

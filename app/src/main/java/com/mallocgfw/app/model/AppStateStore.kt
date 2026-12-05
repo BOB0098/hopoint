@@ -593,13 +593,48 @@ object AppStateStore {
         )
     }
 
-    private fun JSONArray?.toServerGroups(): List<ServerGroup> {
+    /**
+     * T1-3: parses a JSON array one entry at a time, skipping entries that
+     * are unreadable instead of failing the whole list. Before this, a
+     * single entry missing its id threw out of the List builder, which the
+     * single runCatching in loadWithStartupCleanup turned into "discard
+     * the entire saved state to defaults" — one bad node cost the user
+     * every node, subscription, rule and setting. An entry is only skipped
+     * when it is not an object or has no usable id; every other field
+     * falls back to its opt default, so identifiable entries survive even
+     * when a newer field is missing. [logSkip] is test-safe: android.util
+     * .Log throws "Stub!" under plain JVM unit tests.
+     */
+    private fun logSkip(kind: String, index: Int, reason: String) {
+        runCatching {
+            android.util.Log.w("AppStateStore", "Skipping $kind at index $index: $reason")
+        }
+    }
+
+    private inline fun <T> JSONArray?.parseEntries(kind: String, crossinline build: (item: JSONObject, id: String) -> T): List<T> {
         if (this == null) return emptyList()
-        return List(length()) { index ->
-            val item = getJSONObject(index)
+        return (0 until length()).mapNotNull { index ->
+            val item = optJSONObject(index)
+            if (item == null) {
+                logSkip(kind, index, "not an object")
+                return@mapNotNull null
+            }
+            val id = item.optString("id")
+            if (id.isBlank()) {
+                logSkip(kind, index, "missing id")
+                return@mapNotNull null
+            }
+            runCatching { build(item, id) }.onFailure { error ->
+                logSkip(kind, index, "unreadable (${error.message})")
+            }.getOrNull()
+        }
+    }
+
+    private fun JSONArray?.toServerGroups(): List<ServerGroup> {
+        return parseEntries("server group") { item, id ->
             ServerGroup(
-                id = item.getString("id"),
-                name = item.getString("name"),
+                id = id,
+                name = item.optString("name"),
                 type = item.optString("type").toEnumOrDefault(ServerGroupType.Local),
                 sourceUrl = item.optNullableString("sourceUrl"),
                 updatedAt = item.optString("updatedAt", "刚刚"),
@@ -608,15 +643,13 @@ object AppStateStore {
     }
 
     private fun JSONArray?.toServerNodes(): List<ServerNode> {
-        if (this == null) return emptyList()
-        return List(length()) { index ->
-            val item = getJSONObject(index)
+        return parseEntries("server node") { item, id ->
             ServerNode(
-                id = item.getString("id"),
-                groupId = item.getString("groupId"),
-                name = item.getString("name"),
-                code = item.getString("code"),
-                subscription = item.getString("subscription"),
+                id = id,
+                groupId = item.optString("groupId"),
+                name = item.optString("name"),
+                code = item.optString("code"),
+                subscription = item.optString("subscription"),
                 region = item.optString("region", "未知"),
                 latencyMs = item.optInt("latencyMs", 0),
                 protocol = item.optString("protocol", "vless"),
@@ -646,12 +679,10 @@ object AppStateStore {
     }
 
     private fun JSONArray?.toSubscriptions(): List<SubscriptionItem> {
-        if (this == null) return emptyList()
-        return List(length()) { index ->
-            val item = getJSONObject(index)
+        return parseEntries("subscription") { item, id ->
             SubscriptionItem(
-                id = item.getString("id"),
-                name = item.getString("name"),
+                id = id,
+                name = item.optString("name"),
                 type = item.optString("type", "订阅"),
                 nodes = item.optInt("nodes", 0),
                 updatedAt = item.optString("updatedAt", "刚刚"),
@@ -672,12 +703,10 @@ object AppStateStore {
     }
 
     private fun JSONArray?.toProtectedApps(): List<ProtectedApp> {
-        if (this == null) return emptyList()
-        return List(length()) { index ->
-            val item = getJSONObject(index)
+        return parseEntries("protected app") { item, id ->
             ProtectedApp(
-                id = item.getString("id"),
-                name = item.getString("name"),
+                id = id,
+                name = item.optString("name"),
                 category = item.optString("category", ""),
                 enabled = item.optBoolean("enabled", false),
                 serverId = item.optString("serverId", ""),
@@ -686,11 +715,9 @@ object AppStateStore {
     }
 
     private fun JSONArray?.toRuleSources(): List<RuleSourceItem> {
-        if (this == null) return emptyList()
-        return List(length()) { index ->
-            val item = getJSONObject(index)
+        return parseEntries("rule source") { item, id ->
             RuleSourceItem(
-                id = item.getString("id"),
+                id = id,
                 name = item.optString("name", "规则源"),
                 url = item.optString("url", ""),
                 type = item.optString("type").toEnumOrDefault(RuleSourceType.Auto),
@@ -717,8 +744,13 @@ object AppStateStore {
 
     private fun JSONArray?.toStreamingSelections(): List<StreamingRouteSelection> {
         if (this == null) return emptyList()
-        return List(length()) { index ->
-            val item = getJSONObject(index)
+        // T1-3 (same class): getJSONObject throws on a non-object entry,
+        // which used to discard the whole saved state.
+        return (0 until length()).mapNotNull { index ->
+            val item = optJSONObject(index) ?: run {
+                logSkip("streaming selection", index, "not an object")
+                return@mapNotNull null
+            }
             StreamingRouteSelection(
                 serviceId = item.optString("serviceId", ""),
                 serverId = item.optString("serverId", ""),

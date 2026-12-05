@@ -9,7 +9,7 @@ import org.junit.Test
 
 /**
  * E8: unit tests for [computeDownloadEstimate] — the partition, the
- * per-node 10 s cap, the 500 MB orange threshold and the all-skipped
+ * per-node 18 s cap (T2-4: 8 s header + 10 s download), the 500 MB orange threshold and the all-skipped
  * Start disable. The old Paparazzi snapshot of this dialog is deleted
  * (it pinned a blank 461×1000 frame: the Dialog lives in its own window,
  * which Paparazzi never captures); this is what pins the behaviour now.
@@ -59,15 +59,17 @@ class SpeedTestEstimateTest {
     }
 
     @Test
-    fun perNodeEstimateIsCappedAtTenSecondsAndFlooredAtOne() {
-        // 5 MB at 100 KB/s would take 50 s — capped at the 10 s window.
+    fun perNodeEstimateIsCappedAtEighteenSecondsAndFlooredAtOne() {
+        // T2-4: the real per-node ceiling is 18 s (8 s header + 10 s
+        // download), not the 10 s download window alone.
+        // 5 MB at 100 KB/s would take 50 s — capped at the 18 s ceiling.
         val slow = node("slow", downloadBps = 100L * 1024L)
         // 5 MB at 10 MB/s would take 0.5 s — floored at the 1 s handshake.
         val fast = node("fast", downloadBps = 10L * 1024L * 1024L)
-        // Never measured: 10 s.
+        // Never measured: 18 s.
         val unmeasured = node("unmeasured")
         val run = estimate(listOf(slow, fast, unmeasured))
-        assertEquals(10L + 1L + 10L, run.estimateSeconds)
+        assertEquals(18L + 1L + 18L, run.estimateSeconds)
     }
 
     @Test

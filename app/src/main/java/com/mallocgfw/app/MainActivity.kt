@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
+import com.mallocgfw.app.core.AppController
 import com.mallocgfw.app.mcp.ApprovalBroker
 import com.mallocgfw.app.model.ImportLinks
 import com.mallocgfw.app.ui.MallocGfwApp
@@ -44,6 +45,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         ApprovalBroker.setUiInForeground(false)
+        // T1-1: the state save is a 500ms debounce (AppController) with no
+        // other flush caller, so a change made just before the process is
+        // killed (swiped away, low-memory kill, crash) was silently lost.
+        // Flushing here makes the latest state durable before the UI goes
+        // to the background; flush() is a no-op before init and only
+        // enqueues the already-current state (apply()).
+        AppController.flush()
         super.onPause()
     }
 

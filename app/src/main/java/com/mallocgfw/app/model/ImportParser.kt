@@ -76,10 +76,12 @@ object ImportParser {
      *
      * Fetch-first per line (C1/C2; FlClash parity — http(s) is never a share
      * link): a bare http(s) line is fetched as a subscription and its nodes
-     * merged in; a fetch failure fails the whole preview instead of silently
-     * turning the URL into a single HTTP node. The remaining lines are parsed
-     * as node content exactly as before (including http:// proxy-node lines
-     * inside a pasted subscription body).
+     * merged in; a fetch failure never silently turns the URL into a single
+     * HTTP node — and (T3-3) it no longer fails the whole preview either:
+     * the failed URL is reported in the summary and the good nodes still
+     * import. The remaining lines are parsed as node content exactly as
+     * before (including http:// proxy-node lines inside a pasted
+     * subscription body).
      *
      * Exception: a line shaped like a single HTTP proxy node
      * (looksLikeHttpProxyShareLink — bare host:port, no path) is NOT
@@ -103,7 +105,9 @@ object ImportParser {
                 content = content,
             )
         }
-        val fetched = urlLines.distinct().map { fetchSubscriptionPreview(it) }
+        // T3-3: fetch each URL on its own — one bad URL used to fail the
+        // whole paste and discard the good nodes with it.
+        val (fetched, fetchFailures) = fetchSubscriptionPreviews(urlLines)
         val fetchedVisibleCount = fetched.sumOf { preview -> preview.nodes.count { !it.hiddenUnsupported } }
         val restLines = lines.filterNot { it in urlLines.toSet() }
         val restResult = restLines.takeIf { it.isNotEmpty() }?.let { rest ->
@@ -124,13 +128,14 @@ object ImportParser {
             autoUpdate = false,
             fetchedNodes = fetched.flatMap { it.nodes },
             fetchedNote = tr(
-                "其中 $fetchedVisibleCount 个节点来自 ${urlLines.distinct().size} 个订阅链接（已合并为本地节点，不会自动更新）。",
-                "Including $fetchedVisibleCount nodes from ${urlLines.distinct().size} subscription links (merged as local nodes, no auto-update).",
-                "В том числе $fetchedVisibleCount узлов из ${urlLines.distinct().size} ссылок подписок (объединены как локальные узлы, без автообновления).",
+                "其中 $fetchedVisibleCount 个节点来自 ${fetched.size} 个订阅链接（已合并为本地节点，不会自动更新）。",
+                "Including $fetchedVisibleCount nodes from ${fetched.size} subscription links (merged as local nodes, no auto-update).",
+                "В том числе $fetchedVisibleCount узлов из ${fetched.size} ссылок подписок (объединены как локальные узлы, без автообновления).",
             ),
             restPreview = restResult?.getOrNull(),
             restError = restResult?.exceptionOrNull()?.message,
             subscription = restResult?.getOrNull()?.subscription,
+            fetchError = subscriptionFetchFailureNote(fetchFailures),
         )
     }
 
@@ -152,10 +157,14 @@ object ImportParser {
         restPreview: ImportPreview? = null,
         restError: String? = null,
         subscription: SubscriptionItem? = null,
+        // T3-3: subscription URLs that failed to fetch. They ride in the
+        // summary (and in the all-failed error) instead of sinking the
+        // whole import — one bad URL must not discard the good nodes.
+        fetchError: String? = null,
     ): ImportPreview {
         val restNodes = restPreview?.nodes.orEmpty()
         require(fetchedNodes.isNotEmpty() || restNodes.isNotEmpty()) {
-            restError ?: tr("没有从导入内容中解析出可用节点。", "No usable nodes were found in the imported content.", "В импортированных данных не найдено рабочих узлов.")
+            fetchError ?: restError ?: tr("没有从导入内容中解析出可用节点。", "No usable nodes were found in the imported content.", "В импортированных данных не найдено рабочих узлов.")
         }
         val nodes = withUniqueIdsByPart(
             listOf(
@@ -192,6 +201,7 @@ object ImportParser {
             restError?.let {
                 append(tr("其余内容未能解析：$it", "The rest of the content could not be parsed: $it", "Остальное содержимое не удалось разобрать: $it"))
             }
+            fetchError?.let { append(" $it") }
         }
         return ImportPreview(
             input = sourceValue,
@@ -333,7 +343,9 @@ object ImportParser {
         // where an http(s) line is a proxy node — those keep the old parsing.
         val cleanName = fileName.substringBeforeLast(".").ifBlank { "导入文件" }
         val groupId = stableGroupId(fileName)
-        val fetched = lines.distinct().map { fetchSubscriptionPreview(it) }
+        // T3-3: fetch each URL on its own — one bad URL used to fail the
+        // whole file import and discard the good nodes with it.
+        val (fetched, fetchFailures) = fetchSubscriptionPreviews(lines)
         return mergeFetchedNodes(
             sourceValue = fileName,
             group = ServerGroup(
@@ -357,6 +369,7 @@ object ImportParser {
                 autoUpdate = false,
                 sourceUrl = null,
             ),
+            fetchError = subscriptionFetchFailureNote(fetchFailures),
         )
     }
 
@@ -439,6 +452,43 @@ object ImportParser {
     }
 
     const val PLAIN_HTTP_NOTE = " 此订阅使用未加密的 HTTP 链接，节点信息在传输中可能被他人看到或篡改，建议向服务商索取 https 链接。"
+
+    /**
+     * T3-3 (2026-12-05): fetch each subscription URL on its own, so one
+     * bad URL cannot sink the whole paste / file import. Returns the
+     * previews that fetched fine and, for each URL that failed, the URL
+     * with its reason — the caller merges the good nodes and reports the
+     * failures in the summary instead of throwing. (The batch path in
+     * MallocGfwApp.importBatchSubscriptions already does per-URL
+     * runCatching; this is the same rule for the mixed-paste and
+     * all-URL-file paths.)
+     */
+    private suspend fun fetchSubscriptionPreviews(
+        urls: List<String>,
+    ): Pair<List<ImportPreview>, List<Pair<String, String>>> {
+        val results = urls.distinct().map { url ->
+            url to runCatching { fetchSubscriptionPreview(url) }
+        }
+        val succeeded = results.mapNotNull { it.second.getOrNull() }
+        val failed = results.mapNotNull { (url, result) ->
+            result.exceptionOrNull()?.let { url to (it.message ?: tr("拉取失败", "Fetch failed", "Не удалось загрузить")) }
+        }
+        return succeeded to failed
+    }
+
+    /**
+     * T3-3: the summary note for subscription URLs that failed to fetch.
+     * Null when nothing failed.
+     */
+    private fun subscriptionFetchFailureNote(failures: List<Pair<String, String>>): String? {
+        if (failures.isEmpty()) return null
+        val detail = failures.joinToString("；") { (url, reason) -> "$url（$reason）" }
+        return tr(
+            "以下订阅链接拉取失败，已跳过：$detail",
+            "These subscription links failed to fetch and were skipped: $detail",
+            "Не удалось загрузить следующие ссылки подписок, они пропущены: $detail",
+        )
+    }
 
     private suspend fun fetchSubscriptionPreview(sourceUrl: String): ImportPreview {
         val requestProfile = selectSubscriptionRequestProfile(sourceUrl)
@@ -1929,6 +1979,34 @@ object ImportParser {
                 key to value
             }
             .toMap()
+    }
+
+    /**
+     * T3-7 (2026-12-05): the canonical form of a subscription URL for
+     * de-duplication. Two spellings of the same subscription — a trailing
+     * slash, an empty trailing query, a differently-cased scheme or host —
+     * must compare equal, or a re-paste builds a second copy of the same
+     * subscription. Only the spelling is normalised; the path, query and
+     * fragment are left alone, so different subscriptions never collapse
+     * into one, and user-info (which may carry a case-sensitive password)
+     * is kept verbatim — only the host is folded. Pure — no state, no I/O.
+     */
+    internal fun normalizeSubscriptionUrl(raw: String): String {
+        val trimmed = raw.trim()
+        val schemeEnd = trimmed.indexOf("://")
+        if (schemeEnd < 0) return trimmed
+        val scheme = trimmed.substring(0, schemeEnd).lowercase(Locale.ROOT)
+        val rest = trimmed.substring(schemeEnd + 3)
+        val authorityEnd = rest.indexOfFirst { it == '/' || it == '?' || it == '#' }.takeIf { it >= 0 } ?: rest.length
+        val authority = rest.substring(0, authorityEnd)
+        val atIndex = authority.lastIndexOf('@')
+        val hostPort = (if (atIndex >= 0) authority.substring(atIndex + 1) else authority).lowercase(Locale.ROOT)
+        val host = if (atIndex >= 0) authority.substring(0, atIndex + 1) + hostPort else hostPort
+        var tail = rest.substring(authorityEnd)
+        while (tail.endsWith("/") || tail.endsWith("?")) {
+            tail = tail.dropLast(1)
+        }
+        return "$scheme://$host$tail"
     }
 
     private fun stableGroupId(sourceUrl: String): String = "sub_${stableHash(sourceUrl)}"

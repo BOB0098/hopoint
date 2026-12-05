@@ -35,6 +35,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -68,6 +69,18 @@ import com.mallocgfw.app.ui.theme.TextSecondary
 import java.util.concurrent.Executors
 import com.mallocgfw.app.model.tr
 
+/**
+ * T3-2 (2026-12-05): which scan failure (if any) the scan page should act
+ * on. The camera locks when a code is detected (to avoid double-processing);
+ * a reported failure must unlock it so the user can scan again, and the
+ * error must be shown on the page. `nonce == 0` means "no failure reported
+ * yet" — nothing to unlock. Pure decision — no state, no I/O — so the
+ * unit test pins the behaviour.
+ */
+internal fun qrScanFailureToShow(nonce: Int, message: String?): String? {
+    return if (nonce > 0) message else null
+}
+
 @androidx.annotation.OptIn(markerClass = [ExperimentalGetImage::class])
 @Composable
 internal fun QrScannerScreen(
@@ -75,6 +88,8 @@ internal fun QrScannerScreen(
     onBack: () -> Unit,
     onDetected: (String) -> Unit,
     onScanError: (String) -> Unit,
+    scanFailureNonce: Int = 0,
+    scanFailureMessage: String? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -93,6 +108,18 @@ internal fun QrScannerScreen(
     var selectedGalleryIndex by remember { mutableIntStateOf(0) }
     var scanStatusMessage by remember { mutableStateOf<String?>(null) }
     var scanStatusIsError by remember { mutableStateOf(false) }
+
+    // T3-2: a failed camera scan used to leave the camera locked
+    // (cameraScanLocked never reset) with no retry and no visible reason.
+    // When the app reports a failure, unlock the camera and show the error
+    // on this page so the user can scan again.
+    LaunchedEffect(scanFailureNonce) {
+        val message = qrScanFailureToShow(scanFailureNonce, scanFailureMessage)
+            ?: return@LaunchedEffect
+        cameraScanLocked = false
+        scanStatusMessage = message
+        scanStatusIsError = true
+    }
     val currentGallerySelection = gallerySelection
     val albumPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
