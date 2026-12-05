@@ -13,10 +13,13 @@ package com.mallocgfw.app.model
  * data; this only reads what it saved, so a pool refresh never repeats a
  * probe. The pool is rebuilt on every connect / switch, when the core
  * restarts with a fresh config; a running core keeps the pool it started
- * with. A7: that also means a member that dies mid-connection keeps its
- * share until the next rebuild, and if every member dies there is no
- * fallback — the dial fails. The balancer is plain roundRobin with no
- * health check (no observatory is ever generated).
+ * with. A7 (updated, baseline §3): runtime health is now the core's job —
+ * the generated config carries an observatory probing every member and a
+ * leastPing balancer that skips members whose probes fail, with a
+ * fallback to the pool head when all of them fail (see
+ * XrayConfigFactory.keepTopBalancers). A member that dies mid-connection
+ * is therefore dropped from new picks within one probe interval instead
+ * of keeping its share until the next rebuild.
  */
 data class KeepTopConfig(
     val members: List<ServerNode>,

@@ -15,6 +15,7 @@ import com.mallocgfw.app.model.ServerNode
 import com.mallocgfw.app.model.XrayNamedOutbound
 import com.mallocgfw.app.model.XrayRoutingRule
 import com.mallocgfw.app.model.DEFAULT_APP_VPN_MTU
+import com.mallocgfw.app.model.DEFAULT_DELAY_TEST_URL
 import com.mallocgfw.app.model.normalizedAppVpnMtu
 import java.net.URI
 import java.net.URLDecoder
@@ -51,6 +52,33 @@ object XrayConfigFactory {
     private val NOT_PROXY_OUTBOUNDS = setOf("direct", "block", QUIC_FALLBACK_TAG, "tailscale")
     private const val DOT_OUTBOUND_TAG = "dot-out"
     private const val DOT_LOOPBACK_TAG = "dot-loop"
+    /** DNS-over-TLS port; third-party DoT on it is blocked, see [buildRoutingRules]. */
+    private const val DOT_PORT = "853"
+
+    /** Observatory subject selector: prefix-matches every KeepTop member tag. */
+    private const val KEEP_TOP_SUBJECT_PREFIX = "keeptop-"
+
+    /**
+     * Well-known public resolver IPs (baseline §1). The leak guard does NOT
+     * match on this list: ports 53 and 853 are pinned/blocked for EVERY
+     * destination, so a resolver on this list is covered on the ports
+     * resolver protocols use — plain DNS (53) by the pinned DNS rule, DoT
+     * (853) by the block. The list exists so the coverage claim stays
+     * testable: the unit tests simulate a packet to each of these IPs on
+     * port 53 and assert it hits the pinned DNS rule, not the final rule,
+     * even with fallbackDirect on (where the final rule goes direct).
+     */
+    val KNOWN_PUBLIC_RESOLVER_IPS = listOf(
+        "1.1.1.1", "1.0.0.1", // Cloudflare
+        "8.8.8.8", "8.8.4.4", // Google
+        "9.9.9.9", "149.112.112.112", // Quad9
+        "223.5.5.5", "223.6.6.6", // AliDNS
+        "114.114.114.114", // 114DNS
+        "180.76.76.76", // Baidu
+        "94.140.14.14", // AdGuard
+        "185.228.168.9", // CleanBrowsing
+        "208.67.222.222", "208.67.220.220", // OpenDNS
+    )
     /** Tailscale's resolver; also the DNS address the VPN advertises for MagicDNS. */
     const val TAILSCALE_RESOLVER = "100.100.100.100"
     private const val NXDOMAIN = 3
@@ -162,6 +190,7 @@ object XrayConfigFactory {
                     keepTop?.let { put("balancers", keepTopBalancers(it)) }
                 },
             )
+            keepTop?.let { put("observatory", keepTopObservatory()) }
         }, overrideJson).toString(2)
     }
 
@@ -289,11 +318,13 @@ object XrayConfigFactory {
                             encryptedDns = encryptedDns,
                             fallbackDirect = fallbackDirect,
                             proxyBalancerTag = keepTop?.let { KeepTopPool.BALANCER_TAG },
+                            dnsLeakGuard = true,
                         ),
                     )
                     keepTop?.let { put("balancers", keepTopBalancers(it)) }
                 },
             )
+            keepTop?.let { put("observatory", keepTopObservatory()) }
             val magicDnsHosts = tailscale?.takeIf { magicDnsUpstream != null && it.resolvesMagicDns }
             when {
                 encryptedDns != null -> put("dns", encryptedDnsSettings(encryptedDns, magicDnsHosts))
@@ -323,6 +354,14 @@ object XrayConfigFactory {
          * `balancerTag`). Null keeps every rule exactly as before.
          */
         proxyBalancerTag: String? = null,
+        /**
+         * VPN mode only: block third-party DNS-over-TLS (port 853) before
+         * the user rules, so an app can't bypass the tunnel's DNS by
+         * speaking DoT to its own resolver (baseline §1). The local-proxy
+         * build leaves port 853 alone — its traffic is whatever the user
+         * pointed at the SOCKS port on purpose.
+         */
+        dnsLeakGuard: Boolean = false,
     ): JSONArray {
         val rules = JSONArray()
 
@@ -343,15 +382,34 @@ object XrayConfigFactory {
             )
         }
 
-        dnsServer?.let { server ->
-            // DNS to the configured server must not depend on the normal rules:
-            // routed through a node without UDP, every lookup would fail.
-            // System / custom DNS go direct; remote DNS becomes TCP through the proxy.
+        if (dnsServer != null) {
+            // DNS must not depend on the normal rules: routed through a node
+            // without UDP, every lookup would fail. System / custom DNS go
+            // direct; remote DNS becomes TCP through the proxy.
+            //
+            // Baseline §1: the pin is port-only, not "the configured server
+            // IP + port 53" as before. Port 53 to ANY destination takes the
+            // same target, so an app querying a resolver of its own choosing
+            // (a public resolver from KNOWN_PUBLIC_RESOLVER_IPS, say) can't
+            // slip past the pin into the user rules or — with fallbackDirect
+            // on — the direct final rule. The old ip+port rule is subsumed
+            // by this one and was merged into it.
+            //
+            // No loop: the pin's targets never re-enter routing as fresh
+            // port-53 traffic. "direct" dials the resolver itself; the two
+            // dns outbounds dial through sockopt.dialerProxy (a direct
+            // outbound dial, not a routed connection) or hand queries to
+            // the DNS module, whose own upstream connections leave on
+            // 443 (DoH), on the DoT port below, or +local (DoQ) — never on
+            // port 53. MagicDNS is unaffected: its rule above still claims
+            // tun-in queries to the advertised resolver first, and queries
+            // handed back through the MagicDNS loopback are addressed to
+            // the real resolver, which this pin sends exactly where the old
+            // ip+port rule sent it (same target selection).
             rules.put(
                 JSONObject().apply {
                     put("type", "field")
                     put("ruleTag", RuleTags.tag(RuleTags.Kind.Dns))
-                    put("ip", JSONArray().put(server))
                     put("port", "53")
                     put(
                         "outboundTag",
@@ -400,6 +458,49 @@ object XrayConfigFactory {
                     put("port", encryptedDns.port.toString())
                     if (tailscale?.routeAllTraffic == true) put("outboundTag", "tailscale")
                     else putRoutingTarget("proxy", proxyBalancerTag)
+                },
+            )
+        }
+
+        if (encryptedDns?.kind == DnsInput.EncryptedDns.Kind.DoT) {
+            // The app's OWN DoT, coming back from the dot-out loopback: the
+            // TLS outbound hands its connection back to routing (inboundTag
+            // dot-loop) so the server is reached like any other site. The
+            // foreign-server rule above already claimed it when the server
+            // must go through the node; what remains is the direct case.
+            // This rule must stay above the port-853 block below, or the
+            // block would kill the configured DoT whenever it runs on the
+            // standard port. The DNS module's own DoT connections never
+            // reach either rule: the DoT loopback rule (inboundTag
+            // dns-module) above claims them first.
+            rules.put(
+                JSONObject().apply {
+                    put("type", "field")
+                    put("ruleTag", RuleTags.tag(RuleTags.Kind.Dns, "DoT-loop"))
+                    put("inboundTag", JSONArray().put(DOT_LOOPBACK_TAG))
+                    put("network", "tcp")
+                    put("port", encryptedDns.port.toString())
+                    put("outboundTag", if (tailscale?.routeAllTraffic == true) "tailscale" else "direct")
+                },
+            )
+        }
+
+        if (dnsLeakGuard) {
+            // Baseline §1: third-party DNS-over-TLS is a leak channel — an
+            // app doing its own DoT bypasses the tunnel DNS entirely — so
+            // port 853 is blackholed before the user rules. The core's
+            // "block" outbound is the blackhole (QUIC_FALLBACK_TAG is the
+            // UDP/443-only one and stays dedicated to it). The app's own
+            // encrypted DNS is not hit: a configured DoT is claimed by the
+            // two rules above (module traffic by inboundTag, loopback
+            // traffic by inboundTag), and a configured DoQ never enters
+            // routing at all (its server is quic+local, dialed directly).
+            rules.put(
+                JSONObject().apply {
+                    put("type", "field")
+                    put("ruleTag", RuleTags.tag(RuleTags.Kind.Dns, "DoT-block"))
+                    put("port", DOT_PORT)
+                    put("outboundTag", "block")
                 },
             )
         }
@@ -929,6 +1030,15 @@ object XrayConfigFactory {
                 put("tls")
                 put("quic")
             })
+            // routeOnly (baseline §2, R08): the sniffed domain feeds routing
+            // only; the dialed destination stays the original IP. Together
+            // with the routing domainStrategy "AsIs" this is the combination
+            // the Xray docs recommend — domain rules and IP rules both match
+            // what the app actually connected to. Without it the sniffed
+            // domain REPLACED the target, so geoip/private IP rules silently
+            // stopped applying to sniffed connections and direct dials
+            // re-resolved the name through a different path.
+            put("routeOnly", true)
         }
     }
 
@@ -972,19 +1082,22 @@ object XrayConfigFactory {
 
     /**
      * The routing.balancers entry for [keepTop]: one balancer tagged
-     * "proxy", selecting exactly the pool members, round-robin.
+     * "proxy", selecting exactly the pool members by least ping, with a
+     * fallback to the pool head.
      *
-     * A7: there is NO fallback and NO health check. The KDoc used to
-     * claim a fallback to the selected node (keeptop-0) "when the
-     * strategy yields no candidate"; 3cf20a8 removed the fallbackTag,
-     * so when every member is dead the dial simply fails. Likewise a
-     * member that dies mid-connection keeps receiving its ~1/N share of
-     * new connections until the next connect/switch rebuilds the pool —
-     * roundRobin never probes, and this app never generates an
-     * observatory (a non-empty fallbackTag would make core.New fail for
-     * lack of it). Hiddify/FlClash get runtime health from the core
-     * (sing-box urltest / mihomo health-check groups); Hopoint has no
-     * equivalent yet — that is the follow-up, not a doc fix.
+     * Baseline §3 / R27: the balancer is driven by the observatory
+     * ([keepTopObservatory], generated alongside — R27's dependency is
+     * now satisfied, which is what makes the fallbackTag below safe).
+     * History: 3cf20a8 removed a fallbackTag because a non-empty one
+     * makes core.New fail when no observatory is generated ("not all
+     * dependencies are resolved.") — that warning was correct for as
+     * long as the observatory was missing, and it is why the two are
+     * always generated together now. With probing on, leastPing skips
+     * members whose probes fail instead of handing them their ~1/N
+     * share of new connections (the old roundRobin behaviour); when
+     * every member fails probing, the fallback dials the pool head
+     * (keeptop-0, the selected node) directly instead of the balancer
+     * erroring with no candidate.
      */
     private fun keepTopBalancers(keepTop: KeepTopConfig): JSONArray = JSONArray().put(
         JSONObject().apply {
@@ -995,19 +1108,36 @@ object XrayConfigFactory {
                     keepTop.members.indices.forEach { put(KeepTopPool.memberTag(it)) }
                 },
             )
-            // Round robin is the only strategy kept (user decision
-            // 2026-12-04): the bundled core recognises it natively. The
-            // other two Hiddify strategies had no native equivalent and
-            // ran as random, so they were removed, not hidden.
-            put("strategy", JSONObject().put("type", "roundRobin"))
-            // No fallbackTag on purpose: a non-empty one makes xray-core
-            // require the "observatory" feature at startup, which this app
-            // never generates, so core.New fails ("not all dependencies are
-            // resolved.") and the VPN never starts. The pool always has
-            // >= 2 members and the selector matches them exactly, so the
-            // fallback could never trigger anyway. Do not re-add.
+            // leastPing, not the roundRobin this used to generate: it is
+            // the observatory-driven strategy, so probe failures change
+            // the pick. LoadBalanceStrategy (settings) no longer feeds
+            // generation — the enum value is kept for settings/persisted
+            // state compatibility only; see its KDoc.
+            put("strategy", JSONObject().put("type", "leastPing"))
+            put("fallbackTag", KeepTopPool.memberTag(0))
         },
     )
+
+    /**
+     * The top-level observatory for the KeepTop pool (baseline §3 / R27):
+     * periodic health probes over every pool member (the subject selector
+     * prefix-matches the keeptop- tags), feeding the leastPing balancer
+     * and making its fallbackTag legal. Generated only when KeepTop runs
+     * — a single-node config must not grow one (asserted in tests, and
+     * validated against the real core by the E9 gate's vpn-keeptop.json).
+     *
+     * probeUrl reuses the app's delay-test URL constant instead of a
+     * second copy of the gstatic generate_204 address. probeInterval 60s:
+     * the pool has at most 10 members, so a probe round is ≤10 tiny
+     * requests a minute — more responsive than the 3-minute cadence the
+     * peer projects use (sing-box urltest / v2rayNG observatory) without
+     * the battery/traffic cost of 30s.
+     */
+    private fun keepTopObservatory(): JSONObject = JSONObject().apply {
+        put("subjectSelector", JSONArray().put(KEEP_TOP_SUBJECT_PREFIX))
+        put("probeUrl", DEFAULT_DELAY_TEST_URL)
+        put("probeInterval", "60s")
+    }
 
     /**
      * A minimal config that only runs [front] (with its own pre-proxy chain)
