@@ -111,7 +111,11 @@ class LocalProxyRuntimeTest {
         assertEquals(allocation.socks.port, appSocks.getInt("port"))
         assertEquals("password", appSocks.getJSONObject("settings").getString("auth"))
         assertAccount(allocation.socks, appSocks.getJSONObject("settings").getJSONArray("accounts"))
-        val forcedToProxy = vpnConfig.getJSONObject("routing").getJSONArray("rules").getJSONObject(0)
+        // Find by inboundTag, not by position: the DNS leak-guard rules
+        // (baseline §1) are pinned ahead of this rule now.
+        val allRules = vpnConfig.getJSONObject("routing").getJSONArray("rules")
+        val forcedToProxy = (0 until allRules.length()).map { allRules.getJSONObject(it) }
+            .first { it.optJSONArray("inboundTag")?.optString(0) == "speedtest-http-in" }
         assertEquals("proxy", forcedToProxy.getString("outboundTag"))
         val forcedTags = forcedToProxy.getJSONArray("inboundTag")
         assertEquals(listOf("speedtest-http-in", "app-socks-in"), List(forcedTags.length()) { forcedTags.getString(it) })

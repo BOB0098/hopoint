@@ -1,9 +1,11 @@
 package com.mallocgfw.app.xray
 
 import com.mallocgfw.app.model.AppGeoRoutingRegion
+import com.mallocgfw.app.model.DnsInput
 import com.mallocgfw.app.model.KeepTopConfig
 import com.mallocgfw.app.model.LoadBalanceStrategy
 import com.mallocgfw.app.model.ServerNode
+import org.json.JSONObject
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -29,8 +31,12 @@ import java.io.File
  *   bash xray-patches/xray-config-gate.sh app/build/xray-gate-configs
  *
  * Configs dumped — the shapes that previously bricked connections:
- * default single-node, KeepTop round-robin pool, generated + override
- * fragment, global proxy.
+ * default single-node, KeepTop pool (observatory + leastPing +
+ * fallbackTag since baseline §3 — the exact combination R27 says the
+ * core refuses without an observatory, so the gate MUST exercise it),
+ * generated + override fragment, global proxy, the DNS leak guard
+ * (port-only 53 pin + 853 block, baseline §1) and a configured-DoT
+ * config whose own port-853 traffic has to survive that block.
  */
 class XrayConfigGateDumpTest {
 
@@ -84,6 +90,28 @@ class XrayConfigGateDumpTest {
                 geoRoutingRegion = AppGeoRoutingRegion.China,
                 globalProxyEnabled = true,
             ),
+            "vpn-dns-leak.json" to XrayConfigFactory.buildVpn(
+                node = testNode(),
+                geoRoutingRegion = AppGeoRoutingRegion.China,
+                dnsServer = "1.1.1.1",
+                dnsOverProxy = true,
+                fallbackDirect = true,
+            ),
+            "vpn-dot.json" to XrayConfigFactory.buildVpn(
+                node = testNode(),
+                geoRoutingRegion = AppGeoRoutingRegion.China,
+                dnsServer = XrayConfigFactory.ENCRYPTED_DNS_ADDRESS,
+                encryptedDns = DnsInput.encryptedOf("tls://dns.google")!!,
+            ),
+        )
+        // The KeepTop sample only gates R27 if it really carries the
+        // observatory + fallbackTag pair; pin that here so a future
+        // refactor can't silently turn the sample back into a plain pool.
+        val keepTopJson = JSONObject(configs.getValue("vpn-keeptop.json"))
+        assertTrue("vpn-keeptop.json must carry an observatory", keepTopJson.has("observatory"))
+        assertTrue(
+            "vpn-keeptop.json must carry the balancer fallbackTag",
+            keepTopJson.getJSONObject("routing").getJSONArray("balancers").getJSONObject(0).has("fallbackTag"),
         )
         val dir = File(System.getProperty("xray.gate.dir", "build/xray-gate-configs"))
         dir.mkdirs()

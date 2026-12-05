@@ -262,7 +262,10 @@ class XrayConfigFactoryTest {
         val config = JSONObject(XrayConfigFactory.buildVpn(node = testNode(), dnsServer = "223.5.5.5"))
         val rules = config.getJSONObject("routing").getJSONArray("rules")
         val first = rules.getJSONObject(0)
-        assertEquals(listOf("223.5.5.5"), first.ipValues())
+        // Baseline §1: the DNS pin is port-only (any destination), so the
+        // configured server's traffic is covered by it like everyone
+        // else's port 53 — there is no ip-scoped rule anymore.
+        assertFalse(first.has("ip"))
         assertEquals("53", first.optString("port"))
         assertEquals("direct", first.optString("outboundTag"))
         val outbounds = config.getJSONArray("outbounds")
@@ -273,7 +276,7 @@ class XrayConfigFactoryTest {
     fun remoteDnsGoesOverTcpThroughTheProxy() {
         val config = JSONObject(XrayConfigFactory.buildVpn(node = testNode(), dnsServer = "1.1.1.1", dnsOverProxy = true))
         val rules = config.getJSONObject("routing").getJSONArray("rules")
-        val dnsRule = rules.getJSONObject(rules.indexOfFirstRule { it.ipValues() == listOf("1.1.1.1") })
+        val dnsRule = rules.getJSONObject(rules.indexOfFirstRule { it.optString("port") == "53" && !it.has("ip") })
         assertEquals("remote-dns-out", dnsRule.optString("outboundTag"))
         val outbounds = config.getJSONArray("outbounds")
         val dnsOut = (0 until outbounds.length()).map { outbounds.getJSONObject(it) }.single { it.optString("tag") == "remote-dns-out" }
@@ -488,7 +491,7 @@ class XrayConfigFactoryTest {
         assertEquals("loopback", byTag.getValue("dot-loop").getString("protocol"))
         val rules = config.getJSONObject("routing").getJSONArray("rules")
         val list = List(rules.length()) { rules.getJSONObject(it) }
-        assertTrue(list.any { it.ipValues() == listOf(XrayConfigFactory.ENCRYPTED_DNS_ADDRESS) && it.optString("outboundTag") == "encrypted-dns-out" })
+        assertTrue(list.any { !it.has("ip") && it.optString("port") == "53" && it.optString("outboundTag") == "encrypted-dns-out" })
         assertTrue(list.any { it.optJSONArray("inboundTag")?.getString(0) == tag && it.optString("port") == "853" && it.optString("outboundTag") == "dot-out" })
 
         val doh = com.mallocgfw.app.model.DnsInput.encryptedOf("https://dns.alidns.com/dns-query")!!
@@ -632,8 +635,11 @@ class XrayConfigFactoryTest {
         val balancer = balancers.getJSONObject(0)
         assertEquals("proxy", balancer.getString("tag"))
         assertEquals(listOf("keeptop-0", "keeptop-1", "keeptop-2"), List(balancer.getJSONArray("selector").length()) { balancer.getJSONArray("selector").getString(it) })
-        assertEquals("roundRobin", balancer.getJSONObject("strategy").getString("type"))
-        assertFalse(balancer.has("fallbackTag"))
+        // Baseline §3 / R27: observatory-driven leastPing, with the pool
+        // head as fallback (the observatory itself is asserted in
+        // DnsLeakKeepTopHealthTest).
+        assertEquals("leastPing", balancer.getJSONObject("strategy").getString("type"))
+        assertEquals("keeptop-0", balancer.getString("fallbackTag"))
         // Every rule that used to send to the "proxy" outbound now points
         // at the balancer instead — final catch-all included.
         val rules = config.rules()
