@@ -118,6 +118,30 @@ internal fun computeDownloadEstimate(
 }
 
 /**
+ * Which nodes a download run covers under [scope] (user decision
+ * 2026-12-05: the standing default is the fastest 10 at 5 MB — a first
+ * full-group run must not silently become what every later tap does).
+ *
+ * TopN ranks by fresh latency (`latencyMs > 0 && stable`, tested within
+ * [freshMs]), fastest first — the same ranking the dialog used. With
+ * no fresh latency results yet, TopN falls back to the first N nodes
+ * in group order, so a first tap tests the first N instead of nothing.
+ * Pure logic, unit-tested next to [computeDownloadEstimate].
+ */
+internal fun selectSpeedTestScope(
+    nodes: List<ServerNode>,
+    scope: com.mallocgfw.app.model.SpeedTestScope,
+    freshMs: Long,
+    nowMs: Long,
+): List<ServerNode> {
+    val count = scope.count ?: return nodes
+    val byLatency = nodes
+        .filter { it.latencyMs > 0 && it.stable && nowMs - it.latencyTestedAtMs <= freshMs }
+        .sortedBy { it.latencyMs }
+    return if (byLatency.isNotEmpty()) byLatency.take(count) else nodes.take(count)
+}
+
+/**
  * Speed-test dialog (peer research §5 pattern 2, Hiddify
  * `lib/features/proxy/widget/upload_test_dialog.dart` — the only one of
  * the three researched apps that shows the traffic cost before testing):
@@ -133,17 +157,14 @@ internal fun computeDownloadEstimate(
  * Two documented deviations from Hiddify:
  * - No upload option: the engine has no upload test, so "上传" is not
  *   offered.
- * - Sizes are the full [SpeedTestSizeOptionsMb] (1/5/10/25/50/100): 5 MB
+ * - Sizes are the full [SpeedTestSizeOptionsMb] (1/5/10/25/50): 5 MB
  *   is the default since 2026-12-04 (user decision, replacing the 1 MB
  *   Hiddify-parity default: 1 MB measures mostly connection noise on
  *   fast nodes — a fast node finishes in ~0.3 s — while 5 MB separates
- *   fast from slow; 20 nodes cost at most 100 MB). E4: the list used to
- *   stop at 50 MB, but Settings offers 100 MB, so a stored 100 opened
- *   the dialog with no segment selected and an estimate above the
- *   biggest option — and saving would have silently rewritten it to 50.
- *   The estimate already reports the cost honestly (orange at ≥ 500 MB),
- *   so 100 MB is offered here too and the option set is closed under
- *   the stored values.
+ *   fast from slow). 100 MB was offered until 2026-12-05 and removed
+ *   the same day (user decision: too much traffic); a stored 100 falls
+ *   back to the 5 MB default at load, so the option set stays closed
+ *   under the stored values that can actually occur.
  * - Downloads are strictly serial, one node after another: the probe
  *   core holds one lock per download (see [com.mallocgfw.app.xray.NodeSpeedTester]),
  *   so the estimate below is serial wall-clock math, not a placeholder.
@@ -194,14 +215,22 @@ internal fun NodesSpeedTestDialog(
     /**
      * G1: settings mode — opened from the Settings page's "测速" summary
      * row (D track wires `settingsMode = true`). No test runs: "开始测试"
-     * is hidden, the primary button is "完成" (saves the size default and
-     * closes) and the secondary is "关闭". Only the per-proxy size is
-     * editable here — scope is a per-run choice, not a persisted
-     * default, so it (and the cost estimate and the clear-results row,
-     * which both describe a test run) are hidden.
+     * is hidden, the primary button is "完成" (saves the defaults and
+     * closes) and the secondary is "关闭".
+     *
+     * 2026-12-05 (user decision): the whole adjustment page moved into
+     * Settings — size, scope and the retest switch are all persisted
+     * run defaults now, edited here; the Nodes top-bar button runs a
+     * test directly with them and no longer opens this dialog. Only
+     * the cost estimate (a per-run readout) stays hidden in this mode.
      * Default false keeps every normal call compiling unchanged.
      */
     settingsMode: Boolean = false,
+    /** The persisted run defaults, shown as the initial selection. */
+    initialScope: com.mallocgfw.app.model.SpeedTestScope = com.mallocgfw.app.model.SpeedTestScope.Top10,
+    initialForceRetest: Boolean = false,
+    /** Settings mode save: persist the scope + retest defaults. */
+    onRunDefaultsChange: (com.mallocgfw.app.model.SpeedTestScope, Boolean) -> Unit = { _, _ -> },
 ) {
     // B4: "fastest N" only counts fresh results — a 3-day-old 100 ms is
     // not the fastest node, it is an old measurement. Same window as the
@@ -214,20 +243,18 @@ internal fun NodesSpeedTestDialog(
     // entry — the top-bar bolt tests the current group in one tap — so
     // there is no test-type choice left in this dialog.
     var chosenSizeMb by rememberSaveable(sizeMb) { mutableStateOf(sizeMb) }
-    // Default scope follows what is actually available, fastest-first:
-    // "top20" when at least 20 nodes have a latency result (the
-    // recommended first-run scope: 20 nodes x 5 MB = ~100 MB, well under
-    // the 500 MB warning), then "top10" / "top5", otherwise "all".
-    // (The screenshot draft defaulted to "top10" whenever the list had
-    // more than 10 nodes, even with fewer than 10 tested — then no segment
-    // matched the selection.)
-    var scope by rememberSaveable {
+    // Default scope is the persisted run default (2026-12-05: fastest
+    // 10 out of the box), not a guess from what happens to be available
+    // — the old dynamic default (top20 when 20+ nodes had latency, else
+    // "all") meant a first full-group run made "全部" the standing
+    // default, so every later tap re-tested the whole group.
+    var scope by rememberSaveable(initialScope) {
         mutableStateOf(
-            when {
-                byLatency.size >= 20 -> "top20"
-                byLatency.size >= 10 -> "top10"
-                byLatency.size >= 5 -> "top5"
-                else -> "all"
+            when (initialScope) {
+                com.mallocgfw.app.model.SpeedTestScope.Top5 -> "top5"
+                com.mallocgfw.app.model.SpeedTestScope.Top10 -> "top10"
+                com.mallocgfw.app.model.SpeedTestScope.Top20 -> "top20"
+                com.mallocgfw.app.model.SpeedTestScope.All -> "all"
             },
         )
     }
@@ -237,9 +264,9 @@ internal fun NodesSpeedTestDialog(
     // T2-6: confirm before clearing — the clear is global (all groups)
     // and irreversible, so it must not fire on a single tap.
     var showClearConfirm by rememberSaveable { mutableStateOf(false) }
-    // E4: the full option set, including 100 MB — Settings offers it, so
-    // the dialog must too, or a stored 100 opens with no segment
-    // selected and saving silently rewrites it to 50.
+    // The full option set (1/5/10/25/50 — 100 MB removed 2026-12-05);
+    // a stored value is always in it because load/save clamp out-of-set
+    // values to the 5 MB default, so a segment is always selected.
     val sizeOptions = remember { SpeedTestSizeOptionsMb }
     // Safety clamp: a restored `scope` (rotation) can name a tier the
     // current latency data no longer supports; fall back to "全部"
@@ -269,7 +296,7 @@ internal fun NodesSpeedTestDialog(
     // group read "最多 100MB · 约3分钟" for a 0-node run). Unsupported
     // nodes are dropped from the run set itself, and listed separately
     // below, so the estimate only ever describes what will really run.
-    var forceRetest by rememberSaveable { mutableStateOf(false) }
+    var forceRetest by rememberSaveable(initialForceRetest) { mutableStateOf(initialForceRetest) }
     val context = LocalContext.current
     // E8: the estimate is the pure [computeDownloadEstimate]; the dialog
     // only renders it (and the run set it hands to the engine is the same
@@ -315,8 +342,21 @@ internal fun NodesSpeedTestDialog(
         titleLongClickLabel = uiText("打开测速设置", "Open speed test settings", "Открыть настройки проверки скорости"),
         onSave = {
             if (settingsMode) {
-                // G1: only the size default is persisted; no test runs.
+                // The whole page is defaults now (2026-12-05): size,
+                // scope and the retest switch all persist; no test runs.
+                // The raw `scope` state is what persists — effectiveScope
+                // is a run-time fallback and must not rewrite the stored
+                // default just because this group's latency data is thin.
                 if (chosenSizeMb != sizeMb) onSizeChange(chosenSizeMb)
+                onRunDefaultsChange(
+                    when (scope) {
+                        "top5" -> com.mallocgfw.app.model.SpeedTestScope.Top5
+                        "top20" -> com.mallocgfw.app.model.SpeedTestScope.Top20
+                        "all" -> com.mallocgfw.app.model.SpeedTestScope.All
+                        else -> com.mallocgfw.app.model.SpeedTestScope.Top10
+                    },
+                    forceRetest,
+                )
                 onDismiss()
             } else if (toTest.isNotEmpty()) {
                 if (chosenSizeMb != sizeMb) onSizeChange(chosenSizeMb)
@@ -354,19 +394,20 @@ internal fun NodesSpeedTestDialog(
             if (settingsMode) {
                 Text(
                     text = uiText(
-                        "范围每次测速时再选，这里只改每代理数据量默认值。",
-                        "Scope is picked per test; only the per-proxy data default changes here.",
-                        "Охват выбирается при каждой проверке; здесь меняется только объём данных на прокси по умолчанию.",
+                        "这里改的都是默认值：节点页点下载测速就按这个来，不再弹窗。",
+                        "These are the defaults: the Nodes download button tests with them directly, no dialog.",
+                        "Это значения по умолчанию: кнопка проверки загрузки на странице узлов работает сразу, без диалога.",
                     ),
                     color = TextSecondary,
                     fontSize = TypeScale.Meta,
                     lineHeight = TypeScale.MetaLine,
                 )
             }
-            // G1 settings mode ends here: scope, estimate and
-            // clear-results all describe a test run, not a default.
-            if (!settingsMode) {
-                Text(
+            // Scope + retest show in both modes (2026-12-05: they are
+            // persisted defaults edited in Settings); the estimate card
+            // below is the only per-run readout, so it alone stays
+            // normal-mode only.
+            Text(
                     text = uiText("测哪些代理", "Which proxies", "Какие прокси"),
                 color = TextPrimary,
                 fontSize = TypeScale.Body,
@@ -385,18 +426,36 @@ internal fun NodesSpeedTestDialog(
                     "top20" to uiText("最快 20 个", "Fastest 20", "Быстрые: 20"),
                     "all" to uiText("全部", "All", "Все"),
                 ),
-                selected = effectiveScope,
+                // Settings mode edits a stored default, so no tier is
+                // ever disabled there and the raw selection is shown.
+                selected = if (settingsMode) scope else effectiveScope,
                 onSelect = { scope = it },
                 // T2-5: Meta (13sp) like the size group above — "最快 20 个"
                 // (~68dp) overflows its ~65dp segment at Body (15sp).
                 fontSize = TypeScale.Meta,
-                disabledOptions = buildSet {
-                    if (byLatency.size < 5) add("top5")
-                    if (byLatency.size < 10) add("top10")
-                    if (byLatency.size < 20) add("top20")
+                disabledOptions = if (settingsMode) {
+                    emptySet()
+                } else {
+                    buildSet {
+                        if (byLatency.size < 5) add("top5")
+                        if (byLatency.size < 10) add("top10")
+                        if (byLatency.size < 20) add("top20")
+                    }
                 },
             )
-            if (byLatency.size < 20) {
+            if (settingsMode) {
+                Text(
+                    text = uiText(
+                        "“最快 N 个”按延迟排名取；还没有延迟结果时，按列表顺序取前 N 个。",
+                        "“Fastest N” ranks by latency; with no latency results yet it takes the first N in list order.",
+                        "«Самые быстрые N» — по задержке; пока результатов задержки нет — первые N по списку.",
+                    ),
+                    color = TextSecondary,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                )
+            }
+            if (!settingsMode && byLatency.size < 20) {
                 Text(
                     text = if (byLatency.isEmpty()) {
                         uiText(
@@ -429,7 +488,7 @@ internal fun NodesSpeedTestDialog(
                 checked = forceRetest,
                 onToggle = { forceRetest = !forceRetest },
             )
-            if (!forceRetest && skippedCount > 0) {
+            if (!settingsMode && !forceRetest && skippedCount > 0) {
                 Text(
                     text = uiText(
                         "其中 $skippedCount 个 15 分钟内已测过，将跳过",
@@ -444,7 +503,7 @@ internal fun NodesSpeedTestDialog(
             // E3: unsupported nodes are listed separately — they never
             // reach the engine, so they must not hide inside the
             // "recently tested" skip count above.
-            if (unsupportedCount > 0) {
+            if (!settingsMode && unsupportedCount > 0) {
                 Text(
                     text = uiText(
                         "其中 $unsupportedCount 个不支持下载测速，将跳过",
@@ -457,6 +516,8 @@ internal fun NodesSpeedTestDialog(
                 )
             }
             // Live estimate card: updates as the choices change.
+            // Settings mode hides it — it describes a run, not a default.
+            if (!settingsMode) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -519,6 +580,7 @@ internal fun NodesSpeedTestDialog(
                     style = tabularNums,
                 )
             }
+            } // if (!settingsMode): estimate card
             if (onClearResults != null) {
                 if (resultsCleared) {
                     Row(
@@ -560,7 +622,6 @@ internal fun NodesSpeedTestDialog(
                     )
                 }
             }
-            } // if (!settingsMode): scope + estimate + clear-results
         }
     }
     // T2-6: the clear is global and irreversible — confirm first, and

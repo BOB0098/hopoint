@@ -1,0 +1,78 @@
+name: Unit tests
+
+# Runs the unit-test suite (including Paparazzi screenshot verification)
+# on every pull request and on pushes to the main branch — the gap the
+# APK build workflows never covered (they only assemble the release APK).
+# Public repository: standard runners are free.
+on:
+  pull_request:
+  push:
+    branches:
+      - hopoint
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Configure preinstalled Android SDK
+        # Same approach as build-apk.yml: ubuntu-latest already ships the
+        # Android SDK; do NOT use android-actions/setup-android@v3 (it runs
+        # the removed `sdkmanager tools` package).
+        run: |
+          SDK=/usr/local/lib/android/sdk
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Accept licenses and install SDK platform and build tools
+        # AGP 9 compileSdk is release(37) with minorApiLevel = 1, which maps
+        # to the PREVIEW package "platforms;android-37.1"; preview packages
+        # require --channel=1.
+        run: |
+          SDK=/usr/local/lib/android/sdk
+          SM=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          yes | "$SM" --licenses > /dev/null || true
+          "$SM" --channel=1 --install "platforms;android-37.1"
+          "$SM" --install "platform-tools" "build-tools;37.0.0"
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Run unit tests (incl. Paparazzi verification)
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
+
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-reports
+          path: |
+            app/build/reports/tests
+            app/build/test-results
+            app/build/paparazzi
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+
+      - name: Run go-core differential tests
+        working-directory: go-core
+        run: go test ./...
