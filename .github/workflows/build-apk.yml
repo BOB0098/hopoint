@@ -1,0 +1,102 @@
+name: Build release APK
+
+# One-tap release APK build. Produces an installable, R8-shrunk, signed APK
+# using a freshly generated temporary key. For local/CI verification only:
+# the official release key lives in an uncommitted keystore.properties and is
+# NOT available here. See docs/RELEASE.md for the signing model.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - fix/cleanup-perf-size-review
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Configure preinstalled Android SDK
+        # ubuntu-latest already ships the Android SDK under /usr/local/lib/android/sdk.
+        # Do NOT use android-actions/setup-android@v3: it runs the removed
+        # `sdkmanager tools` package and fails on current SDK tools.
+        run: |
+          SDK=/usr/local/lib/android/sdk
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+          ls "$SDK/cmdline-tools" || true
+
+      - name: Accept licenses and install SDK platform and build tools
+        # AGP 9 compileSdk is release(37) with minorApiLevel = 1, which maps to
+        # the PREVIEW package "platforms;android-37.1" (not "platforms;android-37").
+        # Preview packages require --channel=1; stable channel cannot see them.
+        run: |
+          SDK=/usr/local/lib/android/sdk
+          SM=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          echo "sdkmanager=$SM"
+          yes | "$SM" --licenses > /dev/null || true
+          "$SM" --channel=1 --install "platforms;android-37.1"
+          "$SM" --install "platform-tools" "build-tools;37.0.0"
+          echo "=== installed platform 37 / build-tools 37 ==="
+          "$SM" --list_installed | grep -E "platforms;android-37|build-tools;37" || true
+
+      - name: Generate temporary release signing key
+        # A throwaway key so assembleRelease emits a fully signed, installable
+        # APK. NOT the official signing identity — see docs/RELEASE.md.
+        run: |
+          keytool -genkeypair -v \
+            -keystore hopoint-temp.jks \
+            -alias hopoint \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass hopoint123 -keypass hopoint123 \
+            -dname "CN=Hopoint CI, OU=CI, O=Hopoint, L=NA, ST=NA, C=CN" > /dev/null
+          cat > keystore.properties <<'EOF'
+          storeFile=hopoint-temp.jks
+          storePassword=hopoint123
+          keyAlias=hopoint
+          keyPassword=hopoint123
+          EOF
+          echo "Temporary keystore generated."
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Verify release config before build
+        run: |
+          echo "JDK: $(java -version 2>&1 | head -1)"
+          echo "assets:" && ls -lh app/libs/libXray.aar \
+            app/src/main/assets/xray/arm64-v8a/geoip.dat \
+            app/src/main/jniLibs/arm64-v8a/libtailscalebridge.so
+
+      - name: Build signed release APK
+        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Stage APK with release filename
+        run: |
+          set -e
+          APK=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
+          test -n "$APK" || { echo "No APK produced"; exit 1; }
+          mkdir -p dist
+          cp "$APK" dist/Hopoint-1.0.1-arm64.apk
+          sha256sum dist/Hopoint-1.0.1-arm64.apk | tee dist/SHA256SUMS.txt
+          ls -lh dist/
+
+      - name: Upload signed APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Hopoint-1.0.1-arm64
+          path: |
+            dist/Hopoint-1.0.1-arm64.apk
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 30

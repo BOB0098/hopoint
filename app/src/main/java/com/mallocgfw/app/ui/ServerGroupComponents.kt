@@ -118,7 +118,7 @@ internal fun GroupChipBar(
                 end = if (canScroll) 0.dp else Spacing.XLarge,
             ),
         ) {
-            items(groups, key = { it.id }) { group ->
+            items(groups, key = { it.id }, contentType = { "group" }) { group ->
                 val selected = group.id == currentGroupId
                 Box(
                     modifier = Modifier

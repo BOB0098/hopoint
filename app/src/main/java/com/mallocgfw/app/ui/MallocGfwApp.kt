@@ -64,6 +64,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.collectAsState
@@ -100,6 +101,7 @@ import com.mallocgfw.app.model.PersistedAppState
 import com.mallocgfw.app.model.ProxyMode
 import com.mallocgfw.app.model.RuleRefreshResult
 import com.mallocgfw.app.model.RuleSourceItem
+import com.mallocgfw.app.model.RuleSourceDetailSummary
 import com.mallocgfw.app.model.RuleSourceKind
 import com.mallocgfw.app.model.RuleSourceManager
 import com.mallocgfw.app.model.RuleSourceStatus
@@ -3869,9 +3871,17 @@ fun MallocGfwApp(
     val selectedStreamingService = StreamingMediaManager.serviceById(selectedStreamingServiceId)
     val mediaRoutingDefaultServer = activeServer ?: selectedServer
     val selectedRuleSource = ruleSources.firstOrNull { it.id == selectedRuleSourceId } ?: ruleSources.firstOrNull()
-    val ruleDetailSummary by remember(selectedRuleSource, ruleSources.size) {
-        derivedStateOf {
-            selectedRuleSource?.let { RuleSourceManager.loadDetailSummary(context, it) }
+    // Reading a compiled rule file is disk IO plus JSON parsing (and can
+    // recompile a local text source). derivedStateOf would run that on the main
+    // thread during composition; move it to IO and publish the result as state.
+    val ruleDetailSummary by produceState<RuleSourceDetailSummary?>(null, selectedRuleSource, ruleSources.size) {
+        val source = selectedRuleSource
+        value = if (source == null) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                RuleSourceManager.loadDetailSummary(context, source)
+            }
         }
     }
     val needsServerSections = screen == AppScreen.Servers || screen == AppScreen.NodeDetail

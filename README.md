@@ -67,8 +67,8 @@
 
 ## 从源码构建
 
-需要 JDK 17 与 Android SDK（compileSdk 37.1、targetSdk 35、minSdk 26）。
-Gradle Wrapper 已内置。
+需要 JDK 21 与 Android SDK（compileSdk 37.1、targetSdk 35、minSdk 26）。
+Paparazzi 截图测试插件要求 JVM 21+，用 JDK 17 会在配置阶段失败。Gradle Wrapper 已内置。
 
 ```bash
 ./gradlew :app:testDebugUnitTest    # 299 个用例
@@ -85,6 +85,19 @@ keyPassword=…
 ```
 
 没有签名配置时用 Debug 构建。产物在 `app/build/outputs/apk/{debug,release}/`。
+
+### 用 GitHub Actions 构建可安装包
+
+没有本地 Android SDK 也能出包：仓库带了 [构建工作流](.github/workflows/build-apk.yml)。
+
+1. 打开 [Actions → Build release APK](../../actions/workflows/build-apk.yml)，点 **Run workflow**；
+   向 `fix/cleanup-perf-size-review` 分支 push 也会自动触发。
+2. 工作流会安装 SDK 37、用一把**临时生成的密钥**签名，跑 `assembleRelease`（R8 + 资源压缩）。
+3. 构建结束后，从本次 run 的 **Artifacts** 下载 `Hopoint-1.0.1-arm64`。
+
+> 这个包用临时密钥签名，**仅供体验与验证**：它和正式版签名不同，无法覆盖安装正式版，
+> 需要先卸载。正式发布包仍须用仓库根目录的 `keystore.properties`（正式 keystore）构建，
+> 见 [docs/RELEASE.md](docs/RELEASE.md)。`SHA256SUMS.txt` 在 Artifacts 里一并给出。
 
 `go-core/` 是一份独立的 Go 实现，把「节点字段 → Xray 出站 JSON」重写了一遍，
 用 31 个夹具与 Kotlin 侧做差分校验。它不在 APK 里，只作为可执行的规格存在：

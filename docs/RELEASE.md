@@ -34,6 +34,19 @@ keyPassword=…
 
 没有该文件时 `assembleRelease` 产出的是未签名 APK，装不上，只能用于验证 R8 是否通过。
 
+### CI 体验包（临时签名）
+
+[`.github/workflows/build-apk.yml`](../.github/workflows/build-apk.yml) 在没有正式 keystore 的环境下
+用 `keytool` 现场生成一把临时密钥，写入临时 `keystore.properties`，再跑 `assembleRelease`。
+产出的 APK 签名完整（v1/v2/v3）、经过 R8 与资源压缩，形态与发布包一致，可以从 Actions 的
+Artifacts 下载安装。
+
+它的定位是**体验与验证**，不是发布：
+
+- 临时密钥每次构建都不同，也不保存；正式版必须用仓库根目录那份长期 keystore。
+- 因签名不同，体验包**不能覆盖安装**正式版（反之亦然），切换需先卸载。
+- 体验包不会用于 GitHub Release；发布流程仍走下面的检查清单与正式签名。
+
 > 1.0.0 的签名与 0.9.x **不同**（不同 applicationId 无法覆盖安装，签名是否相同都不影响），
 > 但此后所有版本必须沿用同一份 keystore，否则用户无法覆盖升级。
 
