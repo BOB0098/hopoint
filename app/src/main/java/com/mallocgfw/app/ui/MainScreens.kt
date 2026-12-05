@@ -41,7 +41,6 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Star
@@ -151,11 +150,10 @@ internal fun HomeScreen(
     latencyProvisional: Boolean = false,
     onToggleConnection: () -> Unit,
     onRetestLatency: () -> Unit,
-    // F5: connection-health sheet — "use the fastest" goes through the
-    // same select + connect path as tapping a row on the nodes page;
-    // retest reuses the latency test. Null until wired at the call site.
+    // F5: "use the fastest" goes through the same select + connect path
+    // as tapping a row on the nodes page. Null until wired at the call
+    // site.
     onSwitchToFastest: ((String) -> Unit)? = null,
-    onRetestNode: ((String) -> Unit)? = null,
     onOpenNodeDetail: () -> Unit,
     onOpenStats: () -> Unit = {},
     onOpenImport: () -> Unit,
@@ -204,7 +202,6 @@ internal fun HomeScreen(
     var appSettings by AppStateField({ it.settings }) { s, v -> s.copy(settings = v) }
     var showQuickSettings by rememberSaveable { mutableStateOf(false) }
     var showSmartRouting by rememberSaveable { mutableStateOf(false) }
-    var showConnectionHealth by rememberSaveable { mutableStateOf(false) }
     // A4: fastest by the same aperture pickBeforeConnect uses (fresh,
     // stable, in the pool, runnable, unhidden) — not the raw lowest
     // latencyMs, which could be days old or belong to a node the pool
@@ -331,7 +328,6 @@ internal fun HomeScreen(
                     onSwitchToFastest = onSwitchToFastest,
                     onOpenImport = onOpenImport,
                     onOpenDetail = onOpenNodeDetail,
-                    onOpenConnectionHealth = { showConnectionHealth = true },
                     sharedTransitionScope = sharedTransitionScope,
                     animatedVisibilityScope = animatedVisibilityScope,
                     sharedKeyPrefix = sharedKeyPrefix,
@@ -435,22 +431,6 @@ internal fun HomeScreen(
                 onOpenRules()
             },
             onDismiss = { showSmartRouting = false },
-        )
-    }
-    if (showConnectionHealth) {
-        ConnectionHealthSheet(
-            currentServer = currentServer,
-            fastestServer = fastestServer,
-            connectionStatus = connectionStatus,
-            activeServerId = vpnSnapshot.activeServerId,
-            latencyTesting = latencyTesting,
-            onRetestCurrent = onRetestLatency,
-            onRetestNode = { id -> onRetestNode?.invoke(id) },
-            onSwitchToFastest = { id ->
-                showConnectionHealth = false
-                onSwitchToFastest?.invoke(id)
-            },
-            onDismiss = { showConnectionHealth = false },
         )
     }
 }
@@ -1322,9 +1302,6 @@ private fun CurrentNodeCard(
     onSwitchToFastest: ((String) -> Unit)? = null,
     onOpenImport: () -> Unit,
     onOpenDetail: () -> Unit,
-    // F5: connection-health entry (Hiddify's connection_health_sheet).
-    // Null until the call site wires it.
-    onOpenConnectionHealth: (() -> Unit)? = null,
     // P3-A: shared-transition scopes + key prefix ("home"), null from any
     // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -1418,8 +1395,7 @@ private fun CurrentNodeCard(
         // one tap to switch to it, on the existing path
         // (onSwitchToFastest → connectOrSwitchServer). The row only
         // mounts when all of it holds, so it takes no space on a normal
-        // day. The "failed" test is the same one the connection-health
-        // sheet uses; the same offer lives there too. A4: both sides must
+        // day. A4: both sides must
         // be fresh — fastestServer is already filtered to fresh results,
         // and the failure here must be inside the same window, so a
         // days-old failure can't raise the offer.
@@ -1434,15 +1410,6 @@ private fun CurrentNodeCard(
                 subtitle = fastestServer.name,
                 icon = Icons.Rounded.Bolt,
                 onClick = { onSwitchToFastest(fastestServer.id) },
-            )
-        }
-        if (onOpenConnectionHealth != null) {
-            GroupDivider(startIndent = Spacing.XLarge)
-            ListRow(
-                title = uiText("连接健康", "Connection health", "Состояние подключения"),
-                subtitle = uiText("当前 vs 最快", "Current vs fastest", "Текущий и самый быстрый"),
-                icon = Icons.Rounded.Favorite,
-                onClick = onOpenConnectionHealth,
             )
         }
     }

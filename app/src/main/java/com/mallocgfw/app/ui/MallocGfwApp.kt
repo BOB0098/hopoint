@@ -4059,16 +4059,12 @@ fun MallocGfwApp(
                             // must NOT pause "switch when better" (A5).
                             // The home card row only mounts while
                             // auto-select is off (where the pause is a
-                            // no-op anyway); the health sheet shows the
-                            // same offer while auto-select is on, and one
-                            // tap there used to pause "switch when
-                            // better" indefinitely. Tapping a node row or
+                            // no-op anyway). Tapping a node row or
                             // the detail page's connect button still
                             // pauses — those are real manual picks.
                             onSwitchToFastest = { id ->
                                 servers.firstOrNull { it.id == id }?.let { connectOrSwitchServer(it, navigateHomeAfterStart = true) }
                             },
-                            onRetestNode = ::testServerLatency,
                             onOpenStats = { navigateSecondary(AppScreen.Stats) },
                             onOpenImport = { goToMain(MainTab.Import) },
                             // W3 simplify/home: mode changes go through
