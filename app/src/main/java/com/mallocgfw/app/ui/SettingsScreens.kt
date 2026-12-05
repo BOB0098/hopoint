@@ -754,15 +754,12 @@ internal fun GeneralSettingsScreen(
     onOpenAutoSelect: () -> Unit = {},
     onOpenSystemVpnSettings: () -> Unit = {},
     onDelayTestChange: (String, Int) -> Unit = { _, _ -> },
-    /** Settings reorg: canonical home for the two auto-connect switches that used to live only in the Home quick-settings sheet (same value, two entries). */
-    onAutoReconnectChange: (Boolean) -> Unit = {},
+    /** Settings reorg: canonical home for the auto-connect switch that used to live only in the Home quick-settings sheet (same value, two entries). Auto-reconnect left the UI in the 2026-12-06 settings subtraction (#2, baked on). */
     onAutoConnectChange: (Boolean) -> Unit = {},
     /** G1: opens the speed-test dialog (B track's settingsMode; the coordinator wires it at merge — this call must not depend on that parameter existing). */
     onOpenSpeedTest: () -> Unit = {},
     /** 2026-12-05: the hide-timeout-nodes switch moved here from the Nodes top bar, into the Speed test group next to the test defaults. */
     onHideTimeoutChange: (Boolean) -> Unit = {},
-    /** G5: background test interval slider (writes settings.monitorIntervalMinutes; the scheduler is E track's). */
-    onMonitorIntervalChange: (Int) -> Unit = {},
     /** Layout audit 2026-12-05 (IA regroup): Wi-Fi auto connect/disconnect rules moved here from Advanced → Network — same family as the auto-connect toggles above. */
     onOpenWifiRules: () -> Unit = {},
     /** Layout audit 2026-12-05 (IA regroup): the quick-settings tile row moved here from Advanced → Network — it is a system integration, not a network setting. */
@@ -912,17 +909,6 @@ internal fun GeneralSettingsScreen(
                     onToggle = { onAutoConnectChange(!settings.autoConnectOnLaunch) },
                 )
                 GroupDivider(startIndent = 0.dp)
-                SettingToggleRow(
-                    title = uiText("断线自动重连", "Auto-reconnect", "Автопереподключение"),
-                    subtitle = uiText(
-                        "断开后重连上次节点。",
-                        "Reconnects to the last node after a drop.",
-                        "После обрыва подключается к последнему узлу.",
-                    ),
-                    checked = settings.autoReconnect,
-                    onToggle = { onAutoReconnectChange(!settings.autoReconnect) },
-                )
-                GroupDivider(startIndent = 0.dp)
                 // IA regroup 2026-12-05: moved from Advanced → Network.
                 // Auto connect/disconnect by Wi-Fi is connection behaviour,
                 // the same family as the two toggles above — it was the
@@ -946,9 +932,9 @@ internal fun GeneralSettingsScreen(
                     // both kinds of test live in one group.
                     title = uiText("延迟测速", "Latency test", "Проверка задержки"),
                     subtitle = uiText(
-                        "测速地址 ${delayTestHost(settings.delayTestUrl)} · 超时 ${settings.delayTestTimeoutSeconds} 秒。",
-                        "Test URL ${delayTestHost(settings.delayTestUrl)} · ${settings.delayTestTimeoutSeconds}s timeout.",
-                        "Адрес проверки ${delayTestHost(settings.delayTestUrl)} · тайм-аут ${settings.delayTestTimeoutSeconds} с.",
+                        "测速地址 ${delayTestHost(settings.delayTestUrl)}。",
+                        "Test URL ${delayTestHost(settings.delayTestUrl)}.",
+                        "Адрес проверки ${delayTestHost(settings.delayTestUrl)}.",
                     ),
                     actionText = uiText("设置", "Set up", "Настроить"),
                     onAction = { showDelayTestDialog = true },
@@ -1000,65 +986,6 @@ internal fun GeneralSettingsScreen(
                     checked = settings.hideTimeoutProxies,
                     onToggle = { onHideTimeoutChange(!settings.hideTimeoutProxies) },
                 )
-                GroupDivider(startIndent = 0.dp)
-                // G5 (Hiddify urlTestInterval slider, 1–60 min, default
-                // 10): only the slider UI — the scheduler reading
-                // settings.monitorIntervalMinutes is E track's. WorkManager
-                // periodic work cannot run more often than every 15 min, so
-                // below 15 the interval only applies while the app is in
-                // the foreground; the subtitle says so. Commits on release,
-                // not on every tick, so dragging doesn't spam persistence.
-                var monitorMinutes by rememberSaveable(settings.monitorIntervalMinutes) {
-                    mutableStateOf(settings.monitorIntervalMinutes)
-                }
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = Spacing.Large),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = uiText("后台测试间隔", "Background test interval", "Интервал фоновой проверки"),
-                            color = TextPrimary,
-                            fontSize = TypeScale.CardTitle,
-                            lineHeight = TypeScale.CardTitleLine,
-                            fontWeight = FontWeight.Medium,
-                            modifier = Modifier.weight(1f).padding(end = Spacing.Large),
-                        )
-                        Text(
-                            text = uiText("$monitorMinutes 分钟", "$monitorMinutes min", "$monitorMinutes мин"),
-                            color = Primary,
-                            fontSize = TypeScale.CardTitle,
-                            lineHeight = TypeScale.CardTitleLine,
-                            fontWeight = FontWeight.SemiBold,
-                            style = tabularNums,
-                        )
-                    }
-                    Text(
-                        text = uiText(
-                            "后台每 $monitorMinutes 分钟重测一轮延迟；不到 15 分钟时只在打开应用时生效。",
-                            "Re-tests latency in the background every $monitorMinutes min; below 15 min it only applies while the app is open.",
-                            "Фоновая проверка задержки каждые $monitorMinutes мин; меньше 15 мин — только при открытом приложении.",
-                        ),
-                        color = TextSecondary,
-                        fontSize = TypeScale.Body,
-                        lineHeight = TypeScale.BodyLine,
-                    )
-                    Slider(
-                        value = monitorMinutes.toFloat(),
-                        onValueChange = { monitorMinutes = it.roundToInt().coerceIn(1, 60) },
-                        valueRange = 1f..60f,
-                        steps = 58,
-                        onValueChangeFinished = { onMonitorIntervalChange(monitorMinutes) },
-                        colors = SliderDefaults.colors(
-                            thumbColor = Primary,
-                            activeTrackColor = Primary,
-                            inactiveTrackColor = Primary.copy(alpha = 0.25f),
-                        ),
-                    )
-                }
             }
         }
         item(key = "general-system") {
@@ -1147,11 +1074,12 @@ internal fun GeneralSettingsScreen(
     if (showDelayTestDialog) {
         DelayTestSettingsDialog(
             initialUrl = settings.delayTestUrl,
-            initialTimeoutSeconds = settings.delayTestTimeoutSeconds,
             onDismiss = { showDelayTestDialog = false },
-            onConfirm = { url, timeoutSeconds ->
+            onConfirm = { url ->
                 showDelayTestDialog = false
-                onDelayTestChange(url, timeoutSeconds)
+                // The timeout is built in now (#4); pass the stored value
+                // through unchanged so this save only moves the URL.
+                onDelayTestChange(url, settings.delayTestTimeoutSeconds)
             },
         )
     }
@@ -1210,13 +1138,11 @@ internal fun AdvancedSettingsScreen(
     /** Settings reorg: the outbound-mode picker lived only in the Home quick-settings sheet; this is its canonical home (same value, two entries). Wired by the coordinator to the current proxyMode + updateProxyMode. */
     proxyMode: ProxyMode = ProxyMode.Smart,
     onSelectProxyMode: (ProxyMode) -> Unit = {},
-    /** KeepTop moved here from the Nodes page footer (user decision 2026-12-04): the same StateOps value the footer switch wrote — no second copy. Pool size 0 means no fresh results yet. */
-    keepTopEnabled: Boolean = true,
+    /** KeepTop pool info (the switch itself was removed by the 2026-12-06 settings subtraction, #13: baked on). Pool size 0 means no fresh results yet. */
     keepTopCount: Int = 5,
     keepTopPoolSize: Int = 0,
     /** D7: the pool is only "in use" while connected — disconnected, the copy says what the next connect will use. */
     vpnConnected: Boolean = false,
-    onKeepTopEnabledChange: (Boolean) -> Unit = {},
     keepTopRetestEnabled: Boolean = false,
     onRetestKeepTop: () -> Unit = {},
 ) {
@@ -1314,18 +1240,13 @@ internal fun AdvancedSettingsScreen(
                 // StateOps value the footer switch wrote — no second copy.
                 // Only Round robin is kept (user decision 2026-12-04), so
                 // there is no strategy picker anymore.
-                SettingToggleRow(
+                SettingInfoRow(
                     title = uiText(
                         "只留最快的 $keepTopCount 个在跑",
                         "Only the fastest $keepTopCount stay running",
                         "Только $keepTopCount самых быстрых остаются в работе",
                     ),
                     subtitle = when {
-                        !keepTopEnabled -> uiText(
-                            "已关：只连当前选中的节点，不分流。",
-                            "Off: only the selected node is used, no balancing.",
-                            "Выкл.: используется только выбранный узел, без балансировки.",
-                        )
                         keepTopPoolSize >= 2 -> if (vpnConnected) uiText(
                             "正在用最快的 $keepTopPoolSize 个节点轮流分流；下次连接时按最新测速结果重新选。",
                             "Balancing across the fastest $keepTopPoolSize nodes in turn; the pool is re-picked on the next connect from the latest results.",
@@ -1352,46 +1273,46 @@ internal fun AdvancedSettingsScreen(
                             "Свежих замеров пока нет — сначала проверьте узлы; балансировка начнётся, когда будет измерено два узла.",
                         )
                     },
-                    checked = keepTopEnabled,
-                    onToggle = { onKeepTopEnabledChange(!keepTopEnabled) },
                 )
-                if (keepTopEnabled) {
-                    GroupDivider(startIndent = 0.dp)
-                    // "重新测试": the footer's retest path — a batch latency
-                    // run over all subscription nodes (forceRetest, so the
-                    // S8 15-minute skip does not swallow it). The pool is
-                    // rebuilt on the next connect from these results.
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(ButtonHeight.Small)
-                            .clip(Radius.PillShape)
-                            .background(if (keepTopRetestEnabled) SurfaceHigh else ControlSurfaceColor)
-                            .then(if (keepTopRetestEnabled) Modifier.clickable(onClick = onRetestKeepTop) else Modifier)
-                            .padding(horizontal = Spacing.Large),
-                        contentAlignment = Alignment.Center,
+                // Settings subtraction #13: KeepTop is baked on, so the
+                // retest action that used to sit under the switch is
+                // always shown.
+                GroupDivider(startIndent = 0.dp)
+                // "重新测试": the footer's retest path — a batch latency
+                // run over all subscription nodes (forceRetest, so the
+                // S8 15-minute skip does not swallow it). The pool is
+                // rebuilt on the next connect from these results.
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(ButtonHeight.Small)
+                        .clip(Radius.PillShape)
+                        .background(if (keepTopRetestEnabled) SurfaceHigh else ControlSurfaceColor)
+                        .then(if (keepTopRetestEnabled) Modifier.clickable(onClick = onRetestKeepTop) else Modifier)
+                        .padding(horizontal = Spacing.Large),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.TightGap),
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(Spacing.TightGap),
-                        ) {
-                            Icon(
-                                Icons.Rounded.Sync,
-                                contentDescription = null,
-                                tint = if (keepTopRetestEnabled) Primary else TextSecondary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = uiText("重新测试", "Test again", "Проверить снова"),
-                                color = if (keepTopRetestEnabled) TextPrimary else TextSecondary,
-                                fontSize = TypeScale.Body,
-                                lineHeight = TypeScale.BodyLine,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                            )
-                        }
+                        Icon(
+                            Icons.Rounded.Sync,
+                            contentDescription = null,
+                            tint = if (keepTopRetestEnabled) Primary else TextSecondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = uiText("重新测试", "Test again", "Проверить снова"),
+                            color = if (keepTopRetestEnabled) TextPrimary else TextSecondary,
+                            fontSize = TypeScale.Body,
+                            lineHeight = TypeScale.BodyLine,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                        )
                     }
                 }
+
                 GroupDivider(startIndent = 0.dp)
                 SettingActionRow(
                     title = uiText("手动节点", "Manual nodes", "Узлы вручную"),

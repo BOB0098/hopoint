@@ -28,12 +28,12 @@ import com.mallocgfw.app.ui.theme.TextSecondary
  * level is here because b4 takes it over from a1's "记录请求" switch (see
  * below).
  *
- * Log level ownership: [AppLogLevel] is the single value behind both this
- * selector and the Request Log screen's "记录请求" switch — Info and Debug
- * both record request destinations ([AppLogManager.recordsAccessLog]), so
- * the switch reads ON for either, and turning it off sets Warning. This
- * screen is the only place that can pick Debug, and the only place that
- * can pick a level without opening the Request Log screen.
+ * Log level ownership: [AppLogLevel] is the single value behind request
+ * recording — Info and Debug both record request destinations
+ * ([AppLogManager.recordsAccessLog]), Warning does not. This selector is
+ * the only entry for it: the Request Log screen's old "记录请求" switch,
+ * which wrote the same value from a second place, was removed by the
+ * 2026-12-06 settings subtraction (#14).
  */
 @Composable
 internal fun DeveloperScreen(
@@ -80,10 +80,9 @@ internal fun DeveloperScreen(
             }
         }
         item(key = "developer-log-level") {
-            // The log level is one value shared with the Request Log
-            // screen: Warning = no request recording, Info/Debug = it
-            // records. Picking a level reconnects once if connected, the
-            // same as the "记录请求" switch (see updateLogLevel).
+            // Warning = no request recording, Info/Debug = it records.
+            // Picking a level reconnects once if connected (see
+            // updateLogLevel).
             SettingsGroup(title = uiText("日志级别", "Log level", "Уровень журнала"), contentPadding = SettingsRowGroupPadding) {
                 ListRow(
                     title = "Warning",

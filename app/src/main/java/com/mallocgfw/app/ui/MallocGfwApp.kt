@@ -2086,7 +2086,7 @@ fun MallocGfwApp(
         }
         settingsMessage = when (dnsMode) {
             AppDnsMode.System -> "DNS 已切换为系统解析。"
-            AppDnsMode.Remote -> "DNS 已切换为远端 1.1.1.1。"
+            AppDnsMode.Remote -> "DNS 已切换为远端 DoH（Cloudflare）。"
             AppDnsMode.Custom -> tr("DNS 已更新为 $normalizedCustomValue。", "DNS set to $normalizedCustomValue.", "DNS изменён на $normalizedCustomValue.")
         }
         // Like MTU: the tunnel picks up DNS only when it starts.
@@ -2101,56 +2101,6 @@ fun MallocGfwApp(
             // reconnect to) — say the change waits for the next connect
             // instead of leaving "已切换" to imply it applied.
             settingsMessage = (settingsMessage ?: "") + tr("下次连接时生效。", "Takes effect on the next connection.", "Вступит в силу при следующем подключении.")
-        }
-    }
-
-    /** F2 KeepTop switch: the tunnel only picks it up on start, so a running VPN reconnects. Only Round robin is kept (user decision 2026-12-04), so there is no strategy to pass anymore. */
-    fun updateKeepTop(enabled: Boolean) {
-        if (enabled == appSettings.keepTopEnabled) return
-        AppController.edit {
-            StateOps.setKeepTopEnabled(it, enabled)
-        }
-        settingsMessage = if (enabled) {
-            tr(
-                "已开启：连接时用最快的 ${appSettings.keepTopCount} 个节点轮流分流。",
-                "On: the next connect balances across the fastest ${appSettings.keepTopCount} nodes in turn.",
-                "Вкл.: при следующем подключении трафик распределяется по ${appSettings.keepTopCount} самым быстрым узлам по очереди.",
-            )
-        } else {
-            tr("已关闭：只连当前选中的节点。", "Off: only the selected node is used.", "Выкл.: используется только выбранный узел.")
-        }
-        // Like DNS: a running tunnel rebuilds its config only on start.
-        val activeServer = resolveServerForSettingsReconnect()
-        if (connectionStatus == ConnectionStatus.Connected && activeServer != null) {
-            reconnectVpnForSettingsChange(
-                server = activeServer,
-                message = tr("KeepTop 已更新，正在重连 VPN…", "KeepTop updated. Reconnecting VPN…", "KeepTop обновлён. Переподключение VPN…"),
-            )
-        } else {
-            // D8: same as DNS — the change is saved, it applies on the next connect.
-            settingsMessage = (settingsMessage ?: "") + tr("下次连接时生效。", "Takes effect on the next connection.", "Вступит в силу при следующем подключении.")
-        }
-    }
-
-    /** Where unmatched traffic goes in rule mode; reconnects a running VPN so it applies. */
-    fun updateFallbackDirect(direct: Boolean) {
-        if (direct == appSettings.fallbackDirect) return
-        AppController.edit { StateOps.setFallbackDirect(it, direct) }
-        val state = if (direct) {
-            tr("其余流量已改为直连", "Everything else now goes direct", "Остальной трафик теперь напрямую")
-        } else {
-            tr("其余流量已改为走代理", "Everything else now uses the proxy", "Остальной трафик теперь через прокси")
-        }
-        val activeServer = resolveServerForSettingsReconnect()
-        if (connectionStatus == ConnectionStatus.Connected && activeServer != null) {
-            reconnectVpnForSettingsChange(
-                server = activeServer,
-                message = tr("$state，正在重连 VPN…", "$state. Reconnecting VPN…", "$state. Переподключение VPN…"),
-            )
-        } else {
-            // D8: disconnected, this change used to show nothing at all —
-            // say what happened and when it applies.
-            runtimeMessage = tr("$state，下次连接时生效。", "$state. Takes effect on the next connection.", "$state. Вступит в силу при следующем подключении.")
         }
     }
 
@@ -2229,45 +2179,6 @@ fun MallocGfwApp(
     }
 
     /**
-     * Request Log screen's recording switch: Info writes the Xray access
-     * log (the screen's only source), Warning turns it back off. The
-     * access-log path is baked into the Xray config at core start, so a
-     * connected VPN reconnects once for the change to take effect.
-     */
-    fun updateAccessLogging(enabled: Boolean) {
-        val target = if (enabled) AppLogLevel.Info else AppLogLevel.Warning
-        if (appSettings.logLevel == target) return
-        AppController.edit { StateOps.setLogLevel(it, target) }
-        if (connectionStatus == ConnectionStatus.Connected || VpnServiceController.isRunning()) {
-            val server = resolveServerForSettingsReconnect()
-            if (server != null) {
-                reconnectVpnForSettingsChange(
-                    server,
-                    tr(
-                        "请求记录已${if (enabled) "开启" else "关闭"}，正在重连 VPN…",
-                        "Request logging ${if (enabled) "on" else "off"}. Reconnecting VPN…",
-                        "Журнал запросов ${if (enabled) "включён" else "выключен"}. Переподключение VPN…",
-                    ),
-                )
-            } else {
-                // D8: connected, but nothing left to reconnect to — the
-                // old `?.let` silently did nothing here.
-                runtimeMessage = tr(
-                    "请求记录已${if (enabled) "开启" else "关闭"}，下次连接时生效。",
-                    "Request logging ${if (enabled) "on" else "off"}. Takes effect on the next connection.",
-                    "Журнал запросов ${if (enabled) "включён" else "выключен"}. Вступит в силу при следующем подключении.",
-                )
-            }
-        } else {
-            runtimeMessage = tr(
-                "请求记录已${if (enabled) "开启" else "关闭"}，下次连接时生效。",
-                "Request logging ${if (enabled) "on" else "off"}. Takes effect on the next connection.",
-                "Журнал запросов ${if (enabled) "включён" else "выключен"}. Вступит в силу при следующем подключении.",
-            )
-        }
-    }
-
-    /**
      * b4: the About hero's five taps land here. Enabling is one-way from
      * the gesture — switching off lives on the Developer screen, where
      * the user can see what the mode does.
@@ -2283,12 +2194,11 @@ fun MallocGfwApp(
     }
 
     /**
-     * b4: the Developer screen's log-level selector. Same reconnect rule
-     * as updateAccessLogging — the level is baked into the Xray config at
-     * core start, so a connected VPN reconnects once for the change to
-     * take effect. This is the single owner of the level: the Request Log
-     * screen's "记录请求" switch only flips Info/Warning on the same
-     * value, and reads ON for Info or Debug.
+     * b4: the Developer screen's log-level selector — the single owner of
+     * the level since the settings subtraction (#14) removed the Request
+     * Log screen's "记录请求" switch. The level is baked into the Xray
+     * config at core start, so a connected VPN reconnects once for the
+     * change to take effect.
      */
     fun updateLogLevel(level: AppLogLevel) {
         if (appSettings.logLevel == level) return
@@ -4188,7 +4098,6 @@ fun MallocGfwApp(
                             onChange = ::updateAutoSelect,
                             onToggle = ::toggleAutoSelect,
                             onCheckNow = ::autoSelectCheckNow,
-                            onOpenSpeedTestOptions = { showSpeedTestOptions = true },
                         )
                         }
 
@@ -4208,8 +4117,6 @@ fun MallocGfwApp(
                             onToggleEnabled = ::toggleRuleSourceEnabled,
                             onOpenCustomRules = { navigateSecondary(AppScreen.CustomRules) },
                             onOpenDefaultRules = { navigateSecondary(AppScreen.DefaultRules) },
-                            fallbackDirect = appSettings.fallbackDirect,
-                            onFallbackDirectChange = ::updateFallbackDirect,
                             ruleAnalysisInFlight = ruleAnalysisInFlight,
                             ruleAnalysisShowing = ruleAnalysisReport != null,
                             perAppEnabled = proxyMode == ProxyMode.PerApp,
@@ -4560,19 +4467,9 @@ fun MallocGfwApp(
                             onOpenWifiRules = { navigateSecondary(AppScreen.WifiRules) },
                             onAddQuickSettingsTile = ::requestQuickSettingsTile,
                             onDelayTestChange = ::updateDelayTestSettings,
-                            onAutoReconnectChange = { enabled -> AppController.edit { StateOps.setAutoReconnect(it, enabled) } },
                             onAutoConnectChange = { enabled -> AppController.edit { StateOps.setAutoConnectOnLaunch(it, enabled) } },
                             onOpenSpeedTest = { showSettingsSpeedTestDialog = true },
                             onHideTimeoutChange = { hide -> AppController.edit { StateOps.setHideTimeoutProxies(it, hide) } },
-                            onMonitorIntervalChange = { minutes ->
-                                // setMonitorInterval is fail-closed (null
-                                // out of 1..60); the slider only produces
-                                // 1..60, so this branch is unreachable in
-                                // practice — kept for honesty.
-                                if (AppController.edit { StateOps.setMonitorInterval(it, minutes) } == null) {
-                                    settingsMessage = tr("间隔不对：请选 1–60 分钟。", "Bad interval: pick 1–60 minutes.", "Неверный интервал: выберите 1–60 мин.")
-                                }
-                            },
                             scrollToItemKey = settingsGeneralScrollTarget,
                             onScrollTargetConsumed = { settingsGeneralScrollTarget = null },
                         )
@@ -4620,11 +4517,9 @@ fun MallocGfwApp(
                             // value the footer switch wrote — no second
                             // copy. updateKeepTop reconnects a running VPN
                             // so the new pool applies at once.
-                            keepTopEnabled = appSettings.keepTopEnabled,
                             keepTopCount = appSettings.keepTopCount,
                             keepTopPoolSize = keepTopPoolSize,
                             vpnConnected = connectionStatus == ConnectionStatus.Connected,
-                            onKeepTopEnabledChange = { enabled -> updateKeepTop(enabled) },
                             // Retest is the footer's path: a batch latency
                             // run over all subscription nodes (forceRetest,
                             // so the S8 15-minute skip does not swallow it);
@@ -4663,9 +4558,9 @@ fun MallocGfwApp(
                         )
 
                         // b4: Developer screen — the mode switch and the log
-                        // level selector. The level is the same single value
-                        // the Request Log screen's "记录请求" switch writes;
-                        // see updateLogLevel for the reconnect behaviour.
+                        // level selector, the level's only entry since the
+                        // settings subtraction (#14); see updateLogLevel
+                        // for the reconnect behaviour.
                         AppScreen.Developer -> DeveloperScreen(
                             padding = padding,
                             developerMode = appSettings.developerMode,
@@ -4713,15 +4608,6 @@ fun MallocGfwApp(
                             },
                             onAuthKeyChange = { authKey ->
                                 appSettings = appSettings.copy(tailscaleAuthKey = authKey)
-                            },
-                            onControlUrlChange = { url ->
-                                appSettings = appSettings.copy(tailscaleControlUrl = url)
-                            },
-                            onAlwaysDerpChange = { enabled ->
-                                restartTailscaleForSettings(
-                                    appSettings.copy(tailscaleAlwaysUseDerp = enabled),
-                                    if (enabled) "已启用始终使用 DERP。" else "已允许 Tailscale 尝试直连 UDP。",
-                                )
                             },
                             onConnect = ::connectTailscale,
                             onRefresh = {
@@ -4859,7 +4745,6 @@ fun MallocGfwApp(
                             connectionStatus = connectionStatus,
                             accessLoggingEnabled = AppLogManager.recordsAccessLog(appSettings.logLevel),
                             onBack = ::onBack,
-                            onToggleRecording = ::updateAccessLogging,
                         )
 
                         AppScreen.LocalNodeBuilder -> LocalNodeBuilderScreen(

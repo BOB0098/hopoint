@@ -99,6 +99,8 @@ data class LocalNodeDraft(
     val realityPublicKey: String = "",
     val realityShortId: String = "",
     val realitySpiderX: String = "",
+    /** REALITY post-quantum (ML-KEM768) verify key: share-link `pqv`, Xray JSON `mldsa65Verify`. */
+    val realityMldsa65Verify: String = "",
     /** mKCP packet header disguise (none, srtp, utp, wechat-video, dtls, wireguard, dns). */
     val kcpHeaderType: String = "none",
     val kcpSeed: String = "",
@@ -130,6 +132,8 @@ data class LocalNodeDraft(
 )
 
 object ManualNodeFactory {
+    /** uTLS fingerprint written for REALITY nodes whose link/draft carries no fp (U4). */
+    const val DEFAULT_REALITY_FINGERPRINT = "chrome"
     private const val GRPC_CLIENT_USER_AGENT = "Shadowrocket/2.2.62"
     private val supportedShareLinkPrefixes = listOf(
         "vless://",
@@ -863,6 +867,7 @@ object ManualNodeFactory {
             realityPublicKey = realitySettings?.optString("publicKey").orEmpty(),
             realityShortId = realitySettings?.optString("shortId").orEmpty(),
             realitySpiderX = realitySettings?.optString("spiderX").orEmpty(),
+            realityMldsa65Verify = realitySettings?.optString("mldsa65Verify").orEmpty(),
             kcpHeaderType = streamSettings?.optJSONObject("kcpSettings")?.optJSONObject("header")?.optString("type")
                 ?.ifBlank { null } ?: "none",
             kcpSeed = streamSettings?.optJSONObject("kcpSettings")?.optString("seed").orEmpty(),
@@ -1354,7 +1359,12 @@ object ManualNodeFactory {
                     "realitySettings",
                     JSONObject().apply {
                         put("serverName", draft.serverName.trim())
-                        draft.fingerprint.trim().takeIf { it.isNotBlank() }?.let { put("fingerprint", it) }
+                        // U4: an explicit fp is never touched; an empty one
+                        // converges on the codebase's majority default so a
+                        // REALITY node generates the same fingerprint on
+                        // every path (the Clash conversions already force
+                        // "chrome" for REALITY, see ProxyFormats).
+                        put("fingerprint", draft.fingerprint.trim().ifBlank { DEFAULT_REALITY_FINGERPRINT })
                         if (draft.transport == LocalNodeTransport.GRPC) {
                             put(
                                 "alpn",
@@ -1371,6 +1381,7 @@ object ManualNodeFactory {
                         put("publicKey", draft.realityPublicKey.trim())
                         draft.realityShortId.trim().takeIf { it.isNotBlank() }?.let { put("shortId", it) }
                         draft.realitySpiderX.trim().takeIf { it.isNotBlank() }?.let { put("spiderX", it) }
+                        draft.realityMldsa65Verify.trim().takeIf { it.isNotBlank() }?.let { put("mldsa65Verify", it) }
                     },
                 )
             }
@@ -1465,6 +1476,7 @@ object ManualNodeFactory {
             realityPublicKey = query["pbk"].orEmpty(),
             realityShortId = query["sid"].orEmpty(),
             realitySpiderX = query["spx"].orEmpty(),
+            realityMldsa65Verify = query["pqv"].orEmpty(),
             kcpHeaderType = query["headerType"]?.ifBlank { null } ?: "none",
             kcpSeed = query["seed"] ?: query["path"].orEmpty().takeIf { query["type"].equals("kcp", ignoreCase = true) }.orEmpty(),
         )

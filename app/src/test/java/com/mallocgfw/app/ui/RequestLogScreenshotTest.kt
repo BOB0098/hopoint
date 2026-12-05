@@ -59,7 +59,6 @@ class RequestLogScreenshotTest {
                     connectionStatus = ConnectionStatus.Connected,
                     accessLoggingEnabled = true,
                     onBack = {},
-                    onToggleRecording = {},
                     onRefresh = {},
                     onClear = {},
                 )
@@ -78,7 +77,6 @@ class RequestLogScreenshotTest {
                     connectionStatus = ConnectionStatus.Connected,
                     accessLoggingEnabled = true,
                     onBack = {},
-                    onToggleRecording = {},
                     onRefresh = {},
                     onClear = {},
                 )
@@ -96,7 +94,6 @@ class RequestLogScreenshotTest {
                     connectionStatus = ConnectionStatus.Disconnected,
                     accessLoggingEnabled = false,
                     onBack = {},
-                    onToggleRecording = {},
                     onRefresh = {},
                     onClear = {},
                 )

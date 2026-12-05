@@ -143,7 +143,7 @@ internal fun proxyModeText(mode: ProxyMode): String {
 internal fun AppSettings.dnsSummary(): String {
     return when (dnsMode) {
         AppDnsMode.System -> "系统 DNS"
-        AppDnsMode.Remote -> "远端 DNS 1.1.1.1"
+        AppDnsMode.Remote -> "远端 DNS（Cloudflare DoH）"
         AppDnsMode.Custom -> com.mallocgfw.app.model.DnsInput.encryptedOf(customDnsValue)
             ?.let { "${it.label} · ${it.host}" }
             ?: customDnsValue.ifBlank { "手动输入" }

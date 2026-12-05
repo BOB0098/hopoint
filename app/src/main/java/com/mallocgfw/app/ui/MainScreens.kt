@@ -421,12 +421,8 @@ internal fun HomeScreen(
     if (showQuickSettings) {
         HomeQuickSettingsSheet(
             proxyMode = proxyMode,
-            autoReconnect = appSettings.autoReconnect,
             autoConnectOnLaunch = appSettings.autoConnectOnLaunch,
             onSelectProxyMode = onSelectProxyMode,
-            onAutoReconnectChange = { enabled ->
-                appSettings = appSettings.copy(autoReconnect = enabled)
-            },
             onAutoConnectChange = { enabled ->
                 appSettings = appSettings.copy(autoConnectOnLaunch = enabled)
             },
@@ -1277,10 +1273,8 @@ private fun HomeQuickSettingsLabel(onClick: () -> Unit) {
 @Composable
 private fun HomeQuickSettingsSheet(
     proxyMode: ProxyMode,
-    autoReconnect: Boolean,
     autoConnectOnLaunch: Boolean,
     onSelectProxyMode: (ProxyMode) -> Unit,
-    onAutoReconnectChange: (Boolean) -> Unit,
     onAutoConnectChange: (Boolean) -> Unit,
     onOpenSmartRouting: () -> Unit = {},
     onDismiss: () -> Unit,
@@ -1310,12 +1304,6 @@ private fun HomeQuickSettingsSheet(
         onSelect = onSelectProxyMode,
         footer = {
             GroupDivider()
-            SettingToggleRow(
-                title = "断线自动重连",
-                subtitle = "断开后重连上次节点。",
-                checked = autoReconnect,
-                onToggle = { onAutoReconnectChange(!autoReconnect) },
-            )
             SettingToggleRow(
                 title = "启动后自动连接",
                 subtitle = "开机或更新后恢复上次线路。",

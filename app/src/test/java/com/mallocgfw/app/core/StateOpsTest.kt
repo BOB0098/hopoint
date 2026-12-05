@@ -684,9 +684,10 @@ class StateOpsTest {
         assertNull(StateOps.setDelayTest(s, "", 4))
         assertNull(StateOps.setDelayTest(s, "https://example.com/generate_204", 0))
         assertNull(StateOps.setDelayTest(s, "https://example.com/generate_204", 16))
-        // Defaults are the old hardcoded probe values.
+        // Defaults are the built-in probe values (timeout 5 s since the
+        // 2026-12-06 settings subtraction, #4).
         assertEquals("http://www.gstatic.com/generate_204", s.settings.delayTestUrl)
-        assertEquals(4, s.settings.delayTestTimeoutSeconds)
+        assertEquals(5, s.settings.delayTestTimeoutSeconds)
     }
 
     @Test

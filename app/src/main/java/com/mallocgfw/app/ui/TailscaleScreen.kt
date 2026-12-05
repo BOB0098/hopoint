@@ -33,7 +33,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.mallocgfw.app.model.AppSettings
-import com.mallocgfw.app.model.DEFAULT_TAILSCALE_CONTROL_URL
 import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.Success
 import com.mallocgfw.app.ui.theme.TextSecondary
@@ -49,8 +48,6 @@ internal fun TailscaleScreen(
     onBack: () -> Unit,
     onEnabledChange: (Boolean) -> Unit,
     onAuthKeyChange: (String) -> Unit,
-    onControlUrlChange: (String) -> Unit,
-    onAlwaysDerpChange: (Boolean) -> Unit,
     onConnect: (String) -> Unit,
     onRefresh: () -> Unit,
     onSubnetRoutesChange: (List<String>) -> Unit,
@@ -62,12 +59,6 @@ internal fun TailscaleScreen(
     // key — a destructive, one-tap action until now. Confirm first, like
     // the delete-source / restore-backup / reset-settings dialogs do.
     var showLogoutConfirm by rememberSaveable { mutableStateOf(false) }
-    // Not keyed on the saved value: every keystroke is saved, and a blank value
-    // is stored as the official URL, so keying would refill the field with it
-    // as soon as the user clears it to type their own server.
-    var controlUrl by rememberSaveable {
-        mutableStateOf(settings.tailscaleControlUrl.ifBlank { DEFAULT_TAILSCALE_CONTROL_URL })
-    }
     // The auth key must not survive rotation revealed: revealAuthKey stays a
     // plain remember on purpose (4.1).
     var revealAuthKey by remember { mutableStateOf(false) }
@@ -159,22 +150,10 @@ internal fun TailscaleScreen(
                     uiText("保存在本机应用私有设置中；显示密钥时请注意周围环境。"),
                     color = TextSecondary,
                 )
-                OutlinedTextField(
-                    value = controlUrl,
-                    onValueChange = { value ->
-                        controlUrl = value
-                        onControlUrlChange(value)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text(uiText("控制服务器 URL")) },
-                    placeholder = { Text(uiText("留空使用官方 Tailscale")) },
-                    singleLine = true,
-                )
                 if (settings.tailscaleEnabled) {
                     ButtonRow(
                         primaryText = "应用设置并重新连接",
                         onPrimary = {
-                            onControlUrlChange(controlUrl.trim())
                             onConnect(authKey)
                         },
                         secondaryText = "刷新",
@@ -190,12 +169,6 @@ internal fun TailscaleScreen(
         }
         item {
             SettingsGroup(title = "连接行为", contentArrangement = Arrangement.spacedBy(Spacing.Large)) {
-                SettingToggleRow(
-                    title = "始终使用 DERP",
-                    subtitle = "禁用直连 UDP，所有 Tailnet 通信通过 DERP 中继。",
-                    checked = settings.tailscaleAlwaysUseDerp,
-                    onToggle = { onAlwaysDerpChange(!settings.tailscaleAlwaysUseDerp) },
-                )
                 SettingInfoRow(
                     title = "MagicDNS",
                     subtitle = uiText("Tailnet 设备名称（如 nas.xxx.ts.net）在 VPN 内可直接访问；其他域名的 DNS 保持原有设置。") +

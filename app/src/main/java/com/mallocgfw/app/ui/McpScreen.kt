@@ -196,11 +196,13 @@ internal fun McpScreen(
                     fontSize = TypeScale.Body,
                     lineHeight = TypeScale.BodyLine,
                 )
-                SettingActionRow(
+                // Settings subtraction #10: the port is no longer
+                // editable — it stays whatever was generated (random
+                // 40000-49999) or previously set, and is shown here and
+                // in the connection commands as information only.
+                SettingInfoRow(
                     title = uiText("端口", "Port", "Порт"),
                     subtitle = config.port.toString(),
-                    actionText = uiText("修改", "Change", "Изменить"),
-                    onAction = { editingName = McpEdit.Port.name },
                 )
                 if (config.scope == McpScope.Lan) {
                     SettingActionRow(
@@ -280,19 +282,9 @@ internal fun McpScreen(
             }
         }
         item {
-            SettingsGroup(title = uiText("闲置自动关闭", "Stop when idle", "Остановка при простое"), contentArrangement = Arrangement.spacedBy(Spacing.Large)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
-                    McpIdleTimeoutOptions.forEach { minutes ->
-                        ModeChip(
-                            text = when (minutes) {
-                                0 -> uiText("不自动关闭", "Never", "Никогда")
-                                60 -> uiText("1 小时", "1 hour", "1 час")
-                                else -> uiText("$minutes 分钟", "$minutes min", "$minutes мин")
-                            },
-                            selected = config.idleTimeoutMinutes == minutes,
-                        ) { change { it.copy(idleTimeoutMinutes = minutes) } }
-                    }
-                }
+            // Settings subtraction #11: the idle timeout is built in
+            // (60 min); only the screen-off reachability shortcut stays.
+            SettingsGroup(title = uiText("息屏保持", "Stay reachable", "Доступность"), contentArrangement = Arrangement.spacedBy(Spacing.Large)) {
                 SettingActionRow(
                     title = uiText("息屏后保持可连", "Stay reachable with the screen off", "Доступность при выключенном экране"),
                     subtitle = uiText(
@@ -377,18 +369,15 @@ internal fun McpScreen(
 
     editing?.let { edit ->
         val initial = when (edit) {
-            McpEdit.Port -> config.port.toString()
             McpEdit.IpAllowlist -> config.ipAllowlist.joinToString(", ")
             McpEdit.TailnetAllowlist -> config.tailnetAllowlist.joinToString(", ")
         }
         McpTextDialog(
             title = when (edit) {
-                McpEdit.Port -> uiText("端口", "Port", "Порт")
                 McpEdit.IpAllowlist -> uiText("IP 白名单", "IP allowlist", "Список разрешённых IP")
                 McpEdit.TailnetAllowlist -> uiText("允许的 Tailscale 用户或设备", "Allowed Tailscale users or devices", "Разрешённые пользователи или устройства Tailscale")
             },
             hint = when (edit) {
-                McpEdit.Port -> "1024 – 65535"
                 McpEdit.IpAllowlist -> uiText("用逗号分隔，例如 192.168.1.10；留空表示不限制", "Comma-separated, e.g. 192.168.1.10; empty: no limit", "Через запятую, напр. 192.168.1.10; пусто — без ограничений")
                 McpEdit.TailnetAllowlist -> uiText("登录名或设备名，用逗号分隔，例如 me@example.com, my-mac", "Login names or device names, comma-separated, e.g. me@example.com, my-mac", "Логины или имена устройств через запятую, напр. me@example.com, my-mac")
             },
@@ -397,14 +386,6 @@ internal fun McpScreen(
             onSave = { value ->
                 val list = value.split(',', ' ', '\n').map { it.trim() }.filter { it.isNotEmpty() }
                 when (edit) {
-                    McpEdit.Port -> {
-                        val port = value.trim().toIntOrNull()
-                        if (port == null || port !in 1024..65535) {
-                            showAppSnackbar(tr3("端口需要在 1024–65535 之间。", "The port must be 1024–65535.", "Порт должен быть от 1024 до 65535."))
-                            return@McpTextDialog
-                        }
-                        change { it.copy(port = port) }
-                    }
                     McpEdit.IpAllowlist -> change { it.copy(ipAllowlist = list) }
                     McpEdit.TailnetAllowlist -> change { it.copy(tailnetAllowlist = list) }
                 }
@@ -414,7 +395,7 @@ internal fun McpScreen(
     }
 }
 
-private enum class McpEdit { Port, IpAllowlist, TailnetAllowlist }
+private enum class McpEdit { IpAllowlist, TailnetAllowlist }
 
 /** Shows the oldest pending MCP approval as a dialog while the app is open. */
 @Composable

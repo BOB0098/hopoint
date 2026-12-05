@@ -35,6 +35,54 @@ object AppStateStore {
         if (state.settings.dailyAutoUpdate) return state
         return state.copy(settings = state.settings.copy(dailyAutoUpdate = true))
     }
+
+    /**
+     * Settings subtraction 2026-12-06 (baseline section 7, as revised by
+     * the peer supplement section 3): twenty tuning items left the
+     * settings UI and became built-in values. Every persisted field/key
+     * is KEPT — only the UI went away — so no stored data can break, and
+     * this migration only settles the two items whose built-in value
+     * CHANGED:
+     *   #4  delay-test timeout: 4 s -> 5 s (peers section 3.4)
+     *   #21 auto-select check interval: 5 min -> 8 h (peers U8)
+     *
+     * Per-item strategy. The store materialises defaults on save, so a
+     * stored value equal to the old default is indistinguishable from
+     * "never touched" and is treated as never touched:
+     *  (b) stored == old default -> moved to the new built-in value.
+     *      Only #4 and #21 changed value, so only they appear below;
+     *      every other removed item's built-in equals its old default
+     *      and there is nothing to move.
+     *  (a) stored != old default -> the user changed it on purpose: the
+     *      value keeps taking effect silently, with no UI left to change
+     *      it. This covers #2 auto-reconnect, #4, #5 background monitor
+     *      interval, #6 speed-test server, #8 Tailscale control URL,
+     *      #9 always-DERP, #12 fallbackDirect, #13 KeepTop, #14 log
+     *      level, #15/#16 name keywords, #17 skip-info-nodes, #18 switch
+     *      policy, #19 switch tolerances, #20 min switch interval, #21,
+     *      #22 speed candidates, #23 speed retest interval. #10/#11
+     *      (MCP port / idle timeout) live in McpSettings, whose defaults
+     *      did not change, so they are strategy (a) by construction.
+     */
+    private const val SETTINGS_SUBTRACTION_MIGRATION = "migration_settings_subtraction_v1"
+    private const val OLD_DELAY_TEST_TIMEOUT_SECONDS = 4
+    private const val OLD_AUTO_SELECT_CHECK_INTERVAL_MINUTES = 5
+
+    internal fun migrateSettingsSubtraction(state: PersistedAppState): PersistedAppState {
+        val settings = state.settings
+        var next = settings
+        if (settings.delayTestTimeoutSeconds == OLD_DELAY_TEST_TIMEOUT_SECONDS) {
+            next = next.copy(delayTestTimeoutSeconds = defaultSettings().delayTestTimeoutSeconds)
+        }
+        if (settings.autoSelect.checkIntervalMinutes == OLD_AUTO_SELECT_CHECK_INTERVAL_MINUTES) {
+            next = next.copy(
+                autoSelect = next.autoSelect.copy(
+                    checkIntervalMinutes = AutoSelectSettings().checkIntervalMinutes,
+                ),
+            )
+        }
+        return if (next == settings) state else state.copy(settings = next)
+    }
     private const val STATE_KEY = "persisted_app_state_v1"
     private val stateLock = Any()
 
@@ -102,6 +150,7 @@ object AppStateStore {
                 editor.putBoolean(RuleSourceManager.DIRECT_DEFAULTS_MIGRATION, true)
                 editor.putBoolean(REGION_DEFAULT_MIGRATION, true)
                 editor.putBoolean(DAILY_AUTO_UPDATE_MIGRATION, true)
+                editor.putBoolean(SETTINGS_SUBTRACTION_MIGRATION, true)
                 editor.apply()
                 return@synchronized LoadedAppState(defaults())
             }
@@ -134,6 +183,12 @@ object AppStateStore {
                 val dailyEditor = prefs.edit()
                 dailyEditor.putBoolean(DAILY_AUTO_UPDATE_MIGRATION, true)
                 dailyEditor.apply()
+            }
+            if (!prefs.getBoolean(SETTINGS_SUBTRACTION_MIGRATION, false)) {
+                normalized = migrateSettingsSubtraction(normalized).normalized()
+                val subtractionEditor = prefs.edit()
+                subtractionEditor.putBoolean(SETTINGS_SUBTRACTION_MIGRATION, true)
+                subtractionEditor.apply()
             }
             val newlyHiddenUnsupportedNodeCount = normalized.servers.count { normalizedNode ->
                 normalizedNode.hiddenUnsupported &&

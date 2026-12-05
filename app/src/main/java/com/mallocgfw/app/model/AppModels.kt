@@ -627,8 +627,13 @@ enum class SpeedTestScope(val count: Int?) {
 
 /** Delay test defaults (a8): the probe address and per-request timeout. */
 const val DEFAULT_DELAY_TEST_URL = "http://www.gstatic.com/generate_204"
-const val DEFAULT_DELAY_TEST_TIMEOUT_SECONDS = 4
-val DelayTestTimeoutOptionsSeconds = listOf(2, 4, 8, 10)
+// Settings subtraction 2026-12-06 (baseline section 7 item 4, peers
+// section 3.4): the timeout left the settings UI; the built-in value is
+// 5 s — the old default of 4 s sat below the 5-8 s range every peer that
+// hard-codes one uses, so slow nodes were failed too eagerly. Stored
+// values other than the old default keep working silently (see
+// AppStateStore.migrateSettingsSubtraction).
+const val DEFAULT_DELAY_TEST_TIMEOUT_SECONDS = 5
 
 /**
  * Delay-test probe presets (G2, Hiddify `connection-test-url` candidates,

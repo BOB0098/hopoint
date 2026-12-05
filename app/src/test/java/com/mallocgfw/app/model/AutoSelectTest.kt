@@ -270,7 +270,7 @@ class AutoSelectTest {
         assertEquals(settings, AutoSelectSettings.fromJson(JSONObject(settings.toJson().toString())))
         assertEquals(listOf("JP", "HK"), settings.regions)
         val bad = AutoSelectSettings.fromJson(JSONObject().put("checkIntervalMinutes", 7).put("criterion", "Nope"))
-        assertEquals(5, bad.checkIntervalMinutes)
+        assertEquals(480, bad.checkIntervalMinutes)
         assertEquals(AutoSelectCriterion.Latency, bad.criterion)
         assertTrue(bad.enabled)
         assertFalse(bad.manualPaused)
@@ -279,9 +279,10 @@ class AutoSelectTest {
     @Test
     fun fastestFreshUsesThePickBeforeConnectAperture() {
         // A4: fresh + stable + in-pool wins; a stale "fastest", a hidden
-        // node and an unmeasured node never get offered. Default window is
-        // 2x the 5 min check interval = 10 min.
-        val settings = AutoSelectSettings()
+        // node and an unmeasured node never get offered. The window is
+        // 2x the check interval; this scenario pins a 5 min interval
+        // (10 min window) — the built-in interval is 8 h since U8.
+        val settings = AutoSelectSettings(checkIntervalMinutes = 5)
         val staleFast = node("a", "A", latency = 50).copy(latencyTestedAtMs = NOW - 11 * 60_000L)
         val freshSlow = node("b", "B", latency = 500).copy(latencyTestedAtMs = NOW - 1 * 60_000L)
         val hiddenFast = node("c", "C", latency = 40).copy(latencyTestedAtMs = NOW - 1 * 60_000L, hiddenUnsupported = true)
@@ -295,25 +296,29 @@ class AutoSelectTest {
     fun freshnessWindowIsTwiceTheCheckInterval() {
         // A3: one window for every auto-select decision — evaluate, the
         // failover hooks, pickBeforeConnect and KeepTopPool all read it.
-        // Default check interval 5 min -> 10 min fresh.
+        // The window follows the interval: the built-in 8 h interval
+        // (U8) gives a 16 h window, a stored 5 min interval gives 10 min.
         val settings = AutoSelectSettings()
-        assertEquals(10 * 60_000L, AutoSelectEngine.freshMs(settings))
+        assertEquals(960 * 60_000L, AutoSelectEngine.freshMs(settings))
         assertEquals(20 * 60_000L, AutoSelectEngine.freshMs(settings.copy(checkIntervalMinutes = 10)))
+        val fiveMin = AutoSelectSettings(checkIntervalMinutes = 5)
         val fresh = node("a", "A", latency = 100).copy(latencyTestedAtMs = NOW - 9 * 60_000L)
         val stale = node("b", "B", latency = 100).copy(latencyTestedAtMs = NOW - 11 * 60_000L)
         val never = node("c", "C")
-        assertTrue(AutoSelectEngine.isFresh(fresh, settings, NOW))
-        assertFalse(AutoSelectEngine.isFresh(stale, settings, NOW))
-        assertFalse(AutoSelectEngine.isFresh(never, settings, NOW))
+        assertTrue(AutoSelectEngine.isFresh(fresh, fiveMin, NOW))
+        assertFalse(AutoSelectEngine.isFresh(stale, fiveMin, NOW))
+        assertFalse(AutoSelectEngine.isFresh(never, fiveMin, NOW))
     }
 
     @Test
-    fun checkIntervalDefaultIsFiveMinutesAndStoredTenStays() {
-        // Fresh install: 5 minutes (FlClash 300 s, sing-box 3 min,
-        // Hiddify 5 min; Hopoint was the slowest at 10). A phone that
-        // already stored 10 keeps 10 — only the default changed, no
-        // migration (same treatment as the 5 MB speed-test default).
-        assertEquals(5, AutoSelectSettings().checkIntervalMinutes)
+    fun checkIntervalDefaultIsEightHoursAndStoredValuesStay() {
+        // U8 (2026-12-06): the built-in cadence is 8 h, Karing's
+        // auto-select default; the old 5 min re-tested far too often.
+        // Parsing keeps stored values exactly as they are — moving a
+        // stored 5 (the old default) to 480 is the one-time job of
+        // AppStateStore.migrateSettingsSubtraction, not of fromJson.
+        assertEquals(480, AutoSelectSettings().checkIntervalMinutes)
+        assertEquals(5, AutoSelectSettings.fromJson(JSONObject().put("checkIntervalMinutes", 5)).checkIntervalMinutes)
         assertEquals(10, AutoSelectSettings.fromJson(JSONObject().put("checkIntervalMinutes", 10)).checkIntervalMinutes)
     }
 

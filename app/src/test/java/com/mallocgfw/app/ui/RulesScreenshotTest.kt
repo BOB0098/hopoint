@@ -47,8 +47,6 @@ class RulesScreenshotTest {
                     onOpenCustomRules = {},
                     onOpenMediaRouting = {},
                     onOpenDefaultRules = {},
-                    fallbackDirect = false,
-                    onFallbackDirectChange = {},
                 )
             }
         }
@@ -83,8 +81,6 @@ class RulesScreenshotTest {
                     onOpenCustomRules = {},
                     onOpenMediaRouting = {},
                     onOpenDefaultRules = {},
-                    fallbackDirect = false,
-                    onFallbackDirectChange = {},
                 )
             }
         }

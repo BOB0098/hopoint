@@ -38,7 +38,6 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.rounded.ToggleOn
 import com.mallocgfw.app.model.AppLanguage
-import com.mallocgfw.app.model.DelayTestTimeoutOptionsSeconds
 import com.mallocgfw.app.model.DelayTestUrlPresets
 import com.mallocgfw.app.model.SpeedTestServers
 import androidx.compose.material.icons.rounded.Translate
@@ -292,8 +291,8 @@ internal fun DnsSettingsDialog(
                     )
                     ChoiceOptionCard(
                         icon = Icons.Rounded.Public,
-                        title = "Cloudflare 1.1.1.1",
-                        subtitle = uiText("经代理查询，避开本地网络的 DNS 污染。", "Queried through the proxy, away from local DNS tampering.", "Запросы через прокси, без подмены DNS в локальной сети."),
+                        title = "Cloudflare DoH",
+                        subtitle = uiText("加密查询（DoH），避开本地网络的 DNS 污染。", "Encrypted DoH queries, away from local DNS tampering.", "Зашифрованные запросы (DoH), без подмены DNS в локальной сети."),
                         selected = mode == AppDnsMode.Remote,
                         onClick = { modeName = AppDnsMode.Remote.name },
                     )
@@ -400,12 +399,10 @@ private const val DELAY_TEST_URL_CUSTOM = "__custom__"
 @Composable
 internal fun DelayTestSettingsDialog(
     initialUrl: String,
-    initialTimeoutSeconds: Int,
     onDismiss: () -> Unit,
-    onConfirm: (String, Int) -> Unit,
+    onConfirm: (String) -> Unit,
 ) {
     var url by rememberSaveable(initialUrl) { mutableStateOf(initialUrl) }
-    var timeoutSeconds by rememberSaveable(initialTimeoutSeconds) { mutableStateOf(initialTimeoutSeconds) }
     // G2 (Hiddify connection-test-url): a preset dropdown + a Custom item
     // instead of a bare text field. The saved URL decides the initial
     // pick: a preset URL selects itself, anything else opens on Custom
@@ -420,11 +417,11 @@ internal fun DelayTestSettingsDialog(
     ChoiceDialogFrame(
         icon = Icons.Rounded.Speed,
         title = uiText("延迟测速", "Latency test", "Проверка задержки"),
-        subtitle = uiText("测节点延迟用的地址与超时。", "The address and timeout used to test node latency.", "Адрес и тайм-аут для проверки задержки узлов."),
-        note = uiText("地址要是能返回 204 的轻量地址；超时越短测得越快，但慢节点更容易被判失败。", "The address should be a light one that answers 204; a shorter timeout tests faster, but slow nodes fail more often.", "Адрес должен быть лёгким и отвечать 204; чем короче тайм-аут, тем быстрее проверка, но медленные узлы чаще признаются недоступными."),
+        subtitle = uiText("测节点延迟用的地址。", "The address used to test node latency.", "Адрес для проверки задержки узлов."),
+        note = uiText("地址要是能返回 204 的轻量地址。", "The address should be a light one that answers 204.", "Адрес должен быть лёгким и отвечать 204."),
         canSave = canSave,
         onDismiss = onDismiss,
-        onSave = { onConfirm(url.trim(), timeoutSeconds) },
+        onSave = { onConfirm(url.trim()) },
     ) {
         ExposedDropdownMenuBox(
             expanded = presetMenuExpanded,
@@ -528,25 +525,6 @@ internal fun DelayTestSettingsDialog(
                     lineHeight = TypeScale.MetaLine,
                     modifier = Modifier.padding(top = Spacing.Small, start = Spacing.XSmall),
                 )
-            }
-        }
-        Spacer(modifier = Modifier.height(Spacing.Large))
-        Text(
-            text = uiText("超时", "Timeout", "Тайм-аут"),
-            color = TextSecondary,
-            fontSize = TypeScale.Meta,
-            lineHeight = TypeScale.MetaLine,
-            modifier = Modifier.padding(bottom = Spacing.Medium, start = Spacing.XSmall),
-        )
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
-            verticalArrangement = Arrangement.spacedBy(Spacing.Medium),
-        ) {
-            DelayTestTimeoutOptionsSeconds.forEach { seconds ->
-                ModeChip(
-                    text = uiText("$seconds 秒", "$seconds s", "$seconds с"),
-                    selected = timeoutSeconds == seconds,
-                ) { timeoutSeconds = seconds }
             }
         }
     }

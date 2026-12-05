@@ -522,7 +522,7 @@ object McpTools {
 
         private fun setDns() = tool(
             "set_dns", "Set DNS", ToolLevel.Modify,
-            "DNS server the phone uses while the VPN is on. system: the current network's DNS (recommended). remote: Cloudflare 1.1.1.1, queried through the proxy. " +
+            "DNS server the phone uses while the VPN is on. system: the current network's DNS (recommended). remote: Cloudflare DoH (encrypted DNS over HTTPS, https://cloudflare-dns.com/dns-query). " +
                 "custom: custom_value must be an IP address, e.g. 223.5.5.5 (AliDNS), 119.29.29.29 (DNSPod), 8.8.8.8, 1.1.1.1, 9.9.9.9 or an IPv6 address; " +
                 "host names and DoH / DoT links are not supported. Reconnects if the VPN is on.",
             schema(
@@ -547,7 +547,7 @@ object McpTools {
             }
             val target = when (mode) {
                 AppDnsMode.System -> tr("系统 DNS", "the system DNS", "системный DNS")
-                AppDnsMode.Remote -> "Cloudflare 1.1.1.1"
+                AppDnsMode.Remote -> "Cloudflare DoH"
                 AppDnsMode.Custom -> custom
             }
             PreparedCall(tr("DNS 改为 $target", "Set DNS to $target", "DNS: $target")) {

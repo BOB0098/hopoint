@@ -99,13 +99,6 @@ internal fun criterionLabel(criterion: AutoSelectCriterion): String = when (crit
 }
 
 @Composable
-internal fun policyLabel(policy: AutoSwitchPolicy): String = when (policy) {
-    AutoSwitchPolicy.OnFailure -> uiText("失效时才换", "Only when it fails", "Только при сбое")
-    AutoSwitchPolicy.WhenBetter -> uiText("有更好的就换", "When a better one appears", "Когда есть лучше")
-    AutoSwitchPolicy.OnConnect -> uiText("连接时选一次", "Pick once per connection", "Один раз при подключении")
-}
-
-@Composable
 internal fun regionSummary(settings: AutoSelectSettings): String = when (settings.regionMode) {
     AutoRegionMode.Any -> uiText("不限地区", "Any country", "Любая страна")
     AutoRegionMode.Preferred -> settings.regions.mapNotNull { NodeRegions.region(it) }
@@ -156,7 +149,6 @@ internal fun AutoSelectScreen(
     onChange: (AutoSelectSettings) -> Unit,
     onToggle: () -> Unit,
     onCheckNow: () -> Unit,
-    onOpenSpeedTestOptions: () -> Unit,
 ) {
     val settings = appSettings.autoSelect
     val status by AutoSelectRunner.status.collectAsState()
@@ -270,28 +262,6 @@ internal fun AutoSelectScreen(
                     onToggle = { change { it.copy(favoritesOnly = !it.favoritesOnly) } },
                 )
                 GroupDivider(startIndent = 58.dp)
-                ListRow(
-                    title = uiText("名称包含", "Name contains", "Имя содержит"),
-                    value = settings.includeKeywords.ifBlank { uiText("不限", "Any", "Любое") },
-                    icon = Icons.Rounded.TextFields,
-                    onClick = { dialog = "include" },
-                )
-                GroupDivider(startIndent = 58.dp)
-                ListRow(
-                    title = uiText("名称排除", "Name excludes", "Имя исключает"),
-                    value = settings.excludeKeywords.ifBlank { uiText("无", "None", "Нет") },
-                    icon = Icons.Rounded.Block,
-                    onClick = { dialog = "exclude" },
-                )
-                GroupDivider(startIndent = 58.dp)
-                ToggleListRow(
-                    title = uiText("跳过信息节点", "Skip info entries", "Пропускать служебные"),
-                    subtitle = uiText("“剩余流量”“到期时间”“官网”这类不是真节点的条目。", "Entries like “traffic left”, “expires”, “website” that aren't servers.", "Записи вроде «остаток трафика», «срок», «сайт» — это не серверы."),
-                    icon = Icons.Rounded.FilterAlt,
-                    checked = settings.skipInfoNodes,
-                    onToggle = { change { it.copy(skipInfoNodes = !it.skipInfoNodes) } },
-                )
-                GroupDivider(startIndent = 58.dp)
                 ToggleListRow(
                     title = uiText("跳过高倍率节点", "Skip high-rate nodes", "Пропускать с повышенным тарифом"),
                     subtitle = uiText("名称里写着 ×2、2倍、倍率 1.5 等，按倍率扣流量的节点。", "Names with ×2, 2x, rate 1.5…: traffic counts extra.", "Имена с ×2, 2x, 1.5…: трафик считается по повышенному тарифу."),
@@ -319,38 +289,6 @@ internal fun AutoSelectScreen(
                     onClick = { dialog = "criterion" },
                 )
                 GroupDivider(startIndent = 58.dp)
-                ListRow(
-                    title = uiText("何时切换", "When to switch", "Когда переключать"),
-                    value = policyLabel(settings.policy),
-                    icon = Icons.Rounded.SwapHoriz,
-                    onClick = { dialog = "policy" },
-                )
-                if (settings.policy != AutoSwitchPolicy.OnFailure) {
-                    GroupDivider(startIndent = 58.dp)
-                    ListRow(
-                        title = uiText("切换门槛", "Switch threshold", "Порог переключения"),
-                        value = thresholdLabel(settings),
-                        icon = Icons.Rounded.Tune,
-                        onClick = { dialog = "threshold" },
-                    )
-                }
-                if (settings.policy == AutoSwitchPolicy.WhenBetter) {
-                    GroupDivider(startIndent = 58.dp)
-                    ListRow(
-                        title = uiText("两次切换至少间隔", "Min. time between switches", "Мин. интервал переключений"),
-                        value = minutesLabel(settings.minSwitchIntervalMinutes),
-                        icon = Icons.Rounded.LockClock,
-                        onClick = { dialog = "minSwitch" },
-                    )
-                }
-                GroupDivider(startIndent = 58.dp)
-                ListRow(
-                    title = uiText("检测间隔", "Check every", "Проверять каждые"),
-                    value = minutesLabel(settings.checkIntervalMinutes),
-                    icon = Icons.Rounded.Schedule,
-                    onClick = { dialog = "interval" },
-                )
-                GroupDivider(startIndent = 58.dp)
                 ToggleListRow(
                     title = uiText("切换时通知", "Notify on switch", "Уведомлять о смене"),
                     icon = Icons.Rounded.NotificationsActive,
@@ -363,33 +301,12 @@ internal fun AutoSelectScreen(
         if (settings.usesDownload) {
             item {
                 SettingsSection(uiText("下载测速", "Download tests", "Проверка загрузки")) {
-                    ListRow(
-                        title = uiText("每次测几个节点", "Nodes per test", "Узлов за раз"),
-                        value = uiText("延迟最低的 ${settings.speedCandidates} 个", "Lowest-latency ${settings.speedCandidates}", "${settings.speedCandidates} с мин. задержкой"),
-                        icon = Icons.Rounded.Download,
-                        onClick = { dialog = "speedCandidates" },
-                    )
-                    GroupDivider(startIndent = 58.dp)
-                    ListRow(
-                        title = uiText("重新测速间隔", "Retest after", "Повторять через"),
-                        value = uiText("${settings.speedRetestHours} 小时", "${settings.speedRetestHours} h", "${settings.speedRetestHours} ч"),
-                        icon = Icons.Rounded.Timer,
-                        onClick = { dialog = "speedRetest" },
-                    )
-                    GroupDivider(startIndent = 58.dp)
                     ToggleListRow(
                         title = uiText("只在 Wi-Fi 下测速", "Only on Wi-Fi", "Только по Wi-Fi"),
                         subtitle = uiText("用流量时不测下载速度，按已有结果和延迟选择。", "On mobile data, no download tests: chooses by earlier results and latency.", "На мобильных данных без проверок: по прошлым результатам и задержке."),
                         icon = Icons.Rounded.Wifi,
                         checked = settings.speedOnUnmeteredOnly,
                         onToggle = { change { it.copy(speedOnUnmeteredOnly = !it.speedOnUnmeteredOnly) } },
-                    )
-                    GroupDivider(startIndent = 58.dp)
-                    ListRow(
-                        title = uiText("测速文件和服务器", "Test size and server", "Размер и сервер"),
-                        value = uiText("${appSettings.speedTestSizeMb} MB", "${appSettings.speedTestSizeMb} MB", "${appSettings.speedTestSizeMb} МБ"),
-                        icon = Icons.Rounded.Dns,
-                        onClick = onOpenSpeedTestOptions,
                     )
                 }
                 Spacer(Modifier.height(6.dp))
@@ -417,24 +334,6 @@ internal fun AutoSelectScreen(
             dialog = null
             change { it.copy(regionMode = mode, regions = regions, lockedRegion = locked) }
         }
-        "include" -> KeywordDialog(
-            title = uiText("名称包含", "Name contains", "Имя содержит"),
-            hint = uiText("节点名称包含其中任一个才会被选，用空格或逗号分隔，例如：IEPL 专线。留空表示不限。", "Only nodes whose name contains one of these; separate with spaces or commas, e.g. IEPL premium. Empty: any.", "Только узлы с одним из слов в имени; через пробел или запятую, например IEPL. Пусто — любые."),
-            initial = settings.includeKeywords,
-            onDismiss = { dialog = null },
-        ) { text ->
-            dialog = null
-            change { it.copy(includeKeywords = text) }
-        }
-        "exclude" -> KeywordDialog(
-            title = uiText("名称排除", "Name excludes", "Имя исключает"),
-            hint = uiText("名称包含其中任一个的节点不会被选，例如：游戏 实验 x3。", "Nodes whose name contains any of these are never chosen, e.g. game test x3.", "Узлы с любым из этих слов не выбираются, например game test x3."),
-            initial = settings.excludeKeywords,
-            onDismiss = { dialog = null },
-        ) { text ->
-            dialog = null
-            change { it.copy(excludeKeywords = text) }
-        }
         "criterion" -> OptionDialog(
             icon = Icons.Rounded.Speed,
             title = uiText("优先", "Prefer", "Приоритет"),
@@ -451,126 +350,7 @@ internal fun AutoSelectScreen(
             dialog = null
             change { it.copy(criterion = value) }
         }
-        "policy" -> OptionDialog(
-            icon = Icons.Rounded.SwapHoriz,
-            title = uiText("何时切换", "When to switch", "Когда переключать"),
-            subtitle = uiText("切换节点时，已有的连接会断开重连一次。", "Switching nodes reconnects open connections once.", "При смене узла открытые соединения переподключаются."),
-            options = listOf(
-                Option(AutoSwitchPolicy.OnFailure, policyLabel(AutoSwitchPolicy.OnFailure), uiText("当前节点能用就一直用，出口 IP 最稳定；检测失败才换。", "Keeps the node while it works, so the exit IP stays put; switches only when it fails.", "Держит узел, пока он работает — IP выхода не меняется; переключает только при сбое."), Icons.Rounded.Shield),
-                Option(AutoSwitchPolicy.WhenBetter, policyLabel(AutoSwitchPolicy.WhenBetter), uiText("发现明显更好的节点也会换（受切换门槛和最短间隔限制）。", "Also moves to a clearly better node (within the threshold and minimum interval).", "Переходит и на заметно лучший узел (с учётом порога и интервала)."), Icons.Rounded.Speed),
-                Option(AutoSwitchPolicy.OnConnect, policyLabel(AutoSwitchPolicy.OnConnect), uiText("每次连接时挑最好的，之后只在失效时换。", "Picks the best when connecting, then switches only on failure.", "Выбирает лучший при подключении, дальше — только при сбое."), Icons.Rounded.Bolt),
-            ),
-            selected = settings.policy,
-            recommended = AutoSwitchPolicy.WhenBetter,
-            onDismiss = { dialog = null },
-        ) { value ->
-            dialog = null
-            change { it.copy(policy = value) }
-        }
-        "threshold" -> if (settings.criterion == AutoSelectCriterion.Latency) {
-            OptionDialog(
-                icon = Icons.Rounded.Tune,
-                title = uiText("切换门槛", "Switch threshold", "Порог переключения"),
-                subtitle = uiText("新节点的延迟至少低这么多才切换，避免来回跳。", "A node must be at least this much faster to switch to, so it doesn't flip back and forth.", "Узел должен быть быстрее хотя бы на столько, чтобы не прыгать туда-сюда."),
-                options = AutoSelectSettings.LatencyToleranceOptions.map { ms ->
-                    Option(ms, uiText("低 $ms ms 以上", "$ms ms or more", "На $ms мс и больше"), "", Icons.Rounded.Tune)
-                },
-                selected = settings.latencyToleranceMs,
-                recommended = 100,
-                onDismiss = { dialog = null },
-            ) { value ->
-                dialog = null
-                change { it.copy(latencyToleranceMs = value) }
-            }
-        } else {
-            OptionDialog(
-                icon = Icons.Rounded.Tune,
-                title = uiText("切换门槛", "Switch threshold", "Порог переключения"),
-                subtitle = uiText("新节点至少快这么多才切换。", "A node must be at least this much faster to switch to.", "Узел должен быть быстрее хотя бы на столько."),
-                options = AutoSelectSettings.SpeedToleranceOptions.map { pct ->
-                    Option(pct, uiText("快 $pct% 以上", "$pct% faster or more", "На $pct% быстрее и больше"), "", Icons.Rounded.Tune)
-                },
-                selected = settings.speedTolerancePercent,
-                recommended = 30,
-                onDismiss = { dialog = null },
-            ) { value ->
-                dialog = null
-                change { it.copy(speedTolerancePercent = value) }
-            }
-        }
-        "minSwitch" -> OptionDialog(
-            icon = Icons.Rounded.LockClock,
-            title = uiText("两次切换至少间隔", "Min. time between switches", "Мин. интервал переключений"),
-            subtitle = uiText("切换到更好的节点后，这段时间内不再因为“更好”而换；节点失效不受限制。", "After moving to a better node, no switch for being better within this time; failures still switch.", "После перехода на лучший узел — без смены «на лучший» это время; сбои переключают всегда."),
-            options = AutoSelectSettings.MinSwitchIntervalOptions.map { minutes ->
-                Option(minutes, minutesLabel(minutes), "", Icons.Rounded.LockClock)
-            },
-            selected = settings.minSwitchIntervalMinutes,
-            recommended = 10,
-            onDismiss = { dialog = null },
-        ) { value ->
-            dialog = null
-            change { it.copy(minSwitchIntervalMinutes = value) }
-        }
-        "interval" -> OptionDialog(
-            icon = Icons.Rounded.Schedule,
-            title = uiText("检测间隔", "Check every", "Проверять каждые"),
-            subtitle = uiText("多久检测一次候选节点的延迟。越短发现问题越快，也越耗电。", "How often candidates are checked. Shorter finds problems sooner and uses more battery.", "Как часто проверять кандидатов. Чаще — быстрее замечает сбои, но тратит батарею."),
-            options = AutoSelectSettings.CheckIntervalOptions.map { minutes ->
-                Option(minutes, minutesLabel(minutes), "", Icons.Rounded.Schedule)
-            },
-            selected = settings.checkIntervalMinutes,
-            recommended = 5,
-            onDismiss = { dialog = null },
-        ) { value ->
-            dialog = null
-            change { it.copy(checkIntervalMinutes = value) }
-        }
-        "speedCandidates" -> OptionDialog(
-            icon = Icons.Rounded.Download,
-            title = uiText("每次测几个节点", "Nodes per test", "Узлов за раз"),
-            subtitle = uiText("先按延迟排序，只给最靠前的几个测下载速度。", "Candidates are sorted by latency; only the first few get a download test.", "Кандидаты сортируются по задержке; загрузку проверяют только у первых."),
-            options = AutoSelectSettings.SpeedCandidateOptions.map { count ->
-                Option(count, uiText("$count 个", "$count", "$count"), uiText("每轮最多约 ${count * appSettings.speedTestSizeMb} MB", "Up to about ${count * appSettings.speedTestSizeMb} MB a round", "До ~${count * appSettings.speedTestSizeMb} МБ за раунд"), Icons.Rounded.Download)
-            },
-            selected = settings.speedCandidates,
-            recommended = 5,
-            onDismiss = { dialog = null },
-        ) { value ->
-            dialog = null
-            change { it.copy(speedCandidates = value) }
-        }
-        "speedRetest" -> OptionDialog(
-            icon = Icons.Rounded.Timer,
-            title = uiText("重新测速间隔", "Retest after", "Повторять через"),
-            subtitle = uiText("同一个节点多久之后再测一次下载速度。", "How long before a node's download test is repeated.", "Через сколько повторять проверку загрузки узла."),
-            options = AutoSelectSettings.SpeedRetestOptions.map { hours ->
-                Option(hours, uiText("$hours 小时", "$hours h", "$hours ч"), "", Icons.Rounded.Timer)
-            },
-            selected = settings.speedRetestHours,
-            recommended = 6,
-            onDismiss = { dialog = null },
-        ) { value ->
-            dialog = null
-            change { it.copy(speedRetestHours = value) }
-        }
     }
-}
-
-@Composable
-private fun minutesLabel(minutes: Int): String = if (minutes == 0) {
-    uiText("不限制", "No limit", "Без ограничения")
-} else if (minutes >= 60 && minutes % 60 == 0) {
-    uiText("${minutes / 60} 小时", "${minutes / 60} h", "${minutes / 60} ч")
-} else {
-    uiText("$minutes 分钟", "$minutes min", "$minutes мин")
-}
-
-@Composable
-private fun thresholdLabel(settings: AutoSelectSettings): String = if (settings.criterion == AutoSelectCriterion.Latency) {
-    uiText("延迟低 ${settings.latencyToleranceMs} ms 以上", "${settings.latencyToleranceMs} ms faster", "На ${settings.latencyToleranceMs} мс быстрее")
-} else {
-    uiText("快 ${settings.speedTolerancePercent}% 以上", "${settings.speedTolerancePercent}% faster", "На ${settings.speedTolerancePercent}% быстрее")
 }
 
 @Composable
@@ -1018,40 +798,12 @@ private fun poolSummary(inRange: Int, total: Int, exclusions: Map<AutoSelectEngi
     return parts.joinToString(uiText("。", ". ", ". ")) + uiText("。", ".", ".")
 }
 
-@Composable
-private fun KeywordDialog(
-    title: String,
-    hint: String,
-    initial: String,
-    onDismiss: () -> Unit,
-    onSave: (String) -> Unit,
-) {
-    var text by rememberSaveable { mutableStateOf(initial) }
-    ChoiceDialogFrame(
-        icon = Icons.Rounded.TextFields,
-        title = title,
-        subtitle = hint,
-        note = null,
-        canSave = true,
-        onDismiss = onDismiss,
-        onSave = { onSave(text.trim()) },
-    ) {
-        OutlinedTextField(
-            value = text,
-            onValueChange = { text = it.take(200) },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-            shape = Radius.MediumShape,
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedTextColor = TextPrimary,
-                unfocusedTextColor = TextPrimary,
-                focusedBorderColor = Primary,
-            ),
-        )
-    }
-}
-
-/** Download test size and server, from Settings and from the auto-select screen. */
+/**
+ * Download test size, from Settings. The server left the UI in the
+ * 2026-12-06 settings subtraction (#6, built in as Cloudflare); [server]
+ * is the stored value and is handed back unchanged on save, so a server
+ * chosen before the subtraction keeps working silently.
+ */
 @Composable
 internal fun SpeedTestOptionsDialog(
     sizeMb: Int,
@@ -1060,9 +812,6 @@ internal fun SpeedTestOptionsDialog(
     onSave: (Int, String) -> Unit,
 ) {
     var pendingSize by rememberSaveable { mutableStateOf(sizeMb) }
-    var pendingServer by rememberSaveable { mutableStateOf(if (com.mallocgfw.app.model.SpeedTestServers.isPreset(server)) server else "custom") }
-    var custom by rememberSaveable { mutableStateOf(if (com.mallocgfw.app.model.SpeedTestServers.isPreset(server)) "" else server) }
-    val customValid = com.mallocgfw.app.model.SpeedTestServers.isValidCustomUrl(custom)
     ChoiceDialogFrame(
         icon = Icons.Rounded.Download,
         title = uiText("下载测速", "Download test", "Проверка загрузки"),
@@ -1072,53 +821,15 @@ internal fun SpeedTestOptionsDialog(
             "Каждый узел качает не больше этого объёма, до ${NodeSpeedTester.MAX_SECONDS_PER_NODE} с. Больше — точнее, но дороже по трафику.",
         ),
         note = null,
-        canSave = pendingServer != "custom" || customValid,
+        canSave = true,
         onDismiss = onDismiss,
-        onSave = { onSave(pendingSize, if (pendingServer == "custom") custom.trim() else pendingServer) },
+        onSave = { onSave(pendingSize, server) },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium), verticalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
                 com.mallocgfw.app.model.SpeedTestSizeOptionsMb.forEach { mb ->
                     ChoiceChip(text = uiText("$mb MB", "$mb MB", "$mb МБ"), selected = pendingSize == mb, onClick = { pendingSize = mb })
                 }
-            }
-            ChoiceOptionCard(
-                icon = Icons.Rounded.Public,
-                title = "Cloudflare",
-                subtitle = uiText("全球节点多，适合大多数地区。", "Servers worldwide; fits most places.", "Серверы по всему миру; подходит почти везде."),
-                selected = pendingServer == com.mallocgfw.app.model.SpeedTestServers.CLOUDFLARE,
-                badge = uiText("推荐", "Recommended", "Рекомендуется"),
-                onClick = { pendingServer = com.mallocgfw.app.model.SpeedTestServers.CLOUDFLARE },
-            )
-            ChoiceOptionCard(
-                icon = Icons.Rounded.Public,
-                title = "CacheFly",
-                subtitle = uiText("另一个全球 CDN，Cloudflare 测不准时可以换它。", "Another global CDN, for when Cloudflare gives odd results.", "Другая глобальная CDN, если Cloudflare даёт странные результаты."),
-                selected = pendingServer == com.mallocgfw.app.model.SpeedTestServers.CACHEFLY,
-                onClick = { pendingServer = com.mallocgfw.app.model.SpeedTestServers.CACHEFLY },
-            )
-            ChoiceOptionCard(
-                icon = Icons.Rounded.TextFields,
-                title = uiText("自定义地址", "Custom URL", "Свой адрес"),
-                subtitle = uiText("填一个大文件的下载地址（http 或 https）。", "The download URL of a large file (http or https).", "Адрес большого файла (http или https)."),
-                selected = pendingServer == "custom",
-                onClick = { pendingServer = "custom" },
-            )
-            if (pendingServer == "custom") {
-                OutlinedTextField(
-                    value = custom,
-                    onValueChange = { custom = it.take(500) },
-                    singleLine = true,
-                    placeholder = { Text("https://…") },
-                    isError = custom.isNotBlank() && !customValid,
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = Radius.MediumShape,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary,
-                        focusedBorderColor = Primary,
-                    ),
-                )
             }
         }
     }

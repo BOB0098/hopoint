@@ -96,8 +96,6 @@ internal fun RulesScreen(
     onOpenCustomRules: () -> Unit,
     onOpenMediaRouting: () -> Unit,
     onOpenDefaultRules: () -> Unit,
-    fallbackDirect: Boolean,
-    onFallbackDirectChange: (Boolean) -> Unit,
 ) {
     val topRule = ruleSources.firstOrNull(RuleSourceManager::isTopRule)
     val customSources = ruleSources.filterNot { it.systemDefault || RuleSourceManager.isTopRule(it) }
@@ -204,12 +202,6 @@ internal fun RulesScreen(
                     geoDataUpdating = geoDataUpdating,
                     geoDataJustUpdated = geoDataUpdatedNotice,
                     onRefreshGeoData = onRefreshGeoData,
-                )
-                ChainDivider()
-                FallbackChainRow(
-                    direct = fallbackDirect,
-                    globalProxyEnabled = globalProxyEnabled,
-                    onChange = onFallbackDirectChange,
                 )
             }
         }
@@ -370,57 +362,6 @@ private fun regionFlag(region: AppGeoRoutingRegion): String = when (region) {
     AppGeoRoutingRegion.China -> "\uD83C\uDDE8\uD83C\uDDF3"
     AppGeoRoutingRegion.English -> "\uD83C\uDDFA\uD83C\uDDF8"
     AppGeoRoutingRegion.Russia -> "\uD83C\uDDF7\uD83C\uDDFA"
-}
-
-/**
- * Where traffic no rule matched goes: proxy or direct, picked in a sheet.
- * Global mode sends everything through the proxy, so there is nothing to pick.
- */
-@Composable
-private fun FallbackChainRow(
-    direct: Boolean,
-    globalProxyEnabled: Boolean,
-    onChange: (Boolean) -> Unit,
-) {
-    var sheet by rememberSaveable { mutableStateOf(false) }
-    val proxyText = uiText("走代理", "Proxy", "Прокси")
-    val directText = uiText("直连", "Direct", "Напрямую")
-    val showDirect = direct && !globalProxyEnabled
-    ChainRow(
-        icon = if (showDirect) Icons.Rounded.Home else Icons.Rounded.VpnLock,
-        iconTint = if (showDirect) Success else Primary,
-        title = uiText("其余流量", "Everything else", "Остальное"),
-        value = if (showDirect) ChainValue(directText, Success) else ChainValue(proxyText, Primary),
-        onClick = if (globalProxyEnabled) null else ({ sheet = true }),
-    )
-    if (sheet) {
-        OptionSheet(
-            title = uiText("其余流量", "Everything else", "Остальное"),
-            subtitle = uiText(
-                "上面的规则都没命中的连接，最后走这里。",
-                "Connections that no rule above matched end up here.",
-                "Сюда попадают соединения, не совпавшие ни с одним правилом выше.",
-            ),
-            options = listOf(
-                SheetOption(
-                    value = false,
-                    title = proxyText,
-                    description = uiText("通过当前节点访问", "Go through the current node", "Через текущий узел"),
-                    icon = Icons.Rounded.VpnLock,
-                ),
-                SheetOption(
-                    value = true,
-                    title = directText,
-                    description = uiText("不经过代理，直接联网", "Connect directly, without the proxy", "Напрямую, без прокси"),
-                    icon = Icons.Rounded.Home,
-                    iconTint = Success,
-                ),
-            ),
-            selected = direct,
-            onDismiss = { sheet = false },
-            onSelect = onChange,
-        )
-    }
 }
 
 /** Geo data size, update state and button, at the bottom of the region sheet. */
