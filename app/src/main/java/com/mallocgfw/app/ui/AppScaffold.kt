@@ -750,11 +750,13 @@ internal fun ServerCard(
                 )
                 .heightIn(min = TouchTarget.Min)
                 // Cap: the widest honest values ("9999 ms" at
-                // SectionTitle, "12.5 MB/s" at Tiny) plus the 16.dp
-                // padding fit in 88.dp. Anything wider would squeeze
-                // the node name, so it ellipsizes inside the cap
-                // instead of growing.
-                .widthIn(min = TouchTarget.Min, max = 88.dp)
+                // SectionTitle, "12.5 MB/s" at Tiny) plus the stale
+                // state's clock icon (16.dp + 4.dp gap) and the 16.dp
+                // padding fit in 108.dp — at the old 88.dp the stale
+                // row ran out of width and the icon was squeezed to a
+                // sliver. Anything wider would squeeze the node name,
+                // so it ellipsizes inside the cap instead of growing.
+                .widthIn(min = TouchTarget.Min, max = 108.dp)
                 .padding(horizontal = Spacing.Medium, vertical = Spacing.Small),
             contentAlignment = Alignment.Center,
         ) {
