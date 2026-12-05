@@ -2653,9 +2653,9 @@ fun MallocGfwApp(
         val targets = nodeIds.mapNotNull { id -> servers.firstOrNull { it.id == id } }
         // S8 (download parity with the latency path): nodes whose download
         // was tested in the last 15 minutes are skipped by default — the
-        // dialog's "重测已测节点" runs them all anyway, and its estimate
-        // partitions the same way, so the dialog count and the real run
-        // agree. A download result stamps downloadTestedAtMs (see
+        // Settings "重测已测节点" default runs them all anyway, and the
+        // estimate logic (computeDownloadEstimate) partitions the same
+        // way, so the settings readout and the real run agree. A download result stamps downloadTestedAtMs (see
         // StateOps.setNodeDownload); latencyTestedAtMs is not consulted
         // here — a node latency-tested 5 minutes ago but never
         // download-tested still runs.
@@ -2672,9 +2672,9 @@ fun MallocGfwApp(
             // so — a silent tap looks broken) or nothing is supported.
             if (skippedRecentCount > 0) {
                 runtimeMessage = tr(
-                    "这 $skippedRecentCount 个节点 15 分钟内已测过下载，已跳过；要全部重测请在测速弹窗里打开“重测已测节点”。",
-                    "$skippedRecentCount nodes had their download tested in the last 15 minutes and were skipped; turn on “Retest tested nodes” in the speed-test dialog to retest them all.",
-                    "Эти узлы ($skippedRecentCount) уже проверялись на загрузку за последние 15 минут и пропущены; чтобы проверить все заново, включите «Перепроверить проверенные» в диалоге.",
+                    "这 $skippedRecentCount 个节点 15 分钟内已测过下载，已跳过；要全部重测请在设置 → 通用 → 测速里打开“重测已测节点”。",
+                    "$skippedRecentCount nodes had their download tested in the last 15 minutes and were skipped; turn on “Retest tested nodes” in Settings → General → Speed test to retest them all.",
+                    "Эти узлы ($skippedRecentCount) уже проверялись на загрузку за последние 15 минут и пропущены; чтобы проверить все заново, включите «Перепроверить проверенные» в Настройки → Общие → Проверка скорости.",
                 )
             } else {
                 showAppSnackbar(NodeSpeedTester.unsupportedMessage())
@@ -3040,7 +3040,7 @@ fun MallocGfwApp(
      *
      * S8: nodes tested within [LATENCY_RECENT_SKIP_MS] are skipped by
      * default, so tapping "测延迟" twice doesn't re-run all 332 nodes.
-     * [forceRetest] (the dialog's "重测已测节点") runs them all anyway.
+     * [forceRetest] (the Settings "重测已测节点" default) runs them all anyway.
      * Pass-2 retries are part of the same run and are never re-filtered
      * (they were just stamped by pass 1 — filtering them would skip the
      * retry entirely). Single-node manual tests ([testServerLatency])
@@ -3100,9 +3100,9 @@ fun MallocGfwApp(
             // flight (the old silent return, unchanged).
             if (skippedRecentCount > 0) {
                 runtimeMessage = tr(
-                    "这 $skippedRecentCount 个节点 15 分钟内已测过，已跳过；要全部重测请在测速弹窗里打开“重测已测节点”。",
-                    "$skippedRecentCount nodes were tested in the last 15 minutes and were skipped; turn on “Retest tested nodes” in the speed-test dialog to retest them all.",
-                    "Эти узлы ($skippedRecentCount) уже проверялись за последние 15 минут и пропущены; чтобы проверить все заново, включите «Перепроверить проверенные» в диалоге.",
+                    "这 $skippedRecentCount 个节点 15 分钟内已测过，已跳过；要全部重测请在设置 → 通用 → 测速里打开“重测已测节点”。",
+                    "$skippedRecentCount nodes were tested in the last 15 minutes and were skipped; turn on “Retest tested nodes” in Settings → General → Speed test to retest them all.",
+                    "Эти узлы ($skippedRecentCount) уже проверялись за последние 15 минут и пропущены; чтобы проверить все заново, включите «Перепроверить проверенные» в Настройки → Общие → Проверка скорости.",
                 )
             }
             return
@@ -3828,8 +3828,9 @@ fun MallocGfwApp(
             )
         }
 
-        // G1: the Settings → General → Speed test row opens the same
-        // dialog in settings mode — size default only, no test runs.
+        // The Settings → General → Speed test row opens the adjustment
+        // dialog in settings mode — the whole page lives here now
+        // (2026-12-05): size, scope and retest defaults, no test runs.
         if (showSettingsSpeedTestDialog) {
             NodesSpeedTestDialog(
                 nodes = servers,
@@ -3842,6 +3843,11 @@ fun MallocGfwApp(
                 onTestDownload = { _, _, _ -> },
                 onDismiss = { showSettingsSpeedTestDialog = false },
                 settingsMode = true,
+                initialScope = appSettings.speedTestScope,
+                initialForceRetest = appSettings.speedTestForceRetest,
+                onRunDefaultsChange = { scope, forceRetest ->
+                    AppController.edit { StateOps.setSpeedTestRunDefaults(it, scope, forceRetest) }
+                },
             )
         }
     }
@@ -3951,7 +3957,10 @@ fun MallocGfwApp(
                 // dialog open state lives here for the same reason.
                 var serversLocateNonce by rememberSaveable { mutableIntStateOf(0) }
                 var serversOneTapLatencyNonce by rememberSaveable { mutableIntStateOf(0) }
-                var serversSpeedDialogOpen by rememberSaveable { mutableStateOf(false) }
+                // 2026-12-05: the download button runs directly with the
+                // Settings defaults (no adjustment dialog on Nodes), so
+                // it is a nonce like the other two, not dialog state.
+                var serversDownloadNonce by rememberSaveable { mutableIntStateOf(0) }
                 // The three buttons only show once a subscription group
                 // exists (the old action row was hidden the same way);
                 // locate is dimmed when the selected node is not in the
@@ -4006,16 +4015,12 @@ fun MallocGfwApp(
                     serversLocateEnabled = serversLocateEnabled,
                     onServersTestLatency = { serversOneTapLatencyNonce++ },
                     onServersTestDownload = {
-                        serversSpeedDialogOpen = true
+                        serversDownloadNonce++
                     },
                     onServersOpenSpeedTestSettings = openSpeedTestSettings,
                     downloadGroupProgress = downloadGroupProgress,
                     onServersStopDownload = ::stopGroupDownload,
                     serversActionsEnabled = serversActionsEnabled,
-                    hideTimeoutProxies = appSettings.hideTimeoutProxies,
-                    onServersHideTimeoutChange = { hide ->
-                        AppController.edit { StateOps.setHideTimeoutProxies(it, hide) }
-                    },
                 ) { padding ->
                     // P3-A: shared-element root. The scopes are passed into
                     // the screens that own a shared pair (Home, NodeDetail,
@@ -4146,18 +4151,16 @@ fun MallocGfwApp(
                             onTestGroupLatency = ::testGroupLatency,
                             downloadGroupId = downloadGroupId,
                             speedTestSizeMb = appSettings.speedTestSizeMb,
-                            onSpeedTestSizeChange = { size -> AppController.edit { StateOps.setSpeedTestOptions(it, size, appSettings.speedTestServer) } },
-                            onClearTestResults = { AppController.edit { StateOps.clearTestResults(it) } },
-                            onOpenSpeedTestSettings = openSpeedTestSettings,
                             serversLoading = !serverSectionsWarmed,
                             onTestGroupDownload = ::testGroupDownload,
                             // Top-bar action triggers (hoisted state above):
-                            // locate / one-tap latency arrive as nonces,
-                            // the dialog open state lives above too.
+                            // locate / one-tap latency / direct download
+                            // run all arrive as nonces.
                             locateNonce = serversLocateNonce,
                             oneTapLatencyNonce = serversOneTapLatencyNonce,
-                            speedTestDialogOpen = serversSpeedDialogOpen,
-                            onSpeedTestDialogDismiss = { serversSpeedDialogOpen = false },
+                            downloadTestNonce = serversDownloadNonce,
+                            speedTestScope = appSettings.speedTestScope,
+                            speedTestForceRetest = appSettings.speedTestForceRetest,
                             hideTimeoutProxies = appSettings.hideTimeoutProxies,
                             freshMs = com.mallocgfw.app.model.AutoSelectEngine.freshMs(appSettings.autoSelect),
                             // P3 merge wiring: threads the shared-transition scopes into
@@ -4560,6 +4563,7 @@ fun MallocGfwApp(
                             onAutoReconnectChange = { enabled -> AppController.edit { StateOps.setAutoReconnect(it, enabled) } },
                             onAutoConnectChange = { enabled -> AppController.edit { StateOps.setAutoConnectOnLaunch(it, enabled) } },
                             onOpenSpeedTest = { showSettingsSpeedTestDialog = true },
+                            onHideTimeoutChange = { hide -> AppController.edit { StateOps.setHideTimeoutProxies(it, hide) } },
                             onMonitorIntervalChange = { minutes ->
                                 // setMonitorInterval is fail-closed (null
                                 // out of 1..60); the slider only produces

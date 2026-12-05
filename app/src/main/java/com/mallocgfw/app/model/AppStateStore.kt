@@ -499,6 +499,8 @@ object AppStateStore {
                 put("proxyQuicEnabled", state.settings.proxyQuicEnabled)
                 put("fallbackDirect", state.settings.fallbackDirect)
                 put("speedTestSizeMb", state.settings.speedTestSizeMb)
+                put("speedTestScope", state.settings.speedTestScope.name)
+                put("speedTestForceRetest", state.settings.speedTestForceRetest)
                 put("speedTestServer", state.settings.speedTestServer)
                 put("delayTestUrl", state.settings.delayTestUrl)
                 put("delayTestTimeoutSeconds", state.settings.delayTestTimeoutSeconds)
@@ -568,6 +570,8 @@ object AppStateStore {
             fallbackDirect = optBoolean("fallbackDirect", defaults.fallbackDirect),
             speedTestSizeMb = optInt("speedTestSizeMb", defaults.speedTestSizeMb)
                 .takeIf { it in SpeedTestSizeOptionsMb } ?: defaults.speedTestSizeMb,
+            speedTestScope = optString("speedTestScope").toEnumOrDefault(defaults.speedTestScope),
+            speedTestForceRetest = optBoolean("speedTestForceRetest", defaults.speedTestForceRetest),
             speedTestServer = optString("speedTestServer", defaults.speedTestServer)
                 .takeIf { SpeedTestServers.isPreset(it) || SpeedTestServers.isValidCustomUrl(it) } ?: defaults.speedTestServer,
             delayTestUrl = optString("delayTestUrl", defaults.delayTestUrl)
