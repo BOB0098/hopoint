@@ -37,13 +37,17 @@ jobs:
           ls "$SDK/cmdline-tools" || true
 
       - name: Accept licenses and install SDK platform and build tools
-        # AGP 9 compileSdk is release(37) with minorApiLevel = 1.
+        # AGP 9 compileSdk is release(37) with minorApiLevel = 1, which maps to
+        # the PREVIEW package "platforms;android-37.1" (not "platforms;android-37").
+        # Preview packages require --channel=1; stable channel cannot see them.
         run: |
           SDK=/usr/local/lib/android/sdk
           SM=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
           echo "sdkmanager=$SM"
           yes | "$SM" --licenses > /dev/null || true
-          "$SM" --install "platform-tools" "platforms;android-37" "build-tools;37.0.0"
+          "$SM" --channel=1 --install "platforms;android-37.1"
+          "$SM" --install "platform-tools" "build-tools;37.0.0"
+          echo "=== installed platform 37 / build-tools 37 ==="
           "$SM" --list_installed | grep -E "platforms;android-37|build-tools;37" || true
 
       - name: Generate temporary release signing key
