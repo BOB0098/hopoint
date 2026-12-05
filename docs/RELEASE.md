@@ -26,7 +26,7 @@
 release 构建从仓库根目录的 `keystore.properties` 读签名信息，该文件不进版本库：
 
 ```properties
-storeFile=keystore/hopoint.jks
+storeFile=keystore/hopoint-release.jks
 storePassword=…
 keyAlias=hopoint
 keyPassword=…
@@ -53,16 +53,23 @@ Artifacts 下载安装。
 ## 构建
 
 ```bash
-export JAVA_HOME=/opt/jdk17 ANDROID_HOME=/opt/android-sdk
+export JAVA_HOME=/opt/jdk21 ANDROID_HOME=/opt/android-sdk
 
 # 测试用的可安装包（debug 签名，applicationId 带 .debug）
 ./gradlew :app:assembleDebug
 
-# 发布包（R8 + 资源压缩 + release 签名）
+# 发布包（R8 + 资源压缩 + release 签名，需 keystore.properties）
 ./gradlew :app:assembleRelease
 ```
 
-产物：`app/build/outputs/apk/release/app-release.apk`。
+产物：`app/build/outputs/apk/release/app-release.apk`。JDK 需 21+（Paparazzi 插件要求）。
+
+### CI 正式发布（推荐）
+
+[`.github/workflows/release-official.yml`](../.github/workflows/release-official.yml) 从仓库 Secrets
+读取正式 keystore（`RELEASE_KEYSTORE_B64` / `RELEASE_STORE_PASS` / `RELEASE_KEY_PASS` /
+`RELEASE_KEY_ALIAS`），构建、验签后自动创建 Release 上传 APK 与 `SHA256SUMS.txt`。
+密钥不进源码库。点 **Run workflow** 即可发布，tag 留空时自动取 `v${versionName}`。
 
 ## 旧数据怎么过来
 

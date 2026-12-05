@@ -44,7 +44,6 @@ import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.TimerOff
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -140,8 +139,6 @@ internal fun AppScaffold(
     downloadGroupProgress: String? = null,
     onServersStopDownload: (() -> Unit)? = null,
     serversActionsEnabled: Boolean = false,
-    hideTimeoutProxies: Boolean = false,
-    onServersHideTimeoutChange: ((Boolean) -> Unit)? = null,
     content: @Composable (PaddingValues) -> Unit,
 ) {
     // Everything under the tab bar is recorded so the glass can refract it.
@@ -170,8 +167,6 @@ internal fun AppScaffold(
                         downloadGroupProgress = downloadGroupProgress,
                         onServersStopDownload = onServersStopDownload,
                         serversActionsEnabled = serversActionsEnabled,
-                        hideTimeoutProxies = hideTimeoutProxies,
-                        onServersHideTimeoutChange = onServersHideTimeoutChange,
                     )
                 }
             }
@@ -297,8 +292,6 @@ internal fun FixedMainTopBar(
     downloadGroupProgress: String? = null,
     onServersStopDownload: (() -> Unit)? = null,
     serversActionsEnabled: Boolean = false,
-    hideTimeoutProxies: Boolean = false,
-    onServersHideTimeoutChange: ((Boolean) -> Unit)? = null,
 ) {
     Box(
         modifier = Modifier
@@ -317,8 +310,6 @@ internal fun FixedMainTopBar(
             downloadGroupProgress = downloadGroupProgress,
             onServersStopDownload = onServersStopDownload,
             serversActionsEnabled = serversActionsEnabled,
-            hideTimeoutProxies = hideTimeoutProxies,
-            onServersHideTimeoutChange = onServersHideTimeoutChange,
         )
     }
 }
@@ -337,8 +328,6 @@ internal fun MainTopBar(
     downloadGroupProgress: String? = null,
     onServersStopDownload: (() -> Unit)? = null,
     serversActionsEnabled: Boolean = false,
-    hideTimeoutProxies: Boolean = false,
-    onServersHideTimeoutChange: ((Boolean) -> Unit)? = null,
 ) {
     val title = when (screen) {
         AppScreen.Home -> APP_BRAND_NAME
@@ -398,18 +387,12 @@ internal fun MainTopBar(
                     // The three node actions live in this row now (user
                     // feedback 2026-12-04: the standalone action row
                     // under the chips cost a grid row): locate + one-tap
-                    // latency + download test, then the "隐藏超时代理"
-                    // switch. Icon buttons, not pills — pills plus the
-                    // menu would squeeze the title. The "+" moved to the
-                    // 配置 tab's top bar (user feedback 2026-12-04):
-                    // adding nodes belongs with the subscriptions. The
-                    // switch used to live in a ⋮ menu (FlClash proxies
-                    // ⋮ menu, same position, one item); user feedback
-                    // 2026-12-04: one item does not deserve a menu, so
-                    // it sits here as the app's own TogglePill next to
-                    // the speed-test buttons, with a timer-off icon so
-                    // the bare pill says what it switches. Hidden until
-                    // a subscription group exists (the old row was too).
+                    // latency + download test. Icon buttons, not pills —
+                    // pills plus the menu would squeeze the title. The
+                    // "+" moved to the 配置 tab's top bar (user feedback
+                    // 2026-12-04): adding nodes belongs with the
+                    // subscriptions. Hidden until a subscription group
+                    // exists (the old row was too).
                     if (serversActionsEnabled) {
                         IconButtonCard(
                             icon = Icons.Rounded.MyLocation,
@@ -475,31 +458,11 @@ internal fun MainTopBar(
                                 tint = Primary,
                             )
                         }
-                        // The switch itself announces 开/关 (TogglePill
-                        // carries the Switch role); the merged semantics
-                        // give it the full name for TalkBack.
-                        // uiText is @Composable: resolve it here, not
-                        // inside Modifier.semantics (not a @Composable
-                        // context).
-                        val hideTimeoutDesc = uiText("隐藏超时代理", "Hide timed-out proxies", "Скрывать прокси с таймаутом")
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.semantics(mergeDescendants = true) {
-                                contentDescription = hideTimeoutDesc
-                            },
-                        ) {
-                            Icon(
-                                Icons.Rounded.TimerOff,
-                                contentDescription = null,
-                                tint = TextSecondary,
-                                modifier = Modifier.size(22.dp),
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            TogglePill(
-                                checked = hideTimeoutProxies,
-                                onClick = { onServersHideTimeoutChange?.invoke(!hideTimeoutProxies) },
-                            )
-                        }
+                        // The "隐藏超时节点" switch used to sit here
+                        // (2026-12-04); it moved to Settings → General
+                        // → Speed test on 2026-12-05 (user decision),
+                        // next to the speed-test defaults — the top bar
+                        // keeps only the three test actions.
                     }
                 }
                 else -> Unit

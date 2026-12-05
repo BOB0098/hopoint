@@ -922,6 +922,24 @@ object StateOps {
         )
 
     /**
+     * The run defaults edited on the Settings speed-test page (user
+     * decision 2026-12-05): which nodes a top-bar download run covers,
+     * and whether nodes tested in the last 15 minutes run again. The
+     * scope is an enum, so there is nothing out-of-set to clamp.
+     */
+    fun setSpeedTestRunDefaults(
+        state: PersistedAppState,
+        scope: com.mallocgfw.app.model.SpeedTestScope,
+        forceRetest: Boolean,
+    ): PersistedAppState =
+        state.copy(
+            settings = state.settings.copy(
+                speedTestScope = scope,
+                speedTestForceRetest = forceRetest,
+            ),
+        )
+
+    /**
      * b2: persist a manual subscription order (drag reorder on the Config
      * tab). Ids not in [ids] keep their relative order at the end (a
      * subscription added mid-drag, or one the caller didn't list);

@@ -59,6 +59,10 @@
 
 从 [Releases](https://github.com/BOB0098/hopoint/releases/latest) 取
 `Hopoint-x.y.z-arm64.apk`，校验值见同页 `SHA256SUMS.txt`。
+发布包用项目正式 keystore 签名，同证书版本可直接覆盖升级，数据不丢。
+
+当前最新 **1.0.1**（versionCode 10001）：
+SHA256 `a20e888e4a388f99b5ff6bbce74f927280dfa2be08fb5f1cdf9145dfcd679d07`。
 
 只提供 `arm64-v8a`，Android 8.0 及以上。
 
@@ -86,18 +90,25 @@ keyPassword=…
 
 没有签名配置时用 Debug 构建。产物在 `app/build/outputs/apk/{debug,release}/`。
 
-### 用 GitHub Actions 构建可安装包
+### 用 GitHub Actions 出包
 
-没有本地 Android SDK 也能出包：仓库带了 [构建工作流](.github/workflows/build-apk.yml)。
+没有本地 Android SDK 也能出包，仓库带两个工作流：
 
-1. 打开 [Actions → Build release APK](../../actions/workflows/build-apk.yml)，点 **Run workflow**；
-   向 `fix/cleanup-perf-size-review` 分支 push 也会自动触发。
-2. 工作流会安装 SDK 37、用一把**临时生成的密钥**签名，跑 `assembleRelease`（R8 + 资源压缩）。
-3. 构建结束后，从本次 run 的 **Artifacts** 下载 `Hopoint-1.0.1-arm64`。
+| 工作流 | 签名 | 产物 | 用途 |
+|---|---|---|---|
+| [Build release APK](.github/workflows/build-apk.yml) | 临时生成 | Actions Artifacts | 体验与验证 |
+| [Release official signed APK](.github/workflows/release-official.yml) | 正式 keystore | GitHub Release | 正式发布 |
 
-> 这个包用临时密钥签名，**仅供体验与验证**：它和正式版签名不同，无法覆盖安装正式版，
-> 需要先卸载。正式发布包仍须用仓库根目录的 `keystore.properties`（正式 keystore）构建，
-> 见 [docs/RELEASE.md](docs/RELEASE.md)。`SHA256SUMS.txt` 在 Artifacts 里一并给出。
+**正式包**：打开 [Actions → Release official signed APK](../../actions/workflows/release-official.yml)，
+点 **Run workflow**。正式 keystore 存在仓库 Secrets 里（`RELEASE_KEYSTORE_B64` 等），
+构建时临时注入、不进源码库。工作流跑 `assembleRelease`（R8 + 资源压缩）、验签，
+然后创建 Release 并上传 APK 与 `SHA256SUMS.txt`。tag 留空时自动用 `versionName` 加上 `v` 前缀。
+
+**体验包**：打开 [Actions → Build release APK](../../actions/workflows/build-apk.yml)，
+点 **Run workflow**，从本次 run 的 Artifacts 下载。它用一把**临时生成的密钥**签名，
+**仅供体验**：与正式版签名不同，无法覆盖安装正式版，需先卸载。
+
+签名与发版的完整细节见 [docs/RELEASE.md](docs/RELEASE.md)。
 
 `go-core/` 是一份独立的 Go 实现，把「节点字段 → Xray 出站 JSON」重写了一遍，
 用 31 个夹具与 Kotlin 侧做差分校验。它不在 APK 里，只作为可执行的规格存在：
