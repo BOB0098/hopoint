@@ -581,7 +581,7 @@ internal fun AddRuleSourceScreen(
                     placeholder = {
                         CompactInputPlaceholder(uiText("可不填，会自动命名", "Optional; named automatically", "Необязательно, назовём сами"))
                     },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = Radius.MediumShape,
                     colors = ruleFieldColors(),
                     singleLine = true,
                 )
@@ -599,7 +599,7 @@ internal fun AddRuleSourceScreen(
                         maxLines = 4,
                         label = { CompactInputLabel("规则 URL") },
                         placeholder = { CompactInputPlaceholder("https://raw.githubusercontent.com/...") },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = Radius.MediumShape,
                         colors = ruleFieldColors(),
                     )
                     if (normalizedUrl != input.text.trim() && normalizedUrl.isNotBlank()) {
@@ -626,7 +626,7 @@ internal fun AddRuleSourceScreen(
                         textStyle = compactInputTextStyle(),
                         label = { CompactInputLabel(uiText("网址、域名或 IP", "Link, domain or IP", "Ссылка, домен или IP")) },
                         placeholder = { CompactInputPlaceholder("chatgpt.com") },
-                        shape = RoundedCornerShape(14.dp),
+                        shape = Radius.MediumShape,
                         colors = ruleFieldColors(),
                         singleLine = true,
                     )
@@ -809,7 +809,7 @@ internal fun AddRuleSourceScreen(
                             visualTransformation = if (errorLines.isNotEmpty()) RuleErrorLineVisualTransformation(errorLines) else VisualTransformation.None,
                             label = { CompactInputLabel("规则文本") },
                             placeholder = { CompactInputPlaceholder("DOMAIN-SUFFIX,example.com,PROXY") },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = Radius.MediumShape,
                             colors = ruleFieldColors(),
                         )
                         Spacer(Modifier.height(Spacing.Large))
@@ -1148,7 +1148,7 @@ private fun NodePolicyPickerDialog(
                     label = { CompactInputLabel("搜索节点") },
                     placeholder = { CompactInputPlaceholder("输入节点名、订阅、协议") },
                     singleLine = true,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = Radius.MediumShape,
                     colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = SurfaceLow,
                         unfocusedContainerColor = SurfaceLow,

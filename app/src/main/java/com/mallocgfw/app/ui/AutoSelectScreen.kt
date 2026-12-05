@@ -796,7 +796,7 @@ internal fun <T> OptionDialog(
         onDismiss = onDismiss,
         onSave = { onPick(pending) },
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
             options.forEach { option ->
                 ChoiceOptionCard(
                     icon = option.icon,
@@ -829,7 +829,7 @@ private fun GroupPickerDialog(
         onDismiss = onDismiss,
         onSave = { onPick(pending) },
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
             ChoiceOptionCard(
                 icon = Icons.Rounded.Layers,
                 title = uiText("全部分组", "All groups", "Все группы"),
@@ -880,7 +880,7 @@ private fun RegionDialog(
             onPick(mode, regions, locked)
         },
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
             ChoiceOptionCard(
                 icon = Icons.Rounded.Public,
                 title = uiText("不限地区", "Any country", "Любая страна"),
@@ -966,7 +966,7 @@ private fun RegionChips(codes: List<String>, chosen: List<String>, inRange: Map<
                     .background(if (selected) Primary.copy(alpha = 0.16f) else SurfaceLow)
                     .clickable { onTap(code) }
                     .heightIn(min = TouchTarget.Min)
-                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                    .padding(horizontal = Spacing.Large, vertical = Spacing.Medium),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (selected) {
@@ -1041,7 +1041,7 @@ private fun KeywordDialog(
             onValueChange = { text = it.take(200) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
+            shape = Radius.MediumShape,
             colors = OutlinedTextFieldDefaults.colors(
                 focusedTextColor = TextPrimary,
                 unfocusedTextColor = TextPrimary,
@@ -1076,7 +1076,7 @@ internal fun SpeedTestOptionsDialog(
         onDismiss = onDismiss,
         onSave = { onSave(pendingSize, if (pendingServer == "custom") custom.trim() else pendingServer) },
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium), verticalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
                 com.mallocgfw.app.model.SpeedTestSizeOptionsMb.forEach { mb ->
                     ChoiceChip(text = uiText("$mb MB", "$mb MB", "$mb МБ"), selected = pendingSize == mb, onClick = { pendingSize = mb })
@@ -1112,7 +1112,7 @@ internal fun SpeedTestOptionsDialog(
                     placeholder = { Text("https://…") },
                     isError = custom.isNotBlank() && !customValid,
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = Radius.MediumShape,
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = TextPrimary,
                         unfocusedTextColor = TextPrimary,

@@ -4064,16 +4064,12 @@ fun MallocGfwApp(
                             // must NOT pause "switch when better" (A5).
                             // The home card row only mounts while
                             // auto-select is off (where the pause is a
-                            // no-op anyway); the health sheet shows the
-                            // same offer while auto-select is on, and one
-                            // tap there used to pause "switch when
-                            // better" indefinitely. Tapping a node row or
+                            // no-op anyway). Tapping a node row or
                             // the detail page's connect button still
                             // pauses — those are real manual picks.
                             onSwitchToFastest = { id ->
                                 servers.firstOrNull { it.id == id }?.let { connectOrSwitchServer(it, navigateHomeAfterStart = true) }
                             },
-                            onRetestNode = ::testServerLatency,
                             onOpenStats = { navigateSecondary(AppScreen.Stats) },
                             onOpenImport = { goToMain(MainTab.Import) },
                             // W3 simplify/home: mode changes go through
@@ -4559,6 +4555,12 @@ fun MallocGfwApp(
                             // reached from the Nodes page, which the parallel
                             // flclash-nodes agent is removing it from).
                             onOpenAutoSelect = { navigateSecondary(AppScreen.AutoSelect) },
+                            // IA regroup 2026-12-05: Wi-Fi rules and the
+                            // quick-settings tile rows moved from Advanced
+                            // to General (connection behaviour / system
+                            // integration); same destinations as before.
+                            onOpenWifiRules = { navigateSecondary(AppScreen.WifiRules) },
+                            onAddQuickSettingsTile = ::requestQuickSettingsTile,
                             onDelayTestChange = ::updateDelayTestSettings,
                             onAutoReconnectChange = { enabled -> AppController.edit { StateOps.setAutoReconnect(it, enabled) } },
                             onAutoConnectChange = { enabled -> AppController.edit { StateOps.setAutoConnectOnLaunch(it, enabled) } },
@@ -4592,8 +4594,6 @@ fun MallocGfwApp(
                             onSyncNow = ::syncAllResources,
                             onOpenRules = { navigateSecondary(AppScreen.Rules) },
                             onOpenPerApp = { navigateSecondary(AppScreen.PerApp) },
-                            onOpenWifiRules = { navigateSecondary(AppScreen.WifiRules) },
-                            onAddQuickSettingsTile = ::requestQuickSettingsTile,
                             onDnsChange = ::updateDnsSettings,
                             onOpenDiagnostics = { navigateSecondary(AppScreen.Diagnostics) },
                             onOpenPermission = { navigateSecondary(AppScreen.Permission) },

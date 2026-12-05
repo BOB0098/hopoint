@@ -69,7 +69,7 @@ internal fun SmartRoutingSheet(
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(start = Spacing.XXLarge, end = Spacing.XXLarge, top = Spacing.Medium, bottom = Spacing.XXLarge),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(Spacing.Large),
         ) {
             Column(
                 modifier = Modifier.padding(start = Spacing.XSmall, bottom = Spacing.Small),
