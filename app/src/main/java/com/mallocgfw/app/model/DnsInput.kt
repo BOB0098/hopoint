@@ -105,6 +105,84 @@ object DnsInput {
     )
 
     /**
+     * Last-resort bootstrap resolver. It only looks up names the process
+     * itself needs — above all the encrypted DNS host name — when no system
+     * DNS is available. It never answers the tunnel's own queries: the
+     * proxy-side resolver is [remoteDoh], not a plain server.
+     */
+    const val BOOTSTRAP_FALLBACK = "1.1.1.1"
+
+    /**
+     * The built-in remote DNS: Cloudflare's DoH endpoint (the encrypted form
+     * of the 1.1.1.1 resolver Remote mode used to query in plain text). It
+     * runs through the same encrypted-DNS machinery as a custom DoH value;
+     * its host name is resolved through the system DNS, which keeps the
+     * bootstrap role (see [Resolution.bootstrapServer]).
+     */
+    val remoteDoh: EncryptedDns =
+        EncryptedDns(EncryptedDns.Kind.DoH, "cloudflare-dns.com", 443, "/dns-query")
+
+    /**
+     * The encrypted DNS a mode selects on its own, before any fallback:
+     * Remote is the built-in [remoteDoh], Custom is its parsed value,
+     * System is plain (the system DNS itself, direct).
+     */
+    fun selectedEncryptedDns(mode: AppDnsMode, customValue: String): EncryptedDns? = when (mode) {
+        AppDnsMode.Remote -> remoteDoh
+        AppDnsMode.Custom -> encryptedOf(customValue)
+        AppDnsMode.System -> null
+    }
+
+    /** How one connect resolves DNS; see [resolution]. */
+    data class Resolution(
+        /** Encrypted DNS in effect, or null when plain DNS answers. */
+        val encrypted: EncryptedDns?,
+        /** Plain server IP when [encrypted] is null. */
+        val plainServer: String?,
+        /**
+         * IP the process-level resolver uses: the bootstrap for the DoH host
+         * name and other core lookups. The system DNS whenever there is one.
+         */
+        val bootstrapServer: String?,
+    )
+
+    /**
+     * The DNS resolution for [mode], given the system DNS read off the live
+     * network ([systemDns], null when none was found):
+     * - System: the system DNS itself, direct — it is the direct-side and
+     *   bootstrap resolver. With no system DNS, the fallback is the
+     *   encrypted [remoteDoh], never a plain remote server.
+     * - Remote: always [remoteDoh]; the system DNS only bootstraps it.
+     * - Custom: the value as parsed — a plain IP answers directly, an
+     *   encrypted value runs encrypted with the system DNS as bootstrap,
+     *   an unusable value falls back to the system DNS, then
+     *   [BOOTSTRAP_FALLBACK].
+     */
+    fun resolution(mode: AppDnsMode, customValue: String, systemDns: String?): Resolution {
+        selectedEncryptedDns(mode, customValue)?.let { encrypted ->
+            return Resolution(encrypted, null, systemDns ?: BOOTSTRAP_FALLBACK)
+        }
+        return when (mode) {
+            AppDnsMode.System ->
+                if (systemDns != null) {
+                    Resolution(null, systemDns, systemDns)
+                } else {
+                    Resolution(remoteDoh, null, BOOTSTRAP_FALLBACK)
+                }
+            // Unreachable: Remote always selects remoteDoh above.
+            AppDnsMode.Remote -> Resolution(remoteDoh, null, systemDns ?: BOOTSTRAP_FALLBACK)
+            AppDnsMode.Custom -> {
+                val host = hostOf(customValue)
+                if (host != null) {
+                    Resolution(null, host, host)
+                } else {
+                    Resolution(null, systemDns ?: BOOTSTRAP_FALLBACK, systemDns ?: BOOTSTRAP_FALLBACK)
+                }
+            }
+        }
+    }
+
+    /**
      * Full-width characters a Chinese / Japanese input method types in place of
      * ASCII (。 ． ： ／ ０-９ …) become their ASCII forms, so "127。0。0。1" is
      * read, shown and saved as "127.0.0.1". Length is unchanged, so it can run

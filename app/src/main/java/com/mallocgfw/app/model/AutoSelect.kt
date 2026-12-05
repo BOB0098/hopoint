@@ -73,7 +73,15 @@ data class AutoSelectSettings(
     val latencyToleranceMs: Int = 100,
     /** WhenBetter + download / balanced: switch only to a node at least this much better (%). */
     val speedTolerancePercent: Int = 30,
-    val checkIntervalMinutes: Int = 5,
+    // Settings subtraction 2026-12-06 (baseline section 7 item 21 +
+    // peers U8): no UI anymore; the built-in cadence is 8 h, matching
+    // Karing's auto-select interval default — the old 5 min re-tested
+    // candidates far more often than a phone needs, at real battery and
+    // data cost. This field is the periodic re-check the VPN service's
+    // auto-select monitor sleeps on; failure-triggered re-selection does
+    // not read it. Stored values other than the old 5 min default keep
+    // working silently (see AppStateStore.migrateSettingsSubtraction).
+    val checkIntervalMinutes: Int = 480,
     /** WhenBetter: at least this long between two switches (0: no limit). Failures always switch. */
     val minSwitchIntervalMinutes: Int = 10,
     /** Download / balanced: re-run download tests after this many hours. */
@@ -89,7 +97,7 @@ data class AutoSelectSettings(
         regions = regions.map { it.uppercase(Locale.ROOT) }.filter(String::isNotBlank).distinct(),
         latencyToleranceMs = latencyToleranceMs.takeIf { it in LatencyToleranceOptions } ?: 100,
         speedTolerancePercent = speedTolerancePercent.takeIf { it in SpeedToleranceOptions } ?: 30,
-        checkIntervalMinutes = checkIntervalMinutes.takeIf { it in CheckIntervalOptions } ?: 5,
+        checkIntervalMinutes = checkIntervalMinutes.takeIf { it in CheckIntervalOptions || it == 480 } ?: 480,
         minSwitchIntervalMinutes = minSwitchIntervalMinutes.takeIf { it in MinSwitchIntervalOptions } ?: 10,
         speedRetestHours = speedRetestHours.takeIf { it in SpeedRetestOptions } ?: 6,
         speedCandidates = speedCandidates.takeIf { it in SpeedCandidateOptions } ?: 5,
@@ -399,11 +407,13 @@ object AutoSelectEngine {
      * the check interval. pickBeforeConnect and KeepTopPool already used
      * it; evaluate and the failover hooks each used their own (monitor
      * interval / 15 min), so the same "fresh failure" meant three
-     * different ages. Default 2×5 = 10 min, the value the old
-     * monitor-interval window defaulted to.
+     * different ages. The window follows the interval wherever it
+     * goes: with the built-in 8 h interval (U8) it is 16 h, so results
+     * stay usable between two periodic checks instead of going stale
+     * at the old 60 min cap while the next check is still hours away.
      */
     fun freshMs(settings: AutoSelectSettings): Long =
-        settings.checkIntervalMinutes.coerceIn(1, 60) * 2 * MINUTE_MS
+        settings.checkIntervalMinutes.coerceAtLeast(1) * 2 * MINUTE_MS
 
     /** A latency result counts as fresh for auto-select decisions. */
     fun isFresh(node: ServerNode, settings: AutoSelectSettings, nowMs: Long = System.currentTimeMillis()): Boolean =

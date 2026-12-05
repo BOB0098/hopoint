@@ -144,6 +144,75 @@ class DnsInputTest {
     }
 
     @Test
+    fun remoteDohIsTheCloudflareEndpoint() {
+        val dns = DnsInput.remoteDoh
+        assertEquals(DnsInput.EncryptedDns.Kind.DoH, dns.kind)
+        assertEquals("cloudflare-dns.com", dns.host)
+        assertEquals(443, dns.port)
+        assertEquals("https://cloudflare-dns.com:443/dns-query", dns.xrayServer)
+        assertEquals(dns, DnsInput.selectedEncryptedDns(AppDnsMode.Remote, ""))
+        assertEquals(dns, DnsInput.selectedEncryptedDns(AppDnsMode.Remote, "223.5.5.5"))
+        assertNull(DnsInput.selectedEncryptedDns(AppDnsMode.System, ""))
+        assertEquals(
+            DnsInput.encryptedOf("https://dns.google/dns-query"),
+            DnsInput.selectedEncryptedDns(AppDnsMode.Custom, "https://dns.google/dns-query"),
+        )
+        assertNull(DnsInput.selectedEncryptedDns(AppDnsMode.Custom, "223.5.5.5"))
+    }
+
+    @Test
+    fun systemModeRunsOnTheSystemDnsAndFallsBackToDoh() {
+        val withSystem = DnsInput.resolution(AppDnsMode.System, "", "192.168.1.1")
+        assertNull(withSystem.encrypted)
+        assertEquals("192.168.1.1", withSystem.plainServer)
+        assertEquals("192.168.1.1", withSystem.bootstrapServer)
+
+        // No system DNS: the proxy-side fallback is the encrypted DoH, never
+        // a plain remote server; 1.1.1.1 remains only as its bootstrap.
+        val noSystem = DnsInput.resolution(AppDnsMode.System, "", null)
+        assertEquals(DnsInput.remoteDoh, noSystem.encrypted)
+        assertNull(noSystem.plainServer)
+        assertEquals(DnsInput.BOOTSTRAP_FALLBACK, noSystem.bootstrapServer)
+    }
+
+    @Test
+    fun remoteModeIsDohWithTheSystemDnsAsBootstrap() {
+        val withSystem = DnsInput.resolution(AppDnsMode.Remote, "", "192.168.1.1")
+        assertEquals(DnsInput.remoteDoh, withSystem.encrypted)
+        assertNull(withSystem.plainServer)
+        assertEquals("192.168.1.1", withSystem.bootstrapServer)
+
+        val noSystem = DnsInput.resolution(AppDnsMode.Remote, "", null)
+        assertEquals(DnsInput.remoteDoh, noSystem.encrypted)
+        assertEquals(DnsInput.BOOTSTRAP_FALLBACK, noSystem.bootstrapServer)
+    }
+
+    @Test
+    fun customModeResolutionIsUnchanged() {
+        // Plain IP: answers directly, and is its own bootstrap (the system
+        // DNS passed in is not used).
+        val plain = DnsInput.resolution(AppDnsMode.Custom, "223.5.5.5", "192.168.1.1")
+        assertNull(plain.encrypted)
+        assertEquals("223.5.5.5", plain.plainServer)
+        assertEquals("223.5.5.5", plain.bootstrapServer)
+
+        // Encrypted value: runs encrypted, the system DNS bootstraps its host name.
+        val encrypted = DnsInput.resolution(AppDnsMode.Custom, "https://dns.google/dns-query", "192.168.1.1")
+        assertEquals(DnsInput.encryptedOf("https://dns.google/dns-query"), encrypted.encrypted)
+        assertNull(encrypted.plainServer)
+        assertEquals("192.168.1.1", encrypted.bootstrapServer)
+
+        // Unusable value: the system DNS, then the bootstrap fallback.
+        val unusable = DnsInput.resolution(AppDnsMode.Custom, "not a dns", "192.168.1.1")
+        assertNull(unusable.encrypted)
+        assertEquals("192.168.1.1", unusable.plainServer)
+        assertEquals("192.168.1.1", unusable.bootstrapServer)
+        val unusableNoSystem = DnsInput.resolution(AppDnsMode.Custom, "not a dns", null)
+        assertEquals(DnsInput.BOOTSTRAP_FALLBACK, unusableNoSystem.plainServer)
+        assertEquals(DnsInput.BOOTSTRAP_FALLBACK, unusableNoSystem.bootstrapServer)
+    }
+
+    @Test
     fun presetsAreValid() {
         DnsInput.presets.forEach { assertTrue(it.address, DnsInput.isValid(it.address)) }
         DnsInput.encryptedPresets.forEach { assertTrue(it.address, DnsInput.encryptedOf(it.address) != null) }

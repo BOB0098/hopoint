@@ -286,6 +286,58 @@ class XrayConfigFactoryTest {
     }
 
     @Test
+    fun remoteDohRunsThroughTheDnsModule() {
+        // How the connect path now builds Remote mode (and the no-system-DNS
+        // fallback of System mode): the built-in DoH at the module address.
+        val config = JSONObject(
+            XrayConfigFactory.buildVpn(
+                node = testNode(),
+                geoRoutingRegion = AppGeoRoutingRegion.China,
+                dnsServer = XrayConfigFactory.ENCRYPTED_DNS_ADDRESS,
+                encryptedDns = com.mallocgfw.app.model.DnsInput.remoteDoh,
+            ),
+        )
+        val dns = config.getJSONObject("dns")
+        assertEquals("https://cloudflare-dns.com:443/dns-query", dns.getJSONArray("servers").getString(0))
+        assertEquals("UseIP", dns.getString("queryStrategy"))
+
+        // Baseline section 1 (phase 2): the pin is port-only -- port 53 to
+        // ANY destination takes the encrypted-DNS outbound whenever an
+        // encrypted DNS is configured, the module's own address included.
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        val pinned = rules.getJSONObject(
+            rules.indexOfFirstRule { it.optString("port") == "53" && !it.has("ip") },
+        )
+        assertEquals("53", pinned.optString("port"))
+        assertEquals("encrypted-dns-out", pinned.optString("outboundTag"))
+
+        val outbounds = config.getJSONArray("outbounds")
+        assertTrue((0 until outbounds.length()).none { outbounds.getJSONObject(it).optString("tag") == "remote-dns-out" })
+        assertTrue((0 until outbounds.length()).any { outbounds.getJSONObject(it).optString("tag") == "encrypted-dns-out" })
+
+        // The DoH host name is a foreign encrypted host: from China its
+        // connection is forced through the node, like a custom DoH value.
+        val dohRule = rules.getJSONObject(
+            rules.indexOfFirstRule {
+                it.domainValues().contains("full:cloudflare-dns.com") && it.optString("port") == "443"
+            },
+        )
+        assertEquals("proxy", dohRule.optString("outboundTag"))
+    }
+
+    @Test
+    fun systemDnsStaysPlainAndDirect() {
+        // System mode with a system DNS found: no dns section is generated
+        // and the pinned rule sends its port-53 traffic direct.
+        val config = JSONObject(XrayConfigFactory.buildVpn(node = testNode(), dnsServer = "192.168.1.1"))
+        assertFalse(config.has("dns"))
+        val rules = config.getJSONObject("routing").getJSONArray("rules")
+        val pinned = rules.getJSONObject(rules.indexOfFirstRule { it.optString("port") == "53" && !it.has("ip") })
+        assertEquals("53", pinned.optString("port"))
+        assertEquals("direct", pinned.optString("outboundTag"))
+    }
+
+    @Test
     fun perAppNodeBecomesProcessRuleEvenInGlobalMode() {
         val appRule = com.mallocgfw.app.model.XrayRoutingRule(
             target = com.mallocgfw.app.model.RuleTargetPolicy.Proxy,

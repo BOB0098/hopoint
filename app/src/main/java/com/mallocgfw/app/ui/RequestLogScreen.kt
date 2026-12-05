@@ -101,12 +101,11 @@ internal fun readRequestLogTail(
  * reads once per visit (manual refresh still re-reads) and does not
  * poll. Rows are real log lines only.
  *
- * The recording switch is the screen's enabler, not decoration: the
- * access log is only written while the Xray log level is Info
- * ([AppLogManager.recordsAccessLog]), and the level is baked at Warning
- * otherwise — without the switch this screen could never show a row.
- * Toggling it reconnects once when connected, since the access-log path
- * is baked into the Xray config at core start.
+ * The access log is only written while the Xray log level is Info or
+ * Debug ([AppLogManager.recordsAccessLog]); the level lives in the
+ * developer-gated Developer screen since the 2026-12-06 settings
+ * subtraction (#14) removed this screen's old "record requests" switch,
+ * which wrote the same single value from a second place.
  */
 @Composable
 internal fun RequestLogScreen(
@@ -114,7 +113,6 @@ internal fun RequestLogScreen(
     connectionStatus: ConnectionStatus,
     accessLoggingEnabled: Boolean,
     onBack: () -> Unit,
-    onToggleRecording: (Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -146,7 +144,6 @@ internal fun RequestLogScreen(
         accessLoggingEnabled = accessLoggingEnabled,
         clearMessage = clearMessage,
         onBack = onBack,
-        onToggleRecording = onToggleRecording,
         onRefresh = { clearMessage = null; refreshTick++ },
         onClear = {
             scope.launch(Dispatchers.IO) {
@@ -175,7 +172,6 @@ internal fun RequestLogContent(
     connectionStatus: ConnectionStatus,
     accessLoggingEnabled: Boolean,
     onBack: () -> Unit,
-    onToggleRecording: (Boolean) -> Unit,
     onRefresh: () -> Unit,
     onClear: () -> Unit,
     /** D9: shown when clearing the file failed; null otherwise. */
@@ -227,42 +223,6 @@ internal fun RequestLogContent(
             item(key = "request-log-gap-1b") {
                 Spacer(modifier = Modifier.fillMaxWidth().height(Spacing.SectionGap))
             }
-        }
-        item(key = "request-log-recording") {
-            SurfaceCard {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = Spacing.Large)) {
-                        Text(
-                            text = uiText("记录请求", "Record requests", "Записывать запросы"),
-                            color = TextPrimary,
-                            fontSize = TypeScale.ListTitle,
-                            lineHeight = TypeScale.ListTitleLine,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = uiText(
-                                "开启后，Xray 会把每次请求的去向写入本机日志，仅保存在本机；切换时如已连接会重连一次。",
-                                "When on, Xray writes where each request went to an on-device log; toggling reconnects once if connected.",
-                                "Когда включено, Xray записывает, куда ушёл каждый запрос, в журнал на устройстве; переключение переподключает VPN, если он активен.",
-                            ),
-                            color = TextSecondary,
-                            fontSize = TypeScale.Meta,
-                            lineHeight = TypeScale.MetaLine,
-                        )
-                    }
-                    TogglePill(
-                        checked = accessLoggingEnabled,
-                        onClick = { onToggleRecording(!accessLoggingEnabled) },
-                    )
-                }
-            }
-        }
-        item(key = "request-log-gap-2") {
-            Spacer(modifier = Modifier.fillMaxWidth().height(Spacing.SectionGap))
         }
         if (entries.isEmpty()) {
             item(key = "request-log-empty") {
@@ -330,9 +290,9 @@ private fun requestLogEmptyReason(
 ): String {
     return when {
         !accessLoggingEnabled -> uiText(
-            "请求记录未开启：Xray 没有把请求去向写入本机日志。打开上方的“记录请求”，如已连接会重连一次，之后的请求会实时出现在这里。",
-            "Request recording is off: Xray is not writing request destinations to the on-device log. Turn on \"Record requests\" above — it reconnects once if connected — and later requests will appear here live.",
-            "Запись запросов выключена: Xray не пишет назначения запросов в журнал на устройстве. Включите «Записывать запросы» выше — при активном VPN будет одно переподключение, — и следующие запросы появятся здесь.",
+            "请求记录未开启：Xray 没有把请求去向写入本机日志。在开发者模式里把日志级别调到 Info 或 Debug 后，请求会实时出现在这里。",
+            "Request recording is off: Xray is not writing request destinations to the on-device log. Set the log level to Info or Debug in Developer mode and requests will appear here live.",
+            "Запись запросов выключена: Xray не пишет назначения запросов в журнал на устройстве. Установите уровень журнала Info или Debug в режиме разработчика — и запросы появятся здесь.",
         )
         connectionStatus != ConnectionStatus.Connected -> uiText(
             "VPN 未连接。连接后，产生的请求会实时出现在这里。",

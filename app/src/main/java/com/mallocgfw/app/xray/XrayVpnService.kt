@@ -462,11 +462,19 @@ class XrayVpnService : VpnService() {
         }
         val tailscaleRouting = TailscaleRuntimeManager.snapshot.value.routing(state.settings)
         tunnelHasTailscale = tailscaleRouting != null
-        val dnsServer = resolveDnsAddress(applicationContext, state.settings)
-        val dnsEndpoint = resolveDnsEndpoint(applicationContext, state.settings)
-        tunnelSystemDns = dnsServer.takeIf { usesSystemDns(state.settings) }
-        encryptedDnsOf(state.settings)?.let { dns ->
-            AppLogManager.append(applicationContext, TAG, "使用加密 DNS（${dns.label}）：${state.settings.customDnsValue.trim()}")
+        val dns = resolveDns(applicationContext, state.settings)
+        val dnsServer = dns.server
+        val dnsEndpoint = dns.endpoint
+        // Only a plain system DNS is tracked for changes; with encrypted DNS
+        // the system DNS is a bootstrap detail, not the tunnel resolver.
+        tunnelSystemDns = dnsServer.takeIf { dns.encrypted == null && usesSystemDns(state.settings) }
+        dns.encrypted?.let { encrypted ->
+            val shown = if (state.settings.dnsMode == AppDnsMode.Custom) {
+                state.settings.customDnsValue.trim()
+            } else {
+                encrypted.xrayServer
+            }
+            AppLogManager.append(applicationContext, TAG, "使用加密 DNS（${encrypted.label}）：$shown")
         }
         val server = state.servers.firstOrNull { it.id == serverId }
             ?: error("未找到要连接的节点。")
@@ -508,7 +516,7 @@ class XrayVpnService : VpnService() {
         // names and forwards every other query to the real resolver, routed as
         // before; see XrayConfigFactory.magicDnsOutbounds.
         // With encrypted DNS, non-tailnet names go on to the DNS module's address.
-        val magicDnsUpstream = (if (encryptedDnsOf(state.settings) != null) "${XrayConfigFactory.ENCRYPTED_DNS_ADDRESS}:53" else dnsEndpoint)
+        val magicDnsUpstream = (if (dns.encrypted != null) "${XrayConfigFactory.ENCRYPTED_DNS_ADDRESS}:53" else dnsEndpoint)
             ?.takeIf { tailscaleRouting?.resolvesMagicDns == true }
         activeMagicDnsUpstream = magicDnsUpstream
         if (magicDnsUpstream != null) {
@@ -583,7 +591,7 @@ class XrayVpnService : VpnService() {
 
         AppProcessFinder.register(applicationContext)
         val perAppRouting = PerAppRouting.buildSetup(applicationContext, state, server.id)
-        startCore(server, tunFd, state.settings, vpnMtu, dnsServer, perAppRouting, streamingRouting, ruleRouting)
+        startCore(server, tunFd, state.settings, vpnMtu, dns, perAppRouting, streamingRouting, ruleRouting)
     }
 
     private suspend fun switchActiveServer(serverId: String) {
@@ -592,8 +600,8 @@ class XrayVpnService : VpnService() {
             ?: error(tr("未找到要切换的节点。", "Couldn't find the node to switch to.", "Узел для переключения не найден."))
         val tunFd = vpnInterface?.fd ?: error(tr("系统 VPN 还没有建立，无法热切换线路。", "The system VPN isn't up yet, so nodes can't be hot-switched.", "Системный VPN ещё не установлен, горячее переключение узла невозможно."))
         val vpnMtu = normalizedAppVpnMtu(state.settings.vpnMtu)
-        val dnsServer = resolveDnsAddress(applicationContext, state.settings)
-        val dnsEndpoint = resolveDnsEndpoint(applicationContext, state.settings)
+        val dns = resolveDns(applicationContext, state.settings)
+        val dnsEndpoint = dns.endpoint
         val globalProxyEnabled = state.settings.globalProxyEnabled
         val ruleRouting = RuleSourceManager.buildRoutingSetup(
             context = applicationContext,
@@ -616,7 +624,7 @@ class XrayVpnService : VpnService() {
         dnsEndpoint?.let(::installProcessDns)
         AppProcessFinder.register(applicationContext)
         val perAppRouting = PerAppRouting.buildSetup(applicationContext, state, server.id)
-        startCore(server, tunFd, state.settings, vpnMtu, dnsServer, perAppRouting, streamingRouting, ruleRouting)
+        startCore(server, tunFd, state.settings, vpnMtu, dns, perAppRouting, streamingRouting, ruleRouting)
     }
 
     /**
@@ -631,7 +639,7 @@ class XrayVpnService : VpnService() {
         tunFd: Int,
         settings: com.mallocgfw.app.model.AppSettings,
         vpnMtu: Int,
-        dnsServer: String?,
+        dns: ResolvedDns,
         perAppRouting: StreamingRoutingSetup,
         streamingRouting: StreamingRoutingSetup,
         ruleRouting: RuleRoutingSetup,
@@ -655,12 +663,14 @@ class XrayVpnService : VpnService() {
                 servers = servers,
                 vpnMtu = vpnMtu,
                 magicDnsUpstream = activeMagicDnsUpstream,
-                dnsServer = dnsServer,
-                // Remote DNS, or a foreign public resolver (8.8.8.8 …) from China,
-                // where it can't be reached directly.
-                dnsOverProxy = settings.dnsMode == AppDnsMode.Remote ||
-                    (dnsServer != null && encryptedDnsOf(settings) == null && DnsInput.needsProxy(dnsServer, settings.geoRoutingRegion)),
-                encryptedDns = encryptedDnsOf(settings),
+                dnsServer = dns.server,
+                // Plain DNS goes through the node only when it is a foreign
+                // public resolver (8.8.8.8 …) used from China, where it can't
+                // be reached directly. Encrypted DNS — a custom value or the
+                // built-in remote DoH — is answered by the DNS module instead.
+                dnsOverProxy = dns.encrypted == null && dns.server != null &&
+                    DnsInput.needsProxy(dns.server, settings.geoRoutingRegion),
+                encryptedDns = dns.encrypted,
             )
         routedFallbackNotice = null
         // Routed nodes whose pre-proxy chain can't run (a loop or an over-long
@@ -1917,37 +1927,44 @@ class XrayVpnService : VpnService() {
         }
     }
 
-    private suspend fun resolveDnsAddress(
+    /** What one connect runs DNS with. */
+    private data class ResolvedDns(
+        /** Bare IP Android is told to use; the DNS module address when [encrypted] is set. */
+        val server: String?,
+        /** "host:port" bootstrap endpoint for process-level lookups (LibXray.setDNS). */
+        val endpoint: String?,
+        /** Encrypted DNS in effect: a custom value, or the built-in remote DoH. */
+        val encrypted: DnsInput.EncryptedDns?,
+    )
+
+    private suspend fun resolveDns(
         context: Context,
         settings: com.mallocgfw.app.model.AppSettings,
-    ): String? {
+    ): ResolvedDns {
         // Keep the user's existing VPN DNS path intact. Sending all Android
         // DNS to Tailscale's 100.100.100.100 resolver makes ordinary domains
         // depend on the userspace Tailnet path and breaks normal proxying.
-        return when (settings.dnsMode) {
-            AppDnsMode.System -> resolveSystemDns(context) ?: DEFAULT_REMOTE_DNS
-            AppDnsMode.Remote -> DEFAULT_REMOTE_DNS
-            // Encrypted DNS is answered inside the tunnel; an unusable value falls back to the system DNS.
-            AppDnsMode.Custom -> DnsInput.hostOf(settings.customDnsValue)
-                ?: XrayConfigFactory.ENCRYPTED_DNS_ADDRESS.takeIf { encryptedDnsOf(settings) != null }
-                ?: resolveSystemDns(context)
-                ?: DEFAULT_REMOTE_DNS
+        //
+        // The system DNS is read only where the mode can use it: System runs
+        // on it directly, Remote uses it to bootstrap the built-in DoH host
+        // name, Custom only when the value itself names no plain server.
+        val systemDns = when (settings.dnsMode) {
+            AppDnsMode.System -> resolveSystemDns(context)
+            AppDnsMode.Remote -> resolveSystemDns(context, log = false)
+            AppDnsMode.Custom ->
+                if (DnsInput.hostOf(settings.customDnsValue) == null) resolveSystemDns(context) else null
         }
-    }
-
-    private suspend fun resolveDnsEndpoint(
-        context: Context,
-        settings: com.mallocgfw.app.model.AppSettings,
-    ): String? {
-        return when (settings.dnsMode) {
-            AppDnsMode.System -> dnsEndpointOf(resolveSystemDns(context) ?: DEFAULT_REMOTE_DNS)
-            AppDnsMode.Remote -> dnsEndpointOf(DEFAULT_REMOTE_DNS)
-            AppDnsMode.Custom -> dnsEndpointOf(
-                // Port 53, like Android's own queries to this server. With encrypted
-                // DNS, PurpleBear's own lookups (e.g. the DoQ server name) use the system DNS.
-                DnsInput.hostOf(settings.customDnsValue) ?: resolveSystemDns(context) ?: DEFAULT_REMOTE_DNS,
-            )
-        }
+        val resolution = DnsInput.resolution(settings.dnsMode, settings.customDnsValue, systemDns)
+        return ResolvedDns(
+            // Encrypted DNS is answered inside the tunnel at the module address.
+            server = if (resolution.encrypted != null) {
+                XrayConfigFactory.ENCRYPTED_DNS_ADDRESS
+            } else {
+                resolution.plainServer
+            },
+            endpoint = resolution.bootstrapServer?.let(::dnsEndpointOf),
+            encrypted = resolution.encrypted,
+        )
     }
 
     /**
@@ -1989,7 +2006,7 @@ class XrayVpnService : VpnService() {
         if (preferred != null) {
             AppLogManager.append(applicationContext, TAG, "使用系统 DNS：$preferred")
         } else {
-            AppLogManager.append(applicationContext, TAG, "未获取到系统 DNS，回退到远端 $DEFAULT_REMOTE_DNS")
+            AppLogManager.append(applicationContext, TAG, "未获取到系统 DNS，将使用内置回退 DNS")
         }
         return preferred
     }
@@ -2058,7 +2075,6 @@ class XrayVpnService : VpnService() {
 
     companion object {
         private const val TAG = "XrayVpnService"
-        private const val DEFAULT_REMOTE_DNS = "1.1.1.1"
         private const val ACTION_CONNECT = "com.mallocgfw.app.action.CONNECT_VPN"
         private const val ACTION_SWITCH = "com.mallocgfw.app.action.SWITCH_VPN_ROUTE"
         private const val ACTION_DISCONNECT = "com.mallocgfw.app.action.DISCONNECT_VPN"

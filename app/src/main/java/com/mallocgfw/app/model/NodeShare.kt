@@ -81,6 +81,7 @@ object NodeShare {
             "pbk" to draft.realityPublicKey,
             "sid" to draft.realityShortId,
             "spx" to draft.realitySpiderX,
+            "pqv" to draft.realityMldsa65Verify,
             "headerType" to if (kcp) draft.kcpHeaderType else "",
             "seed" to if (kcp) draft.kcpSeed else "",
             "allowInsecure" to if (draft.allowInsecure) "1" else "",

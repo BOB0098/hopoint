@@ -1328,6 +1328,7 @@ object XrayConfigFactory {
             shortId = query["sid"],
             publicKey = query["pbk"],
             spiderX = query["spx"],
+            mldsa65Verify = query["pqv"],
             kcpSeed = query["seed"],
             kcpHeaderType = query["headerType"],
         )
@@ -1526,6 +1527,7 @@ object XrayConfigFactory {
         shortId: String?,
         publicKey: String?,
         spiderX: String?,
+        mldsa65Verify: String? = null,
         kcpSeed: String?,
         kcpHeaderType: String?,
         legacyKcp: Boolean = false,
@@ -1666,7 +1668,9 @@ object XrayConfigFactory {
                     "realitySettings",
                     JSONObject().apply {
                         serverName?.takeIf { it.isNotBlank() }?.let { put("serverName", it) }
-                        fingerprint?.takeIf { it.isNotBlank() }?.let { put("fingerprint", it) }
+                        // U4: same convergence as ManualNodeFactory — an
+                        // explicit fp wins, an empty one defaults to "chrome".
+                        put("fingerprint", fingerprint?.takeIf { it.isNotBlank() } ?: com.mallocgfw.app.model.ManualNodeFactory.DEFAULT_REALITY_FINGERPRINT)
                         if (normalizedNetwork == "grpc") {
                             put(
                                 "alpn",
@@ -1682,6 +1686,7 @@ object XrayConfigFactory {
                         publicKey?.takeIf { it.isNotBlank() }?.let { put("publicKey", it) }
                         shortId?.takeIf { it.isNotBlank() }?.let { put("shortId", it) }
                         spiderX?.takeIf { it.isNotBlank() }?.let { put("spiderX", it) }
+                        mldsa65Verify?.takeIf { it.isNotBlank() }?.let { put("mldsa65Verify", it) }
                     },
                 )
             }

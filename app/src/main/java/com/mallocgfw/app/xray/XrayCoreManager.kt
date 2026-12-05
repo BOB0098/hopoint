@@ -82,6 +82,21 @@ object XrayCoreManager {
     private const val ENV_ASSET_LOCATION = "xray.location.asset"
     private const val ENV_TUN_FD = "xray.tun.fd"
     private val coreLock = Any()
+
+    /**
+     * U2: the whole final config is handed to the core for validation
+     * (libXray `testXray`) before any start attempt runs it. The native call
+     * goes through the same [invoke] envelope as every other libXray method;
+     * [PreflightConfigChecker] owns the result type and the user-facing
+     * wording, this lambda is only the native seam.
+     */
+    private val preflightChecker = PreflightConfigChecker { configJson ->
+        val response = invoke(
+            method = "testXray",
+            payload = JSONObject().put("xrayJson", configJson),
+        )
+        PreflightNativeResponse(success = response.success, error = response.error)
+    }
     private val _snapshot = MutableStateFlow(XrayCoreSnapshot())
     val snapshot: StateFlow<XrayCoreSnapshot> = _snapshot.asStateFlow()
     /**
@@ -377,10 +392,23 @@ object XrayCoreManager {
                     val runtimeConfigJson = withRuntimeEnv(configJson, datDir, tunFd)
                     val response = synchronized(coreLock) {
                         stopInternal()
-                        invoke(
-                            method = "runXray",
-                            payload = JSONObject().put("xrayJson", runtimeConfigJson),
-                        )
+                        // U2 preflight: testXray refuses to run while a
+                        // managed instance is alive, so it must sit inside
+                        // this stop-then-start lock hold, after stopInternal
+                        // and before runXray. A rejection never reaches
+                        // runXray: the failure below reports it as a
+                        // preflight failure, not a start failure.
+                        when (val preflight = preflightChecker.check(runtimeConfigJson)) {
+                            is PreflightResult.Rejected -> LibXrayCallResponse(
+                                success = false,
+                                error = PreflightConfigChecker.failureMessage(preflight),
+                                preflightFailed = true,
+                            )
+                            PreflightResult.Passed -> invoke(
+                                method = "runXray",
+                                payload = JSONObject().put("xrayJson", runtimeConfigJson),
+                            )
+                        }
                     }
                     if (!response.success) {
                         // The core rejected this config: a deterministic
@@ -388,8 +416,8 @@ object XrayCoreManager {
                         // carries the category and a user-readable message;
                         // the core's raw text stays in the logs only.
                         val failureMessage = response.error ?: tr("Xray 启动失败。", "Xray failed to start.", "Не удалось запустить Xray.")
-                        Log.e(TAG, "Unable to start Xray: $failureMessage")
-                        AppLogManager.append(context, TAG, "核心拒绝配置 [failureCategory=${CoreFailureCategory.Config.name}]，原始信息：$failureMessage")
+                        Log.e(TAG, if (response.preflightFailed) "Xray preflight rejected the config: $failureMessage" else "Unable to start Xray: $failureMessage")
+                        AppLogManager.append(context, TAG, "${if (response.preflightFailed) "配置预检拒绝" else "核心拒绝配置"} [failureCategory=${CoreFailureCategory.Config.name}]，原始信息：$failureMessage")
                         LocalProxyRuntime.clear()
                         _snapshot.value = _snapshot.value.copy(
                             status = XrayCoreStatus.Failed,
@@ -584,8 +612,7 @@ object XrayCoreManager {
         val usable = extras.filter { it.tag !in brokenTags }
         val usableRules = RoutedOutboundFallback.withoutOutbounds(rules, broken.map { it.first })
         val dnsServer = previewDnsServer(settings)
-        val encryptedDns = DnsInput.encryptedOf(settings.customDnsValue)
-            .takeIf { settings.dnsMode == AppDnsMode.Custom }
+        val encryptedDns = DnsInput.selectedEncryptedDns(settings.dnsMode, settings.customDnsValue)
         val generated = XrayConfigFactory.buildVpn(
             node = server,
             availableServers = servers,
@@ -603,8 +630,8 @@ object XrayCoreManager {
             fallbackDirect = settings.fallbackDirect,
             proxyQuicEnabled = settings.proxyQuicEnabled,
             dnsServer = dnsServer,
-            dnsOverProxy = settings.dnsMode == AppDnsMode.Remote ||
-                (dnsServer != null && encryptedDns == null && DnsInput.needsProxy(dnsServer, settings.geoRoutingRegion)),
+            dnsOverProxy = dnsServer != null && encryptedDns == null &&
+                DnsInput.needsProxy(dnsServer, settings.geoRoutingRegion),
             encryptedDns = encryptedDns,
             localProxy = LocalProxyRuntime.current() ?: LocalProxyAllocation.ephemeral(),
             // Same pool the next connect would run (a4 preview is honest
@@ -637,8 +664,9 @@ object XrayCoreManager {
      */
     private fun previewDnsServer(settings: AppSettings): String? = when (settings.dnsMode) {
         AppDnsMode.System -> null
-        // XrayVpnService.DEFAULT_REMOTE_DNS (private there).
-        AppDnsMode.Remote -> "1.1.1.1"
+        // Remote runs the built-in Cloudflare DoH, answered inside the
+        // tunnel at the DNS module address (like a custom encrypted value).
+        AppDnsMode.Remote -> XrayConfigFactory.ENCRYPTED_DNS_ADDRESS
         AppDnsMode.Custom -> DnsInput.hostOf(settings.customDnsValue)
             ?: XrayConfigFactory.ENCRYPTED_DNS_ADDRESS.takeIf { DnsInput.encryptedOf(settings.customDnsValue) != null }
     }
@@ -766,5 +794,7 @@ object XrayCoreManager {
         val success: Boolean,
         val data: JSONObject? = null,
         val error: String? = null,
+        /** True when [error] is a U2 preflight rejection, not a start failure. */
+        val preflightFailed: Boolean = false,
     )
 }
