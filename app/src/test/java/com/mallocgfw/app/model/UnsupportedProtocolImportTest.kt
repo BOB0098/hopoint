@@ -99,7 +99,7 @@ class UnsupportedProtocolImportTest {
             proxies:
               - {name: vless-ws, type: vless, server: a.example.com, port: 443, uuid: $uuid, network: ws, ws-opts: {path: /ray}, tls: true, servername: a.example.com}
               - {name: trojan, type: trojan, server: b.example.com, port: 443, password: pw, sni: b.example.com}
-              - {name: ss2022, type: ss, server: c.example.com, port: 8388, cipher: 2022-blake3-aes-128-gcm, password: <redacted>}
+              - {name: ss2022, type: ss, server: c.example.com, port: 8388, cipher: 2022-blake3-aes-128-gcm, password: AAECAwQFBgcICQoLDA0ODw==}
             """.trimIndent(),
         )
         assertEquals(setOf("vless-ws", "trojan", "ss2022"), result.nodes.map { it.name }.toSet())
