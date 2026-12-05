@@ -12,30 +12,20 @@ import android.provider.MediaStore
 import android.provider.OpenableColumns
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageProxy
-import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -50,41 +40,11 @@ import com.mallocgfw.app.model.ServerGroup
 import com.mallocgfw.app.model.ServerNode
 import com.mallocgfw.app.model.StreamingMediaManager
 import com.mallocgfw.app.model.StreamingRouteSelection
-import com.mallocgfw.app.ui.theme.Primary
-import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.xray.XrayCoreStatus
 import java.util.Locale
 import com.mallocgfw.app.model.tr
 
-@Composable
-internal fun ActionListRow(
-    text: String,
-    icon: ImageVector,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Large), verticalAlignment = Alignment.CenterVertically) {
-            GlassBadge(icon = icon, modifier = Modifier.size(40.dp), innerPadding = 10.dp)
-            Text(text, color = TextPrimary)
-        }
-        // No trailing icon: the row has no action, and an icon that looks
-        // tappable but does nothing is a dead affordance (4.65).
-    }
-}
 
-@Composable
-internal fun DotIndicator(active: Boolean) {
-    Box(
-        modifier = Modifier
-            .width(if (active) 28.dp else 10.dp)
-            .height(10.dp)
-            .clip(CircleShape)
-            .background(if (active) Primary else ControlSurfaceTrackColor),
-    )
-}
 
 @Composable
 internal fun ModeChip(

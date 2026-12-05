@@ -127,12 +127,6 @@ internal fun maxAutoSelectRoundTrafficMb(speedCandidates: Int, sizeMb: Int): Int
     (speedCandidates + 1) * sizeMb
 
 /** "On · Japan · lowest latency", for the Nodes card. */
-@Composable
-internal fun autoSelectSummary(settings: AutoSelectSettings): String = if (!settings.enabled) {
-    uiText("按延迟或下载速度自动挑选节点，可限定地区", "Picks a node by latency or download speed, optionally within one country", "Выбирает узел по задержке или скорости, можно в одной стране")
-} else {
-    listOf(regionSummary(settings), criterionLabel(settings.criterion), policyLabel(settings.policy)).joinToString(" · ")
-}
 
 @Composable
 private fun agoText(atMs: Long, nowMs: Long): String {
@@ -149,21 +143,6 @@ private fun agoText(atMs: Long, nowMs: Long): String {
  * The Nodes page entry, drawn like the Rules page rows (Per-app proxy…):
  * the state as text and an arrow, since the switch lives on its own page.
  */
-@Composable
-internal fun AutoSelectCard(
-    settings: AutoSelectSettings,
-    onOpen: () -> Unit,
-) {
-    GroupedCard {
-        ListRow(
-            title = uiText("自动选择节点", "Auto-select node", "Автовыбор узла"),
-            value = if (settings.enabled) uiText("已启用", "On", "Вкл.") else uiText("关闭", "Off", "Выкл."),
-            valueColor = if (settings.enabled) com.mallocgfw.app.ui.theme.Success else TextSecondary,
-            icon = Icons.Rounded.AutoAwesome,
-            onClick = onOpen,
-        )
-    }
-}
 
 @Composable
 internal fun AutoSelectScreen(
