@@ -25,7 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.NightlightRound
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -320,7 +320,7 @@ internal fun ServerGridCard(
                 modifier = Modifier.weight(1f),
             )
             // Latency states (same as the old list row, compact):
-            // testing "…", fresh number, stale faded number + moon,
+            // testing "…", fresh number, stale faded number + clock,
             // failed red "失败", untested bolt (FlClash _DelayText).
             // The whole slot taps through to re-test the node.
             Box(
@@ -340,14 +340,14 @@ internal fun ServerGridCard(
                         horizontalArrangement = Arrangement.spacedBy(Spacing.TightGap),
                     ) {
                         // Hiddify resting state: keep the last latency
-                        // at 0.55 alpha + a moon icon beside it.
+                        // at 0.55 alpha + a clock icon beside it.
                         Box(modifier = Modifier.alpha(0.55f)) {
                             LatencyText(latencyMs = server.latencyMs)
                         }
                         Icon(
-                            Icons.Rounded.NightlightRound,
+                            Icons.Rounded.Schedule,
                             // Decorative: the faded number is the
-                            // information; the moon only marks it stale.
+                            // information; the clock only marks it stale.
                             contentDescription = null,
                             tint = TextSecondary,
                             modifier = Modifier.size(14.dp),

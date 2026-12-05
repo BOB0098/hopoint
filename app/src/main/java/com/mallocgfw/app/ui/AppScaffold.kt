@@ -38,7 +38,7 @@ import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MyLocation
-import androidx.compose.material.icons.rounded.NightlightRound
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
@@ -586,7 +586,7 @@ internal fun AppTopBar(
 
 /**
  * Display-only staleness rule for a row's latency (research pattern 6):
- * a measured latency older than this is shown faded with a moon icon,
+ * a measured latency older than this is shown faded with a clock icon,
  * never as if it were fresh. No engine freshness window exists for
  * display, and AutoSelect's window is tied to its check-interval setting
  * (AutoSelect.kt: freshMs comes from checkIntervalMinutes), so 24h is the
@@ -761,7 +761,7 @@ internal fun ServerCard(
             // Latency states (research patterns 4 and 6): never blank.
             // Testing shows LatencyText's "…" — in progress is honest.
             // Fresh shows the number; stale keeps the last number faded
-            // with a moon; untested shows a bolt + "待测速" (the user's
+            // with a clock; untested shows a bolt + "待测速" (the user's
             // 2026-12-04 11:12 wording, never "--"); failed shows a red
             // "失败". Every state taps through to onTestLatency — the
             // whole trailing box is the tap target (min 48.dp).
@@ -783,7 +783,7 @@ internal fun ServerCard(
                         horizontalArrangement = Arrangement.spacedBy(Spacing.XSmall),
                     ) {
                         // Hiddify resting state: keep the last latency
-                        // at 0.55 alpha + a moon icon beside it.
+                        // at 0.55 alpha + a clock icon beside it.
                         Box(modifier = Modifier.alpha(0.55f)) {
                             LatencyText(
                                 latencyMs = server.latencyMs,
@@ -792,9 +792,9 @@ internal fun ServerCard(
                             )
                         }
                         Icon(
-                            Icons.Rounded.NightlightRound,
+                            Icons.Rounded.Schedule,
                             // Decorative: the faded number is the
-                            // information; the moon only marks it stale.
+                            // information; the clock only marks it stale.
                             contentDescription = null,
                             tint = TextSecondary,
                             modifier = Modifier.size(IconSize.Small),
