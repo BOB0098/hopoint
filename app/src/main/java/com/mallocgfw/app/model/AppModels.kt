@@ -85,7 +85,21 @@ enum class ProxyMode {
     PerApp,
 }
 
-/** Load-balance strategy for the KeepTop pool (F2, Hiddify parity). Only Round robin is kept (user decision 2026-12-04): the other two Hiddify strategies had no native Xray equivalent and ran as random, so they were removed, not hidden. */
+/**
+ * Load-balance strategy for the KeepTop pool (F2, Hiddify parity). Only
+ * Round robin is kept (user decision 2026-12-04): the other two Hiddify
+ * strategies had no native Xray equivalent and ran as random, so they
+ * were removed, not hidden.
+ *
+ * Kept for settings/persisted-state compatibility only: since the
+ * baseline §3 health-check work, config generation no longer reads this
+ * value — the generated balancer is always observatory-driven leastPing
+ * with a pool-head fallback (XrayConfigFactory.keepTopBalancers). The
+ * 2026-12-04 decision was about which strategies to OFFER; the baseline
+ * (2026-12-06, the later release gate) requires health checking and a
+ * fallback, which roundRobin cannot provide, so generation follows the
+ * baseline while this enum stays as the stored setting's type.
+ */
 enum class LoadBalanceStrategy {
     RoundRobin,
 }
