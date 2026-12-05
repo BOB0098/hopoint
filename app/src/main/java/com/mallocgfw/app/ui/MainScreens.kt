@@ -2211,7 +2211,7 @@ internal fun NodeDetailScreen(
                 }
                 if (server != null) {
                     if (detailFailed) {
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(Spacing.Large))
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = uiText(
@@ -2236,7 +2236,7 @@ internal fun NodeDetailScreen(
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(Spacing.Large))
                     Row(
                         modifier = Modifier
                             .clickable(

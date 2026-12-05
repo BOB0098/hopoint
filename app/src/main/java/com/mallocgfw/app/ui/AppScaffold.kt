@@ -384,7 +384,7 @@ internal fun MainTopBar(
             modifier = Modifier.weight(1f),
         )
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             when (screen) {
