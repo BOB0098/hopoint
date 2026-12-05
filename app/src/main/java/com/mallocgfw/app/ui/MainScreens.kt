@@ -313,6 +313,9 @@ internal fun HomeScreen(
                     connectionStatus = connectionStatus,
                     proxyMode = proxyMode,
                     connectedAtMs = vpnSnapshot.connectedAtMs,
+                    currentServer = currentServer,
+                    latencyTesting = latencyTesting,
+                    latencyProvisional = latencyProvisional,
                     onToggleConnection = onToggleConnection,
                 )
                 SectionLabel("当前节点")
@@ -439,6 +442,9 @@ private fun ConnectHero(
     connectionStatus: ConnectionStatus,
     proxyMode: ProxyMode,
     connectedAtMs: Long?,
+    currentServer: ServerNode?,
+    latencyTesting: Boolean,
+    latencyProvisional: Boolean = false,
     onToggleConnection: () -> Unit,
 ) {
     val busy = connectionStatus == ConnectionStatus.Connecting ||
@@ -497,29 +503,29 @@ private fun ConnectHero(
             ConnectionStatus.Disconnected -> "Отключено"
         },
     )
-    // The hero is a compact control now, not a poster: the circle was
-    // 212.dp on a 360.dp phone (hero block 318.dp tall, ~45% of the first
-    // viewport) and the node card sat below the fold. The block is now
-    // 220.dp (12 top + 136 circle + 8 + 36 title + 4 + 20 subtitle + 4
-    // bottom), 98.dp shorter, so the node card is reachable without
-    // scrolling on a normal phone. Density, not cramming: the 24.dp group
-    // gaps around it stay.
-    Column(
+    // Phase 2 (DESIGN.md §3.4; layout audit L2): the hero is a horizontal
+    // band now, not a centred poster. The old stack (136.dp circle +
+    // 30.sp title + subtitle, 220.dp) pushed the node card and the speed
+    // card below the fold; the band is ~104.dp tall: the power button at
+    // 96.dp on the left, and on the right the status line (status,
+    // duration and mode merged into one line) over the current node's
+    // name / protocol / latency, so the first screen's golden zone
+    // carries the node itself, not just the button. The full node card
+    // stays directly below (detail entry, fastest-switch offer). The
+    // button still scales with the available width (30%, capped), so a
+    // 320.dp phone gets an ~86.dp button instead of a crowded one; all
+    // inner geometry stays a fraction of heroSize.
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = Spacing.Large, bottom = Spacing.TightGap),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .padding(top = Spacing.Medium, bottom = Spacing.TightGap),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
-        // The hero scales with the available width (adaptive: "Hold
-        // structure until it breaks"): 40% of the width, capped at 136.dp,
-        // so at 320.dp it is 128.dp instead of clipping or crowding the
-        // first viewport. All inner geometry is a fraction of heroSize, so
-        // the glow, rings, face and icon shrink in proportion.
         BoxWithConstraints(
-            modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            val heroSize = minOf(maxWidth * 0.40f, 136.dp)
+            val heroSize = minOf(maxWidth * 0.30f, 96.dp)
             val heroScale = heroSize / 212.dp
             Box(
                 modifier = Modifier
@@ -606,33 +612,60 @@ private fun ConnectHero(
                 }
             }
         }
-        Text(
-            text = uiText(
-                when (connectionStatus) {
-                    ConnectionStatus.Connected -> "已连接"
-                    ConnectionStatus.Connecting -> "正在连接…"
-                    ConnectionStatus.Disconnecting -> "正在断开…"
-                    ConnectionStatus.Disconnected -> "未连接"
-                },
-            ),
-            color = TextPrimary,
-            fontSize = TypeScale.Hero,
-            lineHeight = TypeScale.HeroLine,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(top = Spacing.Medium),
-        )
-        ConnectionSubtitle(
-            connectionStatus = connectionStatus,
-            proxyMode = proxyMode,
-            connectedAtMs = connectedAtMs,
-        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(Spacing.TightGap),
+        ) {
+            ConnectionStatusLine(
+                connectionStatus = connectionStatus,
+                proxyMode = proxyMode,
+                connectedAtMs = connectedAtMs,
+            )
+            if (currentServer != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.ItemGap),
+                ) {
+                    Text(
+                        // Same name treatment as the node card below:
+                        // a leading flag belongs to the avatar, not the text.
+                        text = listOfNotNull(
+                            leadingFlagEmoji(currentServer.name)
+                                ?.let { currentServer.name.removePrefix(it).trimStart().ifBlank { null } }
+                                ?: currentServer.name,
+                            currentServer.protocol.takeIf { it.isNotBlank() }?.let(::protocolDisplayName),
+                        ).joinToString(" · "),
+                        color = TextSecondary,
+                        fontSize = TypeScale.Meta,
+                        lineHeight = TypeScale.MetaLine,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    LatencyText(
+                        latencyMs = currentServer.latencyMs,
+                        testing = latencyTesting,
+                        provisional = latencyProvisional,
+                    )
+                }
+            } else {
+                Text(
+                    text = uiText("轻触按钮开始连接", "Tap to connect"),
+                    color = TextSecondary,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                )
+            }
+        }
     }
 }
 
-/** The hero subtitle. Owns the connected-duration ticker so the 1s tick
- * recomposes only this Text, not the whole HomeScreen (scan 1.1). */
+/** The hero's status line. Owns the connected-duration ticker so the 1s
+ * tick recomposes only this Text, not the whole HomeScreen (scan 1.1).
+ * Status, duration and mode share one line (DESIGN.md §3.4: 状态与时长
+ * 合并一行) instead of the old 30.sp title over a separate subtitle. */
 @Composable
-private fun ConnectionSubtitle(
+private fun ConnectionStatusLine(
     connectionStatus: ConnectionStatus,
     proxyMode: ProxyMode,
     connectedAtMs: Long?,
@@ -654,18 +687,21 @@ private fun ConnectionSubtitle(
             delay(1000)
         }
     }
-    val connected = connectionStatus == ConnectionStatus.Connected
     Text(
-        text = if (connected) {
-            "${formatDuration(liveDurationMs)} · ${uiText(proxyModeText(proxyMode))}"
-        } else {
-            uiText("轻触按钮开始连接", "Tap to connect")
+        text = when (connectionStatus) {
+            ConnectionStatus.Connected ->
+                "${uiText("已连接", "Connected", "Подключено")} · ${formatDuration(liveDurationMs)} · ${uiText(proxyModeText(proxyMode))}"
+            ConnectionStatus.Connecting -> uiText("正在连接…", "Connecting…", "Подключение…")
+            ConnectionStatus.Disconnecting -> uiText("正在断开…", "Disconnecting…", "Отключение…")
+            ConnectionStatus.Disconnected -> uiText("未连接", "Not connected", "Не подключено")
         },
-        color = TextSecondary,
-        fontSize = TypeScale.Body,
-        lineHeight = TypeScale.BodyLine,
+        color = TextPrimary,
+        fontSize = TypeScale.CardTitle,
+        lineHeight = TypeScale.CardTitleLine,
+        fontWeight = FontWeight.Bold,
         style = TabularNumbers,
-        modifier = Modifier.padding(top = Spacing.XSmall),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
     )
 }
 
