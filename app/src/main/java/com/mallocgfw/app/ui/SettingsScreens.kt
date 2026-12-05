@@ -550,14 +550,14 @@ internal fun SettingsScreen(
             SettingsGroup(title = null, contentPadding = PaddingValues(0.dp)) {
                 ListRow(
                     title = uiText("通用", "General", "Общие"),
-                    subtitle = uiText("语言、深色模式、关于", "Language, theme, about", "Язык, тема, о приложении"),
+                    subtitle = uiText("语言、外观、连接、测速", "Language, appearance, connection, speed test", "Язык, оформление, подключение, скорость"),
                     icon = Icons.Rounded.Tune,
                     onClick = onOpenGeneral,
                 )
                 GroupDivider(startIndent = ListRowIconTitleIndent)
                 ListRow(
                     title = uiText("高级", "Advanced", "Расширенные"),
-                    subtitle = uiText("网络、路由、分应用代理", "Network, routing, per-app proxy", "Сеть, маршрутизация, прокси по приложениям"),
+                    subtitle = uiText("网络、路由、节点、数据备份", "Network, routing, nodes, data & backup", "Сеть, маршрутизация, узлы, данные и копии"),
                     icon = Icons.Rounded.Build,
                     onClick = onOpenAdvanced,
                 )
@@ -761,6 +761,10 @@ internal fun GeneralSettingsScreen(
     onOpenSpeedTest: () -> Unit = {},
     /** G5: background test interval slider (writes settings.monitorIntervalMinutes; the scheduler is E track's). */
     onMonitorIntervalChange: (Int) -> Unit = {},
+    /** Layout audit 2026-12-05 (IA regroup): Wi-Fi auto connect/disconnect rules moved here from Advanced → Network — same family as the auto-connect toggles above. */
+    onOpenWifiRules: () -> Unit = {},
+    /** Layout audit 2026-12-05 (IA regroup): the quick-settings tile row moved here from Advanced → Network — it is a system integration, not a network setting. */
+    onAddQuickSettingsTile: () -> Unit = {},
     /**
      * F7 anchor: when non-null, scrolls once to the item with this key
      * (e.g. "general-speed-test"); the caller clears it via
@@ -772,6 +776,7 @@ internal fun GeneralSettingsScreen(
     var showAlwaysOnDialog by rememberSaveable { mutableStateOf(false) }
     var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
     var showDelayTestDialog by rememberSaveable { mutableStateOf(false) }
+    var showQuickTileDialog by rememberSaveable { mutableStateOf(false) }
 
     // G4: battery-optimization status, refreshed whenever the page resumes
     // (the user comes back from the system page with it changed).
@@ -814,14 +819,15 @@ internal fun GeneralSettingsScreen(
     }
 
     // F7 anchor: the list state is captured so a scroll target (e.g. the
-    // Speed test group) can be jumped to once on entry. The group sits
-    // after topbar, the optional message banner, language, theme and
-    // connection — index 4 without the banner, 5 with it. Keep in sync
-    // with the item order below.
+    // Speed test group) can be jumped to once on entry. After the
+    // 2026-12-05 IA regroup the group sits after topbar, the optional
+    // message banner, appearance-language and connection — index 3
+    // without the banner, 4 with it. Keep in sync with the item order
+    // below.
     val generalListState = rememberRetainedLazyListState()
     LaunchedEffect(scrollToItemKey) {
         if (scrollToItemKey == "general-speed-test") {
-            generalListState.scrollToItem(4 + if (!message.isNullOrBlank()) 1 else 0)
+            generalListState.scrollToItem(3 + if (!message.isNullOrBlank()) 1 else 0)
             onScrollTargetConsumed()
         }
     }
@@ -842,12 +848,12 @@ internal fun GeneralSettingsScreen(
                 NoteBox(text = message)
             }
         }
-        // Everyday items first, grouped by function the way FlClash's
-        // General page groups its rows (FLCLASH-SETTINGS.md §2): language,
-        // appearance, connection behaviour, about last. Headers name the
-        // function, not the single row inside them.
-        item(key = "general-language") {
-            SettingsGroup(title = uiText("语言"), contentPadding = SettingsRowGroupPadding) {
+        // Grouping (layout audit 2026-12-05, IA regroup): items are
+        // clustered by function type — appearance & language, connection
+        // behaviour, speed tests, system integrations, about. Headers
+        // name the function family, not the single row inside them.
+        item(key = "general-appearance-language") {
+            SettingsGroup(title = uiText("外观与语言", "Appearance & language", "Оформление и язык"), contentPadding = SettingsRowGroupPadding) {
                 SettingActionRow(
                     title = uiText("界面语言"),
                     subtitle = if (settings.language == AppLanguage.System) {
@@ -858,10 +864,7 @@ internal fun GeneralSettingsScreen(
                     actionText = uiText("更改", "Change", "Изменить"),
                     onAction = { showLanguageDialog = true },
                 )
-            }
-        }
-        item(key = "general-theme") {
-            SettingsGroup(title = uiText("外观", "Appearance", "Оформление"), contentPadding = SettingsRowGroupPadding) {
+                GroupDivider(startIndent = 0.dp)
                 SettingToggleRow(
                     title = uiText("深色模式", "Dark mode", "Тёмная тема"),
                     subtitle = uiText(
@@ -879,39 +882,13 @@ internal fun GeneralSettingsScreen(
                 // Moved from the Nodes page (ServersScreen): auto-select is
                 // connection behaviour — FlClash General's Connection
                 // section (general.dart:412-417) holds the same kind of
-                // item. First in the section: it affects every connection,
-                // boot connect is set-once. A nav row with no leading icon:
-                // FlClash's General page carries no icons on any row (§7.3).
+                // item. First in the section: it affects every connection.
+                // A nav row with no leading icon: FlClash's General page
+                // carries no icons on any row (§7.3).
                 SettingNavRow(
                     title = uiText("自动选择节点", "Auto-select node", "Автовыбор узла"),
                     subtitle = autoSelectSubtitle,
                     onClick = onOpenAutoSelect,
-                )
-                GroupDivider(startIndent = 0.dp)
-                SettingActionRow(
-                    title = uiText("开机自动连接", "Connect on boot", "Подключение при загрузке"),
-                    subtitle = uiText(
-                        "使用系统的“始终开启的 VPN”，开机后自动连接上次的节点。",
-                        "Uses Android's Always-on VPN to connect to the last node after the phone starts.",
-                        "Использует «Постоянную VPN» Android: после загрузки подключается к последнему узлу.",
-                    ),
-                    actionText = uiText("设置", "Set up", "Настроить"),
-                    onAction = { showAlwaysOnDialog = true },
-                )
-                GroupDivider(startIndent = 0.dp)
-                SettingActionRow(
-                    // a8 (FlClash general delayTestTimeout + per-group
-                    // testUrl): the delay-test probe address + timeout.
-                    // The subtitle shows the host, not the full URL — a
-                    // long URL would squeeze the row.
-                    title = uiText("延迟测速", "Latency test", "Проверка задержки"),
-                    subtitle = uiText(
-                        "测速地址 ${delayTestHost(settings.delayTestUrl)} · 超时 ${settings.delayTestTimeoutSeconds} 秒。",
-                        "Test URL ${delayTestHost(settings.delayTestUrl)} · ${settings.delayTestTimeoutSeconds}s timeout.",
-                        "Адрес проверки ${delayTestHost(settings.delayTestUrl)} · тайм-аут ${settings.delayTestTimeoutSeconds} с.",
-                    ),
-                    actionText = uiText("设置", "Set up", "Настроить"),
-                    onAction = { showDelayTestDialog = true },
                 )
                 GroupDivider(startIndent = 0.dp)
                 // Settings reorg: these two switches lived only in the
@@ -944,34 +921,46 @@ internal fun GeneralSettingsScreen(
                     onToggle = { onAutoReconnectChange(!settings.autoReconnect) },
                 )
                 GroupDivider(startIndent = 0.dp)
-                // G4 (Hiddify BatteryOptimizationWidget): the same system
-                // setting and the same status WifiRulesScreen.kt:269 shows
-                // deep in the diagnostics page — a second entry on purpose
-                // (a1 request-log precedent), so a user whose VPN gets
-                // killed in the background finds it here first.
+                // IA regroup 2026-12-05: moved from Advanced → Network.
+                // Auto connect/disconnect by Wi-Fi is connection behaviour,
+                // the same family as the two toggles above — it was the
+                // odd one out among DNS / Tailscale rows.
                 SettingActionRow(
-                    title = uiText("电池优化", "Battery optimization", "Оптимизация батареи"),
-                    subtitle = if (batteryUnrestricted) {
-                        uiText("已设为不受限制，后台连接更可靠。", "Unrestricted: the connection stays up in the background.", "Без ограничений: соединение в фоне надёжнее.")
-                    } else {
-                        uiText("建议设为不受限制，否则系统可能在后台断开 VPN。", "Recommended: otherwise Android may stop the VPN in the background.", "Рекомендуется: иначе Android может отключить VPN в фоне.")
-                    },
-                    actionText = if (batteryUnrestricted) uiText("已设置", "Done", "Готово") else uiText("设置", "Set", "Настроить"),
-                    actionEnabled = !batteryUnrestricted,
-                    onAction = { requestUnrestrictedBattery(context) },
+                    title = uiText("按 Wi-Fi 自动连接或断开", "Auto by Wi-Fi", "Авто по Wi-Fi"),
+                    subtitle = wifiRulesSummary(),
+                    actionText = uiText("设置", "Set up", "Настроить"),
+                    onAction = onOpenWifiRules,
                 )
             }
         }
         item(key = "general-speed-test") {
-            // G1 (Hiddify general_page.dart:119-130): one summary row for
-            // the speed-test defaults, opening the dialog. B track
-            // (merged): the dialog's settingsMode persists the size
-            // default only — test type (latency/download/both) and scope
-            // (fastest N / all) are picked fresh each test and have no
-            // persisted fields — so the row quotes the size only, never a
-            // value that isn't stored. Persisting direction/scope would
-            // need a separate decision + new fields; not invented here.
             SettingsGroup(title = uiText("测速", "Speed test", "Проверка скорости"), contentPadding = SettingsRowGroupPadding) {
+                SettingActionRow(
+                    // a8 (FlClash general delayTestTimeout + per-group
+                    // testUrl): the delay-test probe address + timeout.
+                    // The subtitle shows the host, not the full URL — a
+                    // long URL would squeeze the row. IA regroup
+                    // 2026-12-05: moved here from the Connection group so
+                    // both kinds of test live in one group.
+                    title = uiText("延迟测速", "Latency test", "Проверка задержки"),
+                    subtitle = uiText(
+                        "测速地址 ${delayTestHost(settings.delayTestUrl)} · 超时 ${settings.delayTestTimeoutSeconds} 秒。",
+                        "Test URL ${delayTestHost(settings.delayTestUrl)} · ${settings.delayTestTimeoutSeconds}s timeout.",
+                        "Адрес проверки ${delayTestHost(settings.delayTestUrl)} · тайм-аут ${settings.delayTestTimeoutSeconds} с.",
+                    ),
+                    actionText = uiText("设置", "Set up", "Настроить"),
+                    onAction = { showDelayTestDialog = true },
+                )
+                GroupDivider(startIndent = 0.dp)
+                // G1 (Hiddify general_page.dart:119-130): one summary row
+                // for the speed-test defaults, opening the dialog. B track
+                // (merged): the dialog's settingsMode persists the size
+                // default only — test type (latency/download/both) and
+                // scope (fastest N / all) are picked fresh each test and
+                // have no persisted fields — so the row quotes the size
+                // only, never a value that isn't stored. Persisting
+                // direction/scope would need a separate decision + new
+                // fields; not invented here.
                 SettingNavRow(
                     title = uiText("测速", "Speed test", "Проверка скорости"),
                     subtitle = uiText(
@@ -993,7 +982,7 @@ internal fun GeneralSettingsScreen(
                     mutableStateOf(settings.monitorIntervalMinutes)
                 }
                 Column(
-                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = Spacing.Large),
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1040,6 +1029,51 @@ internal fun GeneralSettingsScreen(
                         ),
                     )
                 }
+            }
+        }
+        item(key = "general-system") {
+            // IA regroup 2026-12-05: the three rows that leave the app for
+            // a system surface (Always-on VPN, battery whitelist, system
+            // quick-settings tile) form their own group, apart from the
+            // in-app connection behaviour above. This also separates the
+            // two near-identical names — 开机自动连接 (system Always-on
+            // VPN, here) vs 启动后自动连接 (app behaviour, Connection
+            // group) — which used to sit two rows apart in one group.
+            SettingsGroup(title = uiText("系统", "System", "Система"), contentPadding = SettingsRowGroupPadding) {
+                SettingActionRow(
+                    title = uiText("开机自动连接", "Connect on boot", "Подключение при загрузке"),
+                    subtitle = uiText(
+                        "系统设置：使用系统的“始终开启的 VPN”，开机后自动连接上次的节点。",
+                        "System setting: uses Android's Always-on VPN to connect to the last node after the phone starts.",
+                        "Системная настройка: использует «Постоянную VPN» Android: после загрузки подключается к последнему узлу.",
+                    ),
+                    actionText = uiText("设置", "Set up", "Настроить"),
+                    onAction = { showAlwaysOnDialog = true },
+                )
+                GroupDivider(startIndent = 0.dp)
+                // G4 (Hiddify BatteryOptimizationWidget): the same system
+                // setting and the same status WifiRulesScreen.kt:269 shows
+                // deep in the diagnostics page — a second entry on purpose
+                // (a1 request-log precedent), so a user whose VPN gets
+                // killed in the background finds it here first.
+                SettingActionRow(
+                    title = uiText("电池优化", "Battery optimization", "Оптимизация батареи"),
+                    subtitle = if (batteryUnrestricted) {
+                        uiText("已设为不受限制，后台连接更可靠。", "Unrestricted: the connection stays up in the background.", "Без ограничений: соединение в фоне надёжнее.")
+                    } else {
+                        uiText("建议设为不受限制，否则系统可能在后台断开 VPN。", "Recommended: otherwise Android may stop the VPN in the background.", "Рекомендуется: иначе Android может отключить VPN в фоне.")
+                    },
+                    actionText = if (batteryUnrestricted) uiText("已设置", "Done", "Готово") else uiText("设置", "Set", "Настроить"),
+                    actionEnabled = !batteryUnrestricted,
+                    onAction = { requestUnrestrictedBattery(context) },
+                )
+                GroupDivider(startIndent = 0.dp)
+                SettingActionRow(
+                    title = "快捷开关",
+                    subtitle = "添加到系统下拉菜单。",
+                    actionText = "添加",
+                    onAction = { showQuickTileDialog = true },
+                )
             }
         }
         item(key = "general-about") {
@@ -1091,8 +1125,19 @@ internal fun GeneralSettingsScreen(
             },
         )
     }
-}
 
+    if (showQuickTileDialog) {
+        QuickTileDialog(
+            // Android 13+ lets apps ask to add a tile; older versions need the manual steps.
+            canRequest = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU,
+            onDismiss = { showQuickTileDialog = false },
+            onContinue = {
+                showQuickTileDialog = false
+                onAddQuickSettingsTile()
+            },
+        )
+    }
+}
 @Composable
 internal fun AdvancedSettingsScreen(
     padding: PaddingValues,
@@ -1109,8 +1154,6 @@ internal fun AdvancedSettingsScreen(
     onSyncNow: () -> Unit,
     onOpenRules: () -> Unit,
     onOpenPerApp: () -> Unit,
-    onOpenWifiRules: () -> Unit = {},
-    onAddQuickSettingsTile: () -> Unit,
     onDnsChange: (AppDnsMode, String) -> Unit,
     onOpenDiagnostics: () -> Unit,
     onOpenPermission: () -> Unit,
@@ -1148,7 +1191,6 @@ internal fun AdvancedSettingsScreen(
     onRetestKeepTop: () -> Unit = {},
 ) {
     var showDnsDialog by rememberSaveable { mutableStateOf(false) }
-    var showQuickTileDialog by rememberSaveable { mutableStateOf(false) }
     var showExportDialog by rememberSaveable { mutableStateOf(false) }
     var showWebDavDialog by rememberSaveable { mutableStateOf(false) }
     var showProxyModeDialog by rememberSaveable { mutableStateOf(false) }
@@ -1182,20 +1224,6 @@ internal fun AdvancedSettingsScreen(
                 )
                 GroupDivider(startIndent = 0.dp)
                 SettingActionRow(
-                    title = uiText("按 Wi-Fi 自动连接或断开", "Auto by Wi-Fi", "Авто по Wi-Fi"),
-                    subtitle = wifiRulesSummary(),
-                    actionText = uiText("设置", "Set up", "Настроить"),
-                    onAction = onOpenWifiRules,
-                )
-                GroupDivider(startIndent = 0.dp)
-                SettingActionRow(
-                    title = "快捷开关",
-                    subtitle = "添加到系统下拉菜单。",
-                    actionText = "添加",
-                    onAction = { showQuickTileDialog = true },
-                )
-                GroupDivider(startIndent = 0.dp)
-                SettingActionRow(
                     title = "Tailscale",
                     subtitle = if (settings.tailscaleEnabled) uiText("内网穿透与出口节点。", "Tailnet access and exit nodes.", "Доступ к tailnet и выходные узлы.") else uiText("未启用，点击进入设置。", "Not enabled — tap to set up.", "Не включено — нажмите для настройки."),
                     actionText = uiText("进入", "Open", "Открыть"),
@@ -1213,7 +1241,7 @@ internal fun AdvancedSettingsScreen(
             }
         }
         item(key = "advanced-rules") {
-            SettingsGroup(title = uiText("规则", "Rules", "Правила"), contentPadding = SettingsRowGroupPadding) {
+            SettingsGroup(title = uiText("路由与规则", "Routing & rules", "Маршрутизация и правила"), contentPadding = SettingsRowGroupPadding) {
                 // Settings reorg: the outbound-mode picker lived only in
                 // the Home quick-settings sheet; the Rules group is its
                 // canonical home (the sheet keeps it as a shortcut).
@@ -1224,7 +1252,32 @@ internal fun AdvancedSettingsScreen(
                     actionText = uiText("更改", "Change", "Изменить"),
                     onAction = { showProxyModeDialog = true },
                 )
+                SettingActionRow(
+                    title = uiText("路由", "Routing", "Маршрутизация"),
+                    subtitle = uiText("哪些网站直连、哪些走代理。", "Which sites go direct and which use the proxy.", "Какие сайты напрямую, а какие через прокси."),
+                    actionText = uiText("进入", "Open", "Открыть"),
+                    onAction = onOpenRules,
+                )
                 GroupDivider(startIndent = 0.dp)
+                SettingActionRow(
+                    title = uiText("分应用代理", "Per-app proxy", "Прокси по приложениям"),
+                    subtitle = uiText("选哪些应用走代理。", "Choose which apps use the proxy.", "Выберите приложения, которые идут через прокси."),
+                    actionText = uiText("进入", "Open", "Открыть"),
+                    onAction = onOpenPerApp,
+                )
+            }
+        }
+        item(key = "advanced-manual-nodes") {
+            // Manual nodes moved out of the Nodes page (user decision
+            // 2026-12-04): the Nodes page shows subscription groups only,
+            // and hand-added nodes live here as their own entry, so the
+            // page stays clean for subscription-only users. The count
+            // keeps the row honest about what is waiting inside.
+            SettingsGroup(title = uiText("节点", "Nodes", "Узлы"), contentPadding = SettingsRowGroupPadding) {
+                // IA regroup 2026-12-05: KeepTop is node-pool behaviour —
+                // it moved here from the 路由与规则 group to sit with the
+                // other node item （手动节点）. Auto-select stays in
+                // General → Connection as the everyday control.
                 // KeepTop moved here from the Nodes page footer (user
                 // decision 2026-12-04): the page stays clean, the control
                 // lives with the other outbound/routing behaviour. Same
@@ -1281,7 +1334,7 @@ internal fun AdvancedSettingsScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(40.dp)
+                            .height(ButtonHeight.Small)
                             .clip(Radius.PillShape)
                             .background(if (keepTopRetestEnabled) SurfaceHigh else ControlSurfaceColor)
                             .then(if (keepTopRetestEnabled) Modifier.clickable(onClick = onRetestKeepTop) else Modifier)
@@ -1310,40 +1363,6 @@ internal fun AdvancedSettingsScreen(
                     }
                 }
                 GroupDivider(startIndent = 0.dp)
-                SettingActionRow(
-                    title = uiText("路由", "Routing", "Маршрутизация"),
-                    subtitle = uiText("哪些网站直连、哪些走代理。", "Which sites go direct and which use the proxy.", "Какие сайты напрямую, а какие через прокси."),
-                    actionText = uiText("进入", "Open", "Открыть"),
-                    onAction = onOpenRules,
-                )
-                GroupDivider(startIndent = 0.dp)
-                SettingActionRow(
-                    title = uiText("分应用代理", "Per-app proxy", "Прокси по приложениям"),
-                    subtitle = uiText("选哪些应用走代理。", "Choose which apps use the proxy.", "Выберите приложения, которые идут через прокси."),
-                    actionText = uiText("进入", "Open", "Открыть"),
-                    onAction = onOpenPerApp,
-                )
-                GroupDivider(startIndent = 0.dp)
-                SettingActionRow(
-                    title = "规则资源同步",
-                    subtitle = if (syncInFlight) {
-                        "正在后台同步。"
-                    } else {
-                        "同步订阅、规则和 Geo。"
-                    },
-                    actionText = if (syncInFlight) "同步中" else "同步",
-                    onAction = onSyncNow,
-                    actionEnabled = !syncInFlight,
-                )
-            }
-        }
-        item(key = "advanced-manual-nodes") {
-            // Manual nodes moved out of the Nodes page (user decision
-            // 2026-12-04): the Nodes page shows subscription groups only,
-            // and hand-added nodes live here as their own entry, so the
-            // page stays clean for subscription-only users. The count
-            // keeps the row honest about what is waiting inside.
-            SettingsGroup(title = uiText("节点", "Nodes", "Узлы"), contentPadding = SettingsRowGroupPadding) {
                 SettingActionRow(
                     title = uiText("手动节点", "Manual nodes", "Узлы вручную"),
                     subtitle = if (manualNodeCount > 0) {
@@ -1396,23 +1415,25 @@ internal fun AdvancedSettingsScreen(
             // already find the build here, and moving it would change
             // where it lives.
             SettingsGroup(title = uiText("诊断", "Diagnostics", "Диагностика"), contentPadding = SettingsRowGroupPadding) {
-                // 用户定 2026-12-04：系统诊断也进开发者门控——它是调试入口，
-                // 不再是新手的“修连接”路径。
-                if (settings.developerMode) {
-                    SettingActionRow(
-                        title = uiText("系统诊断", "System diagnostics", "Системная диагностика"),
-                        subtitle = uiText("故障分析与连接检查。", "Fault analysis and connection checks.", "Анализ неисправностей и проверка соединения."),
-                        actionText = uiText("进入", "Open", "Открыть"),
-                        onAction = onOpenDiagnostics,
-                    )
-                    GroupDivider(startIndent = 0.dp)
-                }
                 SettingActionRow(
                     title = uiText("VPN 权限", "VPN permission", "Разрешение VPN"),
                     subtitle = uiText("系统 VPN 授权状态。", "System VPN authorization status.", "Статус разрешения системного VPN."),
                     actionText = uiText("进入", "Open", "Открыть"),
                     onAction = onOpenPermission,
                 )
+                // 用户定 2026-12-04：系统诊断也进开发者门控——它是调试入口，
+                // 不再是新手的“修连接”路径。IA regroup 2026-12-05: moved
+                // below VPN 权限 — the one diagnostics row everyday users
+                // actually need comes first now.
+                if (settings.developerMode) {
+                    GroupDivider(startIndent = 0.dp)
+                    SettingActionRow(
+                        title = uiText("系统诊断", "System diagnostics", "Системная диагностика"),
+                        subtitle = uiText("故障分析与连接检查。", "Fault analysis and connection checks.", "Анализ неисправностей и проверка соединения."),
+                        actionText = uiText("进入", "Open", "Открыть"),
+                        onAction = onOpenDiagnostics,
+                    )
+                }
                 // b4: the developer entry only exists while developer mode
                 // is on (FlClash tools.dart:57 shows its developer item the
                 // same way). 系统诊断 is gated the same way (user decision
@@ -1448,7 +1469,22 @@ internal fun AdvancedSettingsScreen(
             }
         }
         item(key = "advanced-backup") {
-            SettingsGroup(title = uiText("备份与恢复", "Backup and restore", "Резервная копия"), contentPadding = SettingsRowGroupPadding) {
+            SettingsGroup(title = uiText("数据与备份", "Data & backup", "Данные и резервная копия"), contentPadding = SettingsRowGroupPadding) {
+                // IA regroup 2026-12-05: resource sync moved here from
+                // the 路由与规则 group — syncing subscriptions / rules /
+                // Geo data is a data operation, like backup below.
+                SettingActionRow(
+                    title = "规则资源同步",
+                    subtitle = if (syncInFlight) {
+                        "正在后台同步。"
+                    } else {
+                        "同步订阅、规则和 Geo。"
+                    },
+                    actionText = if (syncInFlight) "同步中" else "同步",
+                    onAction = onSyncNow,
+                    actionEnabled = !syncInFlight,
+                )
+                GroupDivider(startIndent = 0.dp)
                 SettingDualActionRow(
                     title = uiText("配置备份", "Settings backup", "Копия настроек"),
                     subtitle = uiText(
@@ -1593,17 +1629,6 @@ internal fun AdvancedSettingsScreen(
         )
     }
 
-    if (showQuickTileDialog) {
-        QuickTileDialog(
-            // Android 13+ lets apps ask to add a tile; older versions need the manual steps.
-            canRequest = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU,
-            onDismiss = { showQuickTileDialog = false },
-            onContinue = {
-                showQuickTileDialog = false
-                onAddQuickSettingsTile()
-            },
-        )
-    }
 
     if (showExportDialog) {
         ExportBackupDialog(

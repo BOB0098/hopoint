@@ -4552,6 +4552,12 @@ fun MallocGfwApp(
                             // reached from the Nodes page, which the parallel
                             // flclash-nodes agent is removing it from).
                             onOpenAutoSelect = { navigateSecondary(AppScreen.AutoSelect) },
+                            // IA regroup 2026-12-05: Wi-Fi rules and the
+                            // quick-settings tile rows moved from Advanced
+                            // to General (connection behaviour / system
+                            // integration); same destinations as before.
+                            onOpenWifiRules = { navigateSecondary(AppScreen.WifiRules) },
+                            onAddQuickSettingsTile = ::requestQuickSettingsTile,
                             onDelayTestChange = ::updateDelayTestSettings,
                             onAutoReconnectChange = { enabled -> AppController.edit { StateOps.setAutoReconnect(it, enabled) } },
                             onAutoConnectChange = { enabled -> AppController.edit { StateOps.setAutoConnectOnLaunch(it, enabled) } },
@@ -4584,8 +4590,6 @@ fun MallocGfwApp(
                             onSyncNow = ::syncAllResources,
                             onOpenRules = { navigateSecondary(AppScreen.Rules) },
                             onOpenPerApp = { navigateSecondary(AppScreen.PerApp) },
-                            onOpenWifiRules = { navigateSecondary(AppScreen.WifiRules) },
-                            onAddQuickSettingsTile = ::requestQuickSettingsTile,
                             onDnsChange = ::updateDnsSettings,
                             onOpenDiagnostics = { navigateSecondary(AppScreen.Diagnostics) },
                             onOpenPermission = { navigateSecondary(AppScreen.Permission) },
