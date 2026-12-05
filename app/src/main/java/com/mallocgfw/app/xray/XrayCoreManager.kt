@@ -50,6 +50,13 @@ data class XrayCoreSnapshot(
     val localSocksPort: Int? = null,
     val localHttpPort: Int? = null,
     val activeServerName: String? = null,
+    /**
+     * Structured category of the failure that put the core in
+     * [XrayCoreStatus.Failed] (see [CoreFailure]); null unless Failed.
+     * Consumers (the VPN service's retry logic, the UI fallback) must
+     * branch on this, never on the message text.
+     */
+    val failureCategory: CoreFailureCategory? = null,
 )
 
 /** What the runtime preview shows: the config text, where it came from, and
@@ -365,6 +372,7 @@ object XrayCoreManager {
                         status = XrayCoreStatus.Starting,
                         message = message,
                         activeServerName = server.name,
+                        failureCategory = null,
                     )
                     val runtimeConfigJson = withRuntimeEnv(configJson, datDir, tunFd)
                     val response = synchronized(coreLock) {
@@ -375,15 +383,21 @@ object XrayCoreManager {
                         )
                     }
                     if (!response.success) {
+                        // The core rejected this config: a deterministic
+                        // Config failure (baseline §6 / A-F7). The snapshot
+                        // carries the category and a user-readable message;
+                        // the core's raw text stays in the logs only.
                         val failureMessage = response.error ?: tr("Xray 启动失败。", "Xray failed to start.", "Не удалось запустить Xray.")
                         Log.e(TAG, "Unable to start Xray: $failureMessage")
+                        AppLogManager.append(context, TAG, "核心拒绝配置 [failureCategory=${CoreFailureCategory.Config.name}]，原始信息：$failureMessage")
                         LocalProxyRuntime.clear()
                         _snapshot.value = _snapshot.value.copy(
                             status = XrayCoreStatus.Failed,
                             abi = prepared.assetAbi,
                             version = xrayVersion(),
-                            message = failureMessage,
+                            message = CoreFailure.userFacingMessage(CoreFailureCategory.Config, failureMessage),
                             activeServerName = null,
+                            failureCategory = CoreFailureCategory.Config,
                         )
                         return Result.failure(IllegalStateException(failureMessage))
                     }
@@ -400,12 +414,14 @@ object XrayCoreManager {
                             stopInternal()
                         }
                         LocalProxyRuntime.clear()
+                        AppLogManager.append(context, TAG, "核心启动后未进入运行状态 [failureCategory=${CoreFailureCategory.Local.name}]：$failureMessage")
                         _snapshot.value = _snapshot.value.copy(
                             status = XrayCoreStatus.Failed,
                             abi = prepared.assetAbi,
                             version = xrayVersion(),
                             message = failureMessage,
                             activeServerName = null,
+                            failureCategory = CoreFailureCategory.Local,
                         )
                         return Result.failure(IllegalStateException(failureMessage))
                     }
@@ -454,10 +470,20 @@ object XrayCoreManager {
             } catch (error: Throwable) {
                 Log.e(TAG, "Unable to start Xray", error)
                 LocalProxyRuntime.clear()
+                // Failures raised before attempt() ran (config generation,
+                // chain checks, pin fetch): classify here — a
+                // NodeIncompatibleException from the generation layer is
+                // Config, the rest follow CoreFailure's local reading.
+                val category = CoreFailure.classify(error)
+                AppLogManager.append(context, TAG, "核心启动失败 [failureCategory=${category.name}]：${error.message.orEmpty()}")
                 _snapshot.value = _snapshot.value.copy(
                     status = XrayCoreStatus.Failed,
-                    message = error.message ?: tr("Xray 启动失败。", "Xray failed to start.", "Не удалось запустить Xray."),
+                    message = CoreFailure.userFacingMessage(
+                        category,
+                        error.message ?: tr("Xray 启动失败。", "Xray failed to start.", "Не удалось запустить Xray."),
+                    ),
                     activeServerName = null,
+                    failureCategory = category,
                 )
                 Result.failure(error)
             }
@@ -479,6 +505,7 @@ object XrayCoreManager {
             status = if (_snapshot.value.version == null) XrayCoreStatus.Idle else XrayCoreStatus.Ready,
             message = tr("Xray 已停止", "Xray stopped", "Xray остановлен"),
             activeServerName = null,
+            failureCategory = null,
         )
     }
 

@@ -98,8 +98,17 @@ class XrayVpnService : VpnService() {
     @Volatile
     private var autoReconnectJob: Job? = null
 
-    @Volatile
-    private var autoReconnectAttempts = 0
+    /**
+     * Global automatic-connect circuit breaker + the persisted backoff
+     * budget (baseline §6 / A-F7). Replaces the old in-memory
+     * `autoReconnectAttempts` counter, which every process restart (and
+     * every non-retry connect request) silently reset to zero, making
+     * the retry total unbounded across restarts. All state lives in the
+     * breaker's own SharedPreferences file; see [AutoConnectBreaker].
+     */
+    private val autoConnectBreaker: AutoConnectBreaker by lazy {
+        AutoConnectBreaker(SharedPrefsAutoConnectBreakerStorage(applicationContext))
+    }
 
     /** Set by [startCore] when routed nodes had to be left out; shown once connected. */
     @Volatile
@@ -352,7 +361,7 @@ class XrayVpnService : VpnService() {
                 val generation = newRouteGeneration()
                 // The session ends here: nothing after this is a dropped tunnel.
                 sessionEstablished = false
-                autoReconnectAttempts = 0
+                autoConnectBreaker.clearReconnectBudget()
                 AppLogManager.append(applicationContext, TAG, "收到断开请求")
                 VpnRuntimeStore.reset(
                     applicationContext,
@@ -880,9 +889,43 @@ class XrayVpnService : VpnService() {
             stopSelf(lastStartId)
             return
         }
+        // Global circuit breaker (baseline §6 / A-F7): every automatic
+        // attempt — backoff retry, system redelivery / Always-on,
+        // DNS-change reconnect, Tailscale recovery, auto-select switch,
+        // heartbeat failover — is accounted here, at the one chokepoint
+        // they all funnel through, and shares one persisted window. Over
+        // the limit the attempt stands down and waits for the user.
+        // Manual connects are never blocked; a manual connect being
+        // issued at all resets the breaker (the user took over). A new
+        // automatic request must NOT clear the counters — that reset is
+        // what used to make the retry total unbounded.
+        if (systemStarted || automatic) {
+            if (!autoConnectBreaker.tryRecordAutoAttempt()) {
+                val message = tr(
+                    "自动连接失败次数过多，已暂停自动重连，请手动连接。",
+                    "Too many automatic connect attempts failed — auto-reconnect is paused. Please connect manually.",
+                    "Слишком много неудачных автоматических подключений — автопереподключение приостановлено. Подключитесь вручную.",
+                )
+                AppLogManager.append(
+                    applicationContext,
+                    TAG,
+                    "全局熔断：${AutoConnectBreaker.WINDOW_MS / 60_000} 分钟内自动连接已达 ${AutoConnectBreaker.LIMIT} 次，拒绝本次自动连接（serverId=$serverId）",
+                )
+                VpnRuntimeStore.reset(
+                    applicationContext,
+                    status = ConnectionStatus.Disconnected,
+                    activeServerId = null,
+                    message = message,
+                )
+                VpnQuickSettingsTileHelper.requestRefresh(applicationContext)
+                stopSelf(lastStartId)
+                return
+            }
+        } else if (!autoRetry) {
+            autoConnectBreaker.reset()
+        }
         val serverId = if (keepFailover) serverId else autoPickBeforeConnect(serverId)
         val generation = newRouteGeneration()
-        if (!autoRetry) autoReconnectAttempts = 0
         // A failure of this connect is retried when it interrupts a session
         // that was up, or when the system started it with no screen to show
         // the error on. A first connect the user just tapped reports its error.
@@ -906,7 +949,7 @@ class XrayVpnService : VpnService() {
                     .onSuccess {
                         if (recheckInstalledNodes()) return@onSuccess
                         sessionEstablished = true
-                        autoReconnectAttempts = 0
+                        autoConnectBreaker.clearReconnectBudget()
                         val connectedAtMs = System.currentTimeMillis()
                         AppLogManager.append(applicationContext, TAG, "VPN 已连接，serverId=$serverId")
                         VpnRuntimeStore.updateConnection(
@@ -939,19 +982,37 @@ class XrayVpnService : VpnService() {
                             return@onFailure
                         }
                         publishDisconnectedOnDestroy = false
-                        val failureMessage = XrayCoreManager.snapshot.value.message
+                        // Structured failure category (baseline §6 /
+                        // A-F7): the core manager's snapshot category wins;
+                        // a dropped established session is Network. A
+                        // Config failure is deterministic — it is shown
+                        // to the user and recorded against the node, but
+                        // never retried and never failed over from here.
+                        val failureCategory = CoreFailure.classify(
+                            error = error,
+                            sessionEstablished = sessionEstablished,
+                            snapshotCategory = XrayCoreManager.snapshot.value.failureCategory,
+                        )
+                        val rawFailureMessage = XrayCoreManager.snapshot.value.message
                             ?: error.message
                             ?: tr("VPN 建立失败。", "Couldn't set up the VPN.", "Не удалось установить VPN.")
-                        AppLogManager.append(applicationContext, TAG, "VPN 连接失败：$failureMessage", error)
-                        Log.e(TAG, "VPN connect failed: $failureMessage", error)
+                        // What the page shows: for Config, the node's
+                        // incompatibility reason, or a translated summary
+                        // of the core's rejection — never the raw libXray
+                        // text (that stays in the log line below).
+                        val failureMessage = CoreFailure.userFacingMessage(failureCategory, rawFailureMessage)
+                        AppLogManager.append(applicationContext, TAG, "VPN 连接失败 [failureCategory=${failureCategory.name}]：$failureMessage（原始信息：$rawFailureMessage）", error)
+                        Log.e(TAG, "VPN connect failed [$failureCategory]: $failureMessage", error)
                         // §5.1.2: a connect failure is a failed result for
                         // this node and wakes automatic selection — unless
                         // it is a local/global failure (see
                         // noteConnectFailureForAutoSelect), which must not
                         // burn a healthy node's history. The switch itself
                         // still needs the second confirmation.
-                        noteConnectFailureForAutoSelect(serverId, error, failureMessage)
-                        if (retryOnFailure && scheduleAutoReconnect(serverId, error, failureMessage, generation)) return@onFailure
+                        noteConnectFailureForAutoSelect(serverId, error, failureMessage, failureCategory)
+                        if (failureCategory != CoreFailureCategory.Config &&
+                            retryOnFailure && scheduleAutoReconnect(serverId, error, failureMessage, generation)
+                        ) return@onFailure
                         sessionEstablished = false
                         VpnRuntimeStore.reset(
                             applicationContext,
@@ -992,10 +1053,34 @@ class XrayVpnService : VpnService() {
      * Anything else (e.g. an I/O failure fetching a chained pin) keeps
      * the old behaviour: record once, let the second confirmation decide.
      */
-    private fun noteConnectFailureForAutoSelect(serverId: String, error: Throwable, failureMessage: String) {
+    private fun noteConnectFailureForAutoSelect(
+        serverId: String,
+        error: Throwable,
+        failureMessage: String,
+        failureCategory: CoreFailureCategory = CoreFailure.classify(error, snapshotCategory = XrayCoreManager.snapshot.value.failureCategory),
+    ) {
         val state = AppController.load(applicationContext)
         if (!state.settings.autoSelect.enabled) return
         if (state.servers.none { it.id == serverId }) return
+        if (failureCategory == CoreFailureCategory.Config) {
+            // A-F7 exception to the A6 rule below: a Config failure IS
+            // this node's fault — deterministically. (It usually arrives
+            // wrapped in IllegalStateException, which the old type-only
+            // reading filed as "global" and let the bad node stay in the
+            // pool forever.) Record it and wake automatic selection so
+            // the node is evicted; the underlying-network guard does not
+            // apply, the failure happened before any dialling mattered.
+            AppLogManager.append(applicationContext, TAG, "连接失败是配置类错误 [failureCategory=Config]，记到节点头上并唤醒自动选择：$failureMessage")
+            AppController.edit {
+                com.mallocgfw.app.core.StateOps.setNodeLatencies(
+                    it,
+                    mapOf(serverId to null),
+                    mapOf(serverId to failureMessage),
+                )
+            }
+            AutoSelectRunner.requestCheck()
+            return
+        }
         if (!hasUnderlyingNetwork()) return
         if (error is IllegalArgumentException || error is IllegalStateException || error is SecurityException) {
             AppLogManager.append(applicationContext, TAG, "连接失败是本地/全局原因（${error::class.simpleName}），不记到节点头上：$failureMessage")
@@ -1030,14 +1115,28 @@ class XrayVpnService : VpnService() {
         generation: Long,
     ): Boolean {
         if (error is IllegalArgumentException) return false
+        // Category gate (A-F7): a deterministic Config failure is never
+        // retried. This is the single gate for both callers — the connect
+        // failure path and the one recoverFromFailedSwitch funnels into — the
+        // snapshot category is read here so neither caller can bypass it
+        // by passing a wrapped exception.
+        val failureCategory = CoreFailure.classify(
+            error = error,
+            sessionEstablished = sessionEstablished,
+            snapshotCategory = XrayCoreManager.snapshot.value.failureCategory,
+        )
+        if (failureCategory == CoreFailureCategory.Config) {
+            AppLogManager.append(applicationContext, TAG, "配置类错误 [failureCategory=Config] 不进自动重连：$failureMessage")
+            return false
+        }
         val state = AppController.load(applicationContext)
         if (!state.settings.autoReconnect) return false
         if (state.servers.none { it.id == serverId }) return false
-        if (autoReconnectAttempts >= AUTO_RECONNECT_DELAYS_MS.size) {
+        if (autoConnectBreaker.reconnectAttempts() >= AUTO_RECONNECT_DELAYS_MS.size) {
             AppLogManager.append(applicationContext, TAG, "自动重连 ${AUTO_RECONNECT_DELAYS_MS.size} 次仍失败，停止重试：$failureMessage")
             return false
         }
-        val attempt = ++autoReconnectAttempts
+        val attempt = autoConnectBreaker.recordReconnectAttempt()
         val delayMs = AUTO_RECONNECT_DELAYS_MS[attempt - 1]
         val seconds = delayMs / 1000
         val message = tr(
@@ -1529,7 +1628,10 @@ class XrayVpnService : VpnService() {
         }
         AppLogManager.append(applicationContext, TAG, message, error)
         // Nothing runs behind the tunnel now: a dropped connection. Reconnect
-        // to the node that was running rather than stay off.
+        // to the node that was running rather than stay off. (A Config
+        // failure never reaches the retry: scheduleAutoReconnect's
+        // category gate refuses it, and this falls through to the
+        // disconnect below instead.)
         if (previousId != null && scheduleAutoReconnect(previousId, error, message, generation)) return false
         sessionEstablished = false
         publishDisconnectedOnDestroy = true

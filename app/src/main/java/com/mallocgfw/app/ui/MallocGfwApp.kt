@@ -147,6 +147,7 @@ import com.mallocgfw.app.xray.NodeLatencyTester
 import com.mallocgfw.app.xray.NodeMonitor
 import com.mallocgfw.app.xray.NodeSpeedTester
 import com.mallocgfw.app.xray.AutoSelectRunner
+import com.mallocgfw.app.xray.CoreFailureCategory
 import com.mallocgfw.app.xray.TailscaleRuntimeManager
 import com.mallocgfw.app.xray.normalizePrivateTailscaleSubnet
 import com.mallocgfw.app.xray.VpnRuntimeStore
@@ -3628,8 +3629,20 @@ fun MallocGfwApp(
                     vpnSnapshot.activeServerId?.takeIf { it.isNotBlank() }
                         ?: lastRequestedConnectionServerId
                     )?.let { failedId -> servers.firstOrNull { it.id == failedId } }
+                // A-F7: a deterministic Config failure must not trigger
+                // the fallback reconnect either — the node needs fixing,
+                // not routing around, and the failure is already shown
+                // as the page state from the core snapshot's message.
+                if (xraySnapshot.failureCategory == CoreFailureCategory.Config && failedServer != null) {
+                    AppLogManager.append(
+                        context,
+                        "FALLBACK",
+                        "节点 ${failedServer.name} 是配置类错误 [failureCategory=Config]，不触发备用节点重连：${xraySnapshot.message.orEmpty()}",
+                    )
+                }
                 val fallbackServer = if (
                     failedServer != null &&
+                    xraySnapshot.failureCategory != CoreFailureCategory.Config &&
                     !blockingReconnectInFlight &&
                     pendingReconnectServerId.isNullOrBlank()
                 ) {
