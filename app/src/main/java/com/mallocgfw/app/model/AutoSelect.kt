@@ -282,7 +282,7 @@ object AutoSelectEngine {
     ): List<Ranked> {
         val working = pool.mapNotNull { node ->
             val latency = measurements.latencyMs[node.id] ?: return@mapNotNull null
-            val speed = node.downloadBps.takeIf { it > 0 && nowMs - node.downloadTestedAtMs <= speedFreshMs }
+            val speed = node.downloadBps.takeIf { it > 0 && measurementAgeMs(node.downloadTestedAtMs, nowMs)?.let { age -> age <= speedFreshMs } == true }
             val historyScore = node.qualityHistory.score(nowMs)
             val effectiveLatency = historyScore?.let(NodeQualityHistory::effectiveLatencyMs) ?: latency
             val score = when (settings.criterion) {
@@ -417,7 +417,7 @@ object AutoSelectEngine {
 
     /** A latency result counts as fresh for auto-select decisions. */
     fun isFresh(node: ServerNode, settings: AutoSelectSettings, nowMs: Long = System.currentTimeMillis()): Boolean =
-        node.latencyTestedAtMs > 0L && nowMs - node.latencyTestedAtMs < freshMs(settings)
+        measurementAgeMs(node.latencyTestedAtMs, nowMs)?.let { it < freshMs(settings) } == true
 
     /**
      * A4: the fastest node by the same aperture [pickBeforeConnect] uses —
@@ -464,10 +464,10 @@ object AutoSelectEngine {
         // the dead node. Only the selected node's own fresh failure is
         // added; the pool still ranks on fresh successes.
         val cachedResults = mutableMapOf<String, Int?>()
-        pool.filter { it.latencyMs > 0 && it.stable && nowMs - it.latencyTestedAtMs <= freshMs }
+        pool.filter { it.latencyMs > 0 && it.stable && measurementAgeMs(it.latencyTestedAtMs, nowMs)?.let { age -> age <= freshMs } == true }
             .forEach { cachedResults[it.id] = it.latencyMs }
-        if (selected != null && selected.latencyMs <= 0 && selected.latencyTestedAtMs > 0L &&
-            nowMs - selected.latencyTestedAtMs <= freshMs
+        if (selected != null && selected.latencyMs <= 0 &&
+            measurementAgeMs(selected.latencyTestedAtMs, nowMs)?.let { age -> age <= freshMs } == true
         ) {
             cachedResults[selected.id] = null
         }

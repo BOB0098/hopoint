@@ -77,6 +77,7 @@ import com.mallocgfw.app.model.ConnectionStatus
 import com.mallocgfw.app.model.MainTab
 import com.mallocgfw.app.model.ProxyMode
 import com.mallocgfw.app.model.ServerNode
+import com.mallocgfw.app.model.measurementAgeMs
 import com.mallocgfw.app.ui.theme.Background
 import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.IsLightTheme
@@ -138,6 +139,9 @@ internal fun AppScaffold(
      */
     downloadGroupProgress: String? = null,
     onServersStopDownload: (() -> Unit)? = null,
+    /** B-F2: a group latency run is active; the bolt button becomes its stop entry. */
+    latencyGroupRunning: Boolean = false,
+    onServersStopLatency: (() -> Unit)? = null,
     serversActionsEnabled: Boolean = false,
     content: @Composable (PaddingValues) -> Unit,
 ) {
@@ -166,6 +170,8 @@ internal fun AppScaffold(
                         onServersOpenSpeedTestSettings = onServersOpenSpeedTestSettings,
                         downloadGroupProgress = downloadGroupProgress,
                         onServersStopDownload = onServersStopDownload,
+                        latencyGroupRunning = latencyGroupRunning,
+                        onServersStopLatency = onServersStopLatency,
                         serversActionsEnabled = serversActionsEnabled,
                     )
                 }
@@ -291,6 +297,8 @@ internal fun FixedMainTopBar(
     onServersOpenSpeedTestSettings: (() -> Unit)? = null,
     downloadGroupProgress: String? = null,
     onServersStopDownload: (() -> Unit)? = null,
+    latencyGroupRunning: Boolean = false,
+    onServersStopLatency: (() -> Unit)? = null,
     serversActionsEnabled: Boolean = false,
 ) {
     Box(
@@ -309,6 +317,8 @@ internal fun FixedMainTopBar(
             onServersOpenSpeedTestSettings = onServersOpenSpeedTestSettings,
             downloadGroupProgress = downloadGroupProgress,
             onServersStopDownload = onServersStopDownload,
+            latencyGroupRunning = latencyGroupRunning,
+            onServersStopLatency = onServersStopLatency,
             serversActionsEnabled = serversActionsEnabled,
         )
     }
@@ -327,6 +337,8 @@ internal fun MainTopBar(
     onServersOpenSpeedTestSettings: (() -> Unit)? = null,
     downloadGroupProgress: String? = null,
     onServersStopDownload: (() -> Unit)? = null,
+    latencyGroupRunning: Boolean = false,
+    onServersStopLatency: (() -> Unit)? = null,
     serversActionsEnabled: Boolean = false,
 ) {
     val title = when (screen) {
@@ -401,12 +413,26 @@ internal fun MainTopBar(
                             tint = TextSecondary,
                             enabled = serversLocateEnabled,
                         )
-                        IconButtonCard(
-                            icon = Icons.Rounded.Bolt,
-                            contentDescription = uiText("测延迟", "Test latency", "Задержка"),
-                            onClick = { onServersTestLatency?.invoke() },
-                            tint = Primary,
-                        )
+                        if (latencyGroupRunning) {
+                            // B-F2: while a group latency run is active,
+                            // the bolt becomes its stop entry (the same
+                            // pattern as the download button below) —
+                            // the group latency run previously had no
+                            // stop entry at all.
+                            IconButtonCard(
+                                icon = Icons.Rounded.Stop,
+                                contentDescription = uiText("延迟测速进行中，点按停止", "Latency test in progress, tap to stop", "Идёт проверка задержки, нажмите, чтобы остановить"),
+                                onClick = { onServersStopLatency?.invoke() },
+                                tint = Error,
+                            )
+                        } else {
+                            IconButtonCard(
+                                icon = Icons.Rounded.Bolt,
+                                contentDescription = uiText("测延迟", "Test latency", "Задержка"),
+                                onClick = { onServersTestLatency?.invoke() },
+                                tint = Primary,
+                            )
+                        }
                         if (downloadGroupProgress != null) {
                             // B2 (FlClash bolt-becomes-spinner, adapted:
                             // Hopoint's download run is serial and can
@@ -597,8 +623,10 @@ internal fun ServerCard(
     // Stale when a measurement exists but is older than the display rule
     // above. latencyTestedAtMs == 0 (never stamped, e.g. a legacy save)
     // counts as stale: its age is unknown, so it must not read as fresh.
+    // A stamp dated in the future counts as stale too (B-F4).
     val isStaleLatency = server.latencyMs > 0 &&
-        System.currentTimeMillis() - server.latencyTestedAtMs > NodeLatencyStaleAfterMs
+        (measurementAgeMs(server.latencyTestedAtMs, System.currentTimeMillis())
+            ?.let { it > NodeLatencyStaleAfterMs } ?: true)
     Row(
         modifier = Modifier
             .fillMaxWidth()

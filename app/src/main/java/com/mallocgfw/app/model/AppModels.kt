@@ -363,7 +363,15 @@ data class SubscriptionUsage(
 ) {
     /** Upload plus download, or null when neither was reported. */
     val usedBytes: Long?
-        get() = if (uploadBytes == null && downloadBytes == null) null else (uploadBytes ?: 0L) + (downloadBytes ?: 0L)
+        get() {
+            if (uploadBytes == null && downloadBytes == null) return null
+            val upload = uploadBytes ?: 0L
+            val download = downloadBytes ?: 0L
+            // Saturating add (B-F3): both fields are non-negative, and a
+            // provider reporting ~8×10^18 on each must not wrap the sum
+            // negative — that hid "used up" and every traffic warning.
+            return if (upload > Long.MAX_VALUE - download) Long.MAX_VALUE else upload + download
+        }
 
     /** The traffic allowance, or null when unlimited or not reported. */
     val limitBytes: Long? get() = totalBytes?.takeIf { it > 0L }

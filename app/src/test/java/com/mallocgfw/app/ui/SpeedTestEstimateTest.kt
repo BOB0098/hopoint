@@ -152,4 +152,16 @@ class SpeedTestEstimateTest {
         assertFalse(allUnsupported.canStart)
         assertEquals(2, allUnsupported.unsupportedCount)
     }
+
+    @Test
+    fun futureDownloadStampCountsAsNotRecentlyTested() {
+        // B-F4: a download stamp 30 days in the future used to sit on the
+        // far side of the 15-minute skip window and park the node as
+        // "recently tested" until the clock caught up.
+        val future = node("future", downloadTestedAtMs = now + 30L * 24 * 60 * 60 * 1000)
+        val run = estimate(listOf(future))
+        assertEquals(listOf("future"), run.toTest.map { it.id })
+        assertEquals(0, run.skippedCount)
+    }
+
 }

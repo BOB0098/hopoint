@@ -89,6 +89,7 @@ object VpnRuntimeStore {
             context = context,
             next = _snapshot.value.copy(
                 speedTestTimedOut = false,
+                sessionDurationMs = sessionDurationMs(_snapshot.value),
                 rxBytes = rxBytes,
                 txBytes = txBytes,
                 rxRateBytesPerSec = rxRateBytesPerSec,
@@ -97,6 +98,21 @@ object VpnRuntimeStore {
             ),
             persist = persist,
         )
+    }
+
+    /**
+     * B-F5: the session duration, derived rather than stored. The stored
+     * [VpnRuntimeSnapshot.sessionDurationMs] field was never written by
+     * anyone (it sat at its 0 initial value forever), so API consumers
+     * always read a duration of 0. Computed from
+     * [VpnRuntimeSnapshot.connectedAtMs] exactly like the home screen
+     * does, so both surfaces agree: connected = now - connectedAt,
+     * anything else = 0.
+     */
+    fun sessionDurationMs(snapshot: VpnRuntimeSnapshot, nowMs: Long = System.currentTimeMillis()): Long {
+        val connectedAt = snapshot.connectedAtMs ?: return 0L
+        if (snapshot.status != ConnectionStatus.Connected) return 0L
+        return (nowMs - connectedAt).coerceAtLeast(0L)
     }
 
     fun setSpeedTestInFlight(

@@ -76,15 +76,31 @@ object SubscriptionReminders {
                     keys += "usedup|$plan"
                     lines += tr("流量已用完（共 ${formatDataSize(limit)}）。", "All traffic used (${formatDataSize(limit)}).", "Весь трафик израсходован (${formatDataSize(limit)}).")
                 }
-                used * 100 >= limit * TRAFFIC_WARNING_PERCENT -> {
+                used >= trafficWarningThreshold(limit) -> {
                     keys += "traffic|$plan"
                     val left = formatDataSize(limit - used)
-                    lines += tr("流量已用 ${used * 100 / limit}%，剩余 $left。", "${used * 100 / limit}% of traffic used; $left left.", "Израсходовано ${used * 100 / limit}% трафика, осталось $left.")
+                    val percent = percentUsed(used, limit)
+                    lines += tr("流量已用 $percent%，剩余 $left。", "$percent% of traffic used; $left left.", "Израсходовано $percent% трафика, осталось $left.")
                 }
             }
         }
         if (keys.isEmpty()) null else Reminder(sub.id, sub.name, keys, lines)
     }
+
+    /**
+     * The smallest `used` that reaches [TRAFFIC_WARNING_PERCENT] of [limit]:
+     * ceil(limit × percent / 100), decomposed so no product can overflow
+     * (B-F3: `used * 100 >= limit * 90` wrapped for huge provider values and
+     * the 90% warning never fired).
+     */
+    private fun trafficWarningThreshold(limit: Long): Long {
+        val percent = TRAFFIC_WARNING_PERCENT.toLong()
+        return limit / 100 * percent + (limit % 100 * percent + 99) / 100
+    }
+
+    /** [used] as a whole percent of [limit]; BigInteger so it can't overflow. */
+    private fun percentUsed(used: Long, limit: Long): Long =
+        (used.toBigInteger() * 100.toBigInteger() / limit.toBigInteger()).toLong()
 
     /**
      * Posts the reminders that are due and not shown yet. Does nothing when

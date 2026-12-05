@@ -44,4 +44,26 @@ class SubscriptionRemindersTest {
         val renewed = keys(sub("high", SubscriptionUsage(uploadBytes = 1 * gb, downloadBytes = 190 * gb, totalBytes = 200 * gb)))
         assertTrue(renewed.getValue("high").single() != due.getValue("high").single())
     }
+
+    @Test
+    fun trafficWarningsSurviveHugeReportedValues() {
+        // B-F3: used * 100 and limit * 90 both overflowed at this scale, so
+        // neither the 90% warning nor "used up" ever fired.
+        val total = 9_000_000_000_000_000_000L
+        val due = keys(
+            sub("out", SubscriptionUsage(uploadBytes = 8_000_000_000_000_000_000L, downloadBytes = 8_000_000_000_000_000_000L, totalBytes = total)),
+            sub("high", SubscriptionUsage(uploadBytes = 0, downloadBytes = 8_100_000_000_000_000_000L, totalBytes = total)),
+            sub("under", SubscriptionUsage(uploadBytes = 0, downloadBytes = 8_000_000_000_000_000_000L, totalBytes = total)),
+        )
+        assertEquals(setOf("out", "high"), due.keys)
+        assertTrue(due.getValue("out").single().startsWith("usedup|"))
+        assertTrue(due.getValue("high").single().startsWith("traffic|"))
+        // The displayed percent is exact at this scale too: exactly 90%.
+        val high = SubscriptionReminders.due(
+            listOf(sub("high", SubscriptionUsage(uploadBytes = 0, downloadBytes = 8_100_000_000_000_000_000L, totalBytes = total))),
+            now,
+        )
+        assertTrue(high.single().lines.any { it.contains("90%") })
+    }
+
 }

@@ -317,6 +317,7 @@ internal fun ConfigPreviewScreen(
                             ConfigSource.Generated -> uiText("生成配置", "Generated config", "Сгенерированная конфигурация")
                             ConfigSource.Custom -> uiText("自定义配置", "Custom config", "Пользовательская конфигурация")
                             ConfigSource.CustomFallback -> uiText("生成配置（自定义配置已被核心拒绝）", "Generated config (custom config rejected by the core)", "Сгенерированная конфигурация (ядро отклонило пользовательскую)")
+                            ConfigSource.OverrideFallback -> uiText("生成配置（配置覆写已被核心拒绝）", "Generated config (config override rejected by the core)", "Сгенерированная конфигурация (ядро отклонило переопределение)")
                         },
                         subtitle = when (shown.origin) {
                             PreviewOrigin.Running -> uiText("核心正在运行：下面就是实际运行的配置。", "The core is running: this is the config it is actually running.", "Ядро работает: это конфигурация, которую оно реально выполняет.")

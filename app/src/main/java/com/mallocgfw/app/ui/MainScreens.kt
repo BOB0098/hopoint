@@ -87,6 +87,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -94,6 +96,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mallocgfw.app.model.AutoSelectEngine
+import com.mallocgfw.app.model.measurementAgeMs
 import com.mallocgfw.app.model.ConnectionStatus
 import com.mallocgfw.app.model.ProxyMode
 import com.mallocgfw.app.model.RuleSourceItem
@@ -320,6 +323,11 @@ internal fun HomeScreen(
                 ConnectHero(
                     connectionStatus = connectionStatus,
                     proxyMode = proxyMode,
+                    // A-F8: the VPN runtime message (e.g. a connect
+                    // failure's user-facing reason, written by the service
+                    // into VpnRuntimeStore) is home page state — rendered
+                    // in the status area below, never a Snackbar.
+                    statusMessage = vpnSnapshot.message,
                     connectedAtMs = vpnSnapshot.connectedAtMs,
                     currentServer = currentServer,
                     latencyTesting = latencyTesting,
@@ -340,8 +348,8 @@ internal fun HomeScreen(
                 if (!appSettings.autoSelect.enabled && onSwitchToFastest != null && fastestServer != null &&
                     heroServer != null && fastestServer.id != heroServer.id && fastestServer.latencyMs > 0 &&
                     heroServer.latencyMs <= 0 && heroServer.latencyTestedAtMs > 0L &&
-                    System.currentTimeMillis() - heroServer.latencyTestedAtMs <=
-                    AutoSelectEngine.freshMs(appSettings.autoSelect)
+                    measurementAgeMs(heroServer.latencyTestedAtMs, System.currentTimeMillis())
+                        ?.let { it <= AutoSelectEngine.freshMs(appSettings.autoSelect) } == true
                 ) {
                     GroupedCard {
                         ListRow(
@@ -454,6 +462,7 @@ internal fun HomeScreen(
 private fun ConnectHero(
     connectionStatus: ConnectionStatus,
     proxyMode: ProxyMode,
+    statusMessage: String? = null,
     connectedAtMs: Long?,
     currentServer: ServerNode?,
     latencyTesting: Boolean,
@@ -638,6 +647,23 @@ private fun ConnectHero(
                 proxyMode = proxyMode,
                 connectedAtMs = connectedAtMs,
             )
+            // A-F8: a failure reason left in the runtime snapshot by the
+            // VPN service shows here, as page state in the status area
+            // (polite live region, so TalkBack announces the change the
+            // way it used to announce the status) — this is the channel
+            // that replaces the root Snackbar for snapshot messages.
+            // Only the disconnected state carries a failure worth
+            // pinning; progress messages for other states are already
+            // covered by the status line itself.
+            if (connectionStatus == ConnectionStatus.Disconnected && !statusMessage.isNullOrBlank()) {
+                Text(
+                    text = uiText(statusMessage),
+                    color = TextSecondary,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            }
             if (currentServer != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1907,7 +1933,7 @@ private fun sortSectionNodes(
         // comparator returns 0 and the stable sort keeps subscription
         // order.
         fun rank(node: ServerNode): Int = when {
-            node.latencyMs > 0 && nowMs - node.latencyTestedAtMs <= freshMs -> 0
+            node.latencyMs > 0 && measurementAgeMs(node.latencyTestedAtMs, nowMs)?.let { it <= freshMs } == true -> 0
             node.latencyMs > 0 -> 1
             node.latencyTestedAtMs == 0L -> 2
             else -> 3

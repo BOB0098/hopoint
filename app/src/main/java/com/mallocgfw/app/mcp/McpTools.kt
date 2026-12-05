@@ -33,6 +33,7 @@ import com.mallocgfw.app.update.AppUpdateManager
 import com.mallocgfw.app.xray.AppLogManager
 import com.mallocgfw.app.xray.DiagnosticsManager
 import com.mallocgfw.app.xray.NodeLatencyTester
+import com.mallocgfw.app.xray.SpeedTestOwner
 import com.mallocgfw.app.xray.TailscaleRuntimeManager
 import com.mallocgfw.app.xray.VpnRuntimeStore
 import com.mallocgfw.app.xray.VpnServiceController
@@ -305,6 +306,9 @@ object McpTools {
             if (nodes.size > 20) throw ToolError("At most 20 nodes per call.")
             PreparedCall(tr("测速 ${nodes.size} 个节点", "Test latency of ${nodes.size} nodes", "Проверка задержки узлов: ${nodes.size}")) {
                 val vpnOn = VpnServiceController.isActuallyRunning(context)
+                // B-F2 freshness: the batch's measuring start, so a
+                // queued MCP batch cannot overwrite fresher results.
+                val batchStartedAtMs = System.currentTimeMillis()
                 val permits = Semaphore(4)
                 val results = coroutineScope {
                     nodes.map { node ->
@@ -315,7 +319,7 @@ object McpTools {
                                 }
                                 // Each probe has its own time limit; nodes that need a
                                 // temporary core are tested one after another.
-                                val outcome = runCatching { NodeLatencyTester.measure(context, node) }
+                                val outcome = runCatching { NodeLatencyTester.measure(context, node, owner = SpeedTestOwner.MCP) }
                                 when {
                                     outcome.exceptionOrNull() is kotlinx.coroutines.TimeoutCancellationException -> Triple(node, null, "timed out")
                                     outcome.isSuccess -> Triple(node, outcome.getOrNull(), null)
@@ -327,7 +331,7 @@ object McpTools {
                 }
                 AppController.update { current ->
                     results.filterNot { it.third?.startsWith("skipped") == true }
-                        .fold(current) { state, (node, ms, _) -> StateOps.setNodeLatency(state, node.id, ms) }
+                        .fold(current) { state, (node, ms, _) -> StateOps.setNodeLatency(state, node.id, ms, startedAtMs = batchStartedAtMs) }
                 }
                 val arr = JSONArray()
                 results.forEach { (node, ms, error) ->

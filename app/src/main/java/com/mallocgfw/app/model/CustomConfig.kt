@@ -123,6 +123,8 @@ enum class ConfigSource {
     Custom,
     /** The custom config was rejected by the core at apply time; the generated config is running instead. */
     CustomFallback,
+    /** The generated config carrying a subscription override was rejected by the core at apply time; the same generated config without the override is running instead. */
+    OverrideFallback,
 }
 
 /** The config handed to the core, and where it came from. */
@@ -133,4 +135,55 @@ data class EffectiveConfig(
     val generatedJson: String? = null,
     /** Why the generated config is used although custom mode is on; null otherwise. */
     val note: String? = null,
-)
+    /**
+     * The same generated config built WITHOUT the subscription's
+     * ConfigOverride fragment; null unless [json] is a Generated config
+     * that actually carries an override (and dropping it changes the
+     * config). This is the one retry XrayCoreManager makes when the core
+     * rejects the override-carrying config (A-F6): the fragment is user
+     * data whose semantics the shape checks in
+     * ConfigOverride.validateFragment cannot fully verify, so a semantic
+     * rejection must not brick every connection for that subscription.
+     */
+    val overrideFreeJson: String? = null,
+) {
+    /**
+     * The single fallback config to retry with after the core rejects
+     * this config, or null when there is nothing safer to retry with.
+     * One rule for every source (A-F6 generalizes the a4 custom-config
+     * fallback):
+     * - [ConfigSource.Custom] → the generated config it replaced
+     *   ([ConfigSource.CustomFallback]).
+     * - [ConfigSource.Generated] carrying an override → the same
+     *   generated config without the override
+     *   ([ConfigSource.OverrideFallback]).
+     * - A fallback source itself → null: the retry happens exactly
+     *   once, so a fallback that also fails surfaces as that attempt's
+     *   own failure (classified by the caller through CoreFailure),
+     *   never as a new retry loop.
+     */
+    fun fallbackAfterCoreRejection(reason: String?): EffectiveConfig? {
+        val why = reason ?: tr("未知原因", "unknown reason", "неизвестная причина")
+        return when {
+            source == ConfigSource.Custom && generatedJson != null -> EffectiveConfig(
+                generatedJson,
+                ConfigSource.CustomFallback,
+                note = tr(
+                    "自定义配置被核心拒绝（$why），已回退到生成配置。",
+                    "The core rejected the custom config ($why), so the generated config is running.",
+                    "Ядро отклонило пользовательскую конфигурацию ($why), поэтому работает сгенерированная.",
+                ),
+            )
+            source == ConfigSource.Generated && overrideFreeJson != null && overrideFreeJson != json -> EffectiveConfig(
+                overrideFreeJson,
+                ConfigSource.OverrideFallback,
+                note = tr(
+                    "配置覆写被核心拒绝（$why），已回退到无覆写配置。",
+                    "The core rejected the config override ($why), so the config without the override is running.",
+                    "Ядро отклонило переопределение конфигурации ($why), поэтому работает конфигурация без переопределения.",
+                ),
+            )
+            else -> null
+        }
+    }
+}

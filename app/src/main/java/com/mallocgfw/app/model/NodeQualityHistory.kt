@@ -39,7 +39,11 @@ data class NodeQualitySample(
  * A failure therefore drags the score down in proportion to its (decayed)
  * weight: a node that keeps failing scores below a slower-but-stable node.
  * Samples older than 7 days are dropped, so stale results fade to nothing
- * instead of haunting a node forever. No successful sample in the window
+ * instead of haunting a node forever. A sample dated in the future —
+ * restored from a device whose clock ran ahead, or left behind by a clock
+ * moved backwards — is not evidence yet: [score] ignores it, and [record]
+ * and read-in drop it, instead of letting it sit at full weight until the
+ * clock catches up (B-F4). No successful sample in the window
  * means no score ([score] returns null) and the node ranks as untested.
  *
  * The effective latency is the inverse of the score, so the existing
@@ -51,8 +55,11 @@ data class NodeQualityHistory(
 ) {
     /** How many samples a node keeps at most (storage stays small). */
     fun record(latencyMs: Int?, atMs: Long): NodeQualityHistory {
+        // Future-dated samples (it.atMs > atMs) are dropped, not kept: with
+        // the age-only filter their negative age passed forever, so one
+        // restored future sample outlived every real sample by 7 days (B-F4).
         val kept = (samples + NodeQualitySample(atMs, latencyMs))
-            .filter { atMs - it.atMs <= MAX_AGE_MS }
+            .filter { it.atMs <= atMs && atMs - it.atMs <= MAX_AGE_MS }
             .takeLast(MAX_SAMPLES)
         return copy(samples = kept)
     }
@@ -63,7 +70,11 @@ data class NodeQualityHistory(
         var weighted = 0.0
         var anySuccess = false
         for (sample in samples) {
-            val ageMs = (nowMs - sample.atMs).coerceAtLeast(0L)
+            // A future-dated sample is not evidence yet (B-F4): the old
+            // coerceAtLeast(0) gave it age 0 and full weight 1.0, letting
+            // it dominate the score until the clock caught up with it.
+            if (sample.atMs > nowMs) continue
+            val ageMs = nowMs - sample.atMs
             if (ageMs > MAX_AGE_MS) continue
             val weight = 0.5.pow(ageMs.toDouble() / HALF_LIFE_MS)
             totalWeight += weight
@@ -97,7 +108,12 @@ data class NodeQualityHistory(
         fun effectiveLatencyMs(score: Double): Int =
             ((1_000.0 / score) - 50.0).roundToInt().coerceAtLeast(0)
 
-        /** Missing or malformed history reads as "nothing learned yet". */
+        /**
+         * Missing or malformed history reads as "nothing learned yet".
+         * Future-dated samples are kept as stored — saving and loading
+         * round-trips losslessly — but they are inert: [score] ignores
+         * them and [record] drops them (B-F4).
+         */
         fun fromJson(json: JSONArray?): NodeQualityHistory {
             if (json == null) return NodeQualityHistory()
             val samples = runCatching {

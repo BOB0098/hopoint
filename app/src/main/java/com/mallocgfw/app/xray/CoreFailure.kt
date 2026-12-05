@@ -64,6 +64,28 @@ object CoreFailure {
         return CoreFailureCategory.Local
     }
 
+    /**
+     * A-F8 (2026-12-06): the raw message a connect failure in
+     * XrayVpnService.beginConnect should be described by. The core
+     * snapshot's message is only trusted when the snapshot is actually
+     * in [XrayCoreStatus.Failed] — i.e. the core recorded it for THIS
+     * failure. In every other state the snapshot message is a stale
+     * progress line from an earlier step ("正在启动 Xray 内核…" /
+     * "官方 Xray 内核已就绪"), and preferring it over the thrown error
+     * (the old behaviour) presented that stale line as the failure
+     * reason. Pure decision, pinned by unit test.
+     */
+    fun rawFailureMessage(
+        snapshotStatus: XrayCoreStatus,
+        snapshotMessage: String?,
+        errorMessage: String?,
+    ): String? =
+        if (snapshotStatus == XrayCoreStatus.Failed && !snapshotMessage.isNullOrBlank()) {
+            snapshotMessage
+        } else {
+            errorMessage
+        }
+
     /** Whether the automatic backoff reconnect may retry this category. */
     fun isAutoRetryable(category: CoreFailureCategory): Boolean =
         category != CoreFailureCategory.Config

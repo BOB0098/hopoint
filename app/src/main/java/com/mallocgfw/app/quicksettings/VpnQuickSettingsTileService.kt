@@ -5,7 +5,6 @@ import android.app.PendingIntent
 import android.net.VpnService
 import android.os.Build
 import android.service.quicksettings.TileService
-import android.widget.Toast
 import com.mallocgfw.app.MainActivity
 import com.mallocgfw.app.core.AppController
 import com.mallocgfw.app.model.ConnectionStatus
@@ -58,13 +57,12 @@ class VpnQuickSettingsTileService : TileService() {
                 ConnectionStatus.Connecting,
                 ConnectionStatus.Disconnecting -> {
                     if (VpnServiceController.manualDisconnectBlocked()) {
-                        // Lockdown mode: the tunnel stays up. Say why, or the tap
-                        // looks like it did nothing.
-                        val message = VpnServiceController.lockdownDisconnectMessage()
+                        // Lockdown mode: the tunnel stays up. A-F8: no Toast
+                        // from the tile (the user ordered the dark popup
+                        // gone) — the refusal is only logged here; the same
+                        // blocked-disconnect reason is presented as page
+                        // state inside the app, not as a transient popup.
                         AppLogManager.append(applicationContext, "TILE", "锁定模式下拒绝手动断开")
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
-                        }
                     } else {
                         VpnServiceController.disconnect(applicationContext)
                     }

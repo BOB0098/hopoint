@@ -201,6 +201,36 @@ class ConfigOverrideTest {
     }
 
     @Test
+    fun dnsServersPortOutOfRangeIsRefused() {
+        // A-F6's dynamic case: port 70000 passes every shape check but
+        // Xray refuses the merged config outright.
+        val result = ConfigOverride.validate(
+            """{"dns": {"servers": [{"address": "1.1.1.1", "port": 70000}]}}""",
+        )
+        assertTrue(result is ConfigOverride.Validation.Invalid)
+    }
+
+    @Test
+    fun dnsServersPortMustBeANumberInRange() {
+        val zero = ConfigOverride.validate(
+            """{"dns": {"servers": [{"address": "1.1.1.1", "port": 0}]}}""",
+        )
+        assertTrue(zero is ConfigOverride.Validation.Invalid)
+        val asString = ConfigOverride.validate(
+            """{"dns": {"servers": [{"address": "1.1.1.1", "port": "53"}]}}""",
+        )
+        assertTrue(asString is ConfigOverride.Validation.Invalid)
+    }
+
+    @Test
+    fun dnsServersValidPortIsAccepted() {
+        val withPort = ConfigOverride.validate(
+            """{"dns": {"servers": [{"address": "1.1.1.1", "port": 53}, "8.8.8.8", {"address": "9.9.9.9"}]}}""",
+        )
+        assertTrue(withPort is ConfigOverride.Validation.Valid)
+    }
+
+    @Test
     fun emptyFragmentIsANoOp() {
         val base = JSONObject("""{"log": {"loglevel": "warning"}}""")
         assertEquals("warning", ConfigOverride.applyTo(base, "").getJSONObject("log").getString("loglevel"))

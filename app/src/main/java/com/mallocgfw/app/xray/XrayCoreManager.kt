@@ -99,6 +99,40 @@ object XrayCoreManager {
     }
     private val _snapshot = MutableStateFlow(XrayCoreSnapshot())
     val snapshot: StateFlow<XrayCoreSnapshot> = _snapshot.asStateFlow()
+
+    /**
+     * A2: ownership generations for the one libXray instance. Every
+     * successful start (VPN or standalone) takes the next generation;
+     * [stopNow] retires the current one. A temporary-core probe stops
+     * the core only through [stopIfOwner] with the generation its own
+     * start produced, so it can never kill a VPN core that started
+     * after its check-then-act window opened.
+     */
+    private val generationGuard = CoreGenerationGuard()
+
+    /** The generation of the most recent standalone (tunFd == null) start; what a temporary-core probe owns. */
+    @Volatile
+    private var lastStandaloneGeneration = 0L
+
+    /** A2: the generation of the latest standalone start (see [generationGuard]). */
+    fun standaloneGeneration(): Long = lastStandaloneGeneration
+
+    /** A2: the generation of the instance currently believed to be running. */
+    fun currentGeneration(): Long = generationGuard.current()
+
+    /**
+     * A2: stops the core only if [generation] is still the running
+     * instance's generation. Returns false (and touches nothing) when
+     * another start or stop has superseded it.
+     */
+    fun stopIfOwner(generation: Long): Boolean {
+        if (!generationGuard.mayStop(generation)) {
+            Log.w(TAG, "stopIfOwner: generation $generation superseded (current ${generationGuard.current()}); not stopping")
+            return false
+        }
+        stopNow()
+        return true
+    }
     /**
      * The config the core was last started with (a4): the runtime preview
      * reads this, so it shows exactly what the core is running, custom or
@@ -149,27 +183,33 @@ object XrayCoreManager {
             // config: a probe must measure the node through the real config,
             // and a hand-written VPN config cannot serve as a probe. Custom
             // config applies to the VPN tunnel only (startVpn).
+            // Per-subscription override (a3): only the subscription
+            // holding the node being started contributes a fragment.
+            val overrideJson = state.subscriptions.firstOrNull { it.id == run.server.groupId }?.configOverrideJson.orEmpty()
+            fun buildOnce(override: String): String = XrayConfigFactory.build(
+                node = run.server,
+                availableServers = run.servers,
+                routingRules = routingRules,
+                additionalOutbounds = run.outbounds,
+                logLevel = settings.logLevel.wireValue,
+                errorLogPath = AppLogManager.xrayErrorLogFile(context).absolutePath,
+                accessLogPath = AppLogManager.xrayAccessLogTarget(context, settings.logLevel),
+                globalProxyEnabled = settings.globalProxyEnabled,
+                geoRoutingRegion = settings.geoRoutingRegion,
+                homeSitesDirect = RuleSourceManager.homeSitesDirect(state.ruleSources),
+                tailscale = TailscaleRuntimeManager.snapshot.value.routing(settings),
+                fallbackDirect = settings.fallbackDirect,
+                localProxy = localProxy,
+                keepTop = keepTop,
+                overrideJson = override,
+            )
+            val withOverride = buildOnce(overrideJson)
             EffectiveConfig(
-                XrayConfigFactory.build(
-                    node = run.server,
-                    availableServers = run.servers,
-                    routingRules = routingRules,
-                    additionalOutbounds = run.outbounds,
-                    logLevel = settings.logLevel.wireValue,
-                    errorLogPath = AppLogManager.xrayErrorLogFile(context).absolutePath,
-                    accessLogPath = AppLogManager.xrayAccessLogTarget(context, settings.logLevel),
-                    globalProxyEnabled = settings.globalProxyEnabled,
-                    geoRoutingRegion = settings.geoRoutingRegion,
-                    homeSitesDirect = RuleSourceManager.homeSitesDirect(state.ruleSources),
-                    tailscale = TailscaleRuntimeManager.snapshot.value.routing(settings),
-                    fallbackDirect = settings.fallbackDirect,
-                    localProxy = localProxy,
-                    keepTop = keepTop,
-                    // Per-subscription override (a3): only the subscription
-                    // holding the node being started contributes a fragment.
-                    overrideJson = state.subscriptions.firstOrNull { it.id == run.server.groupId }?.configOverrideJson.orEmpty(),
-                ),
+                withOverride,
                 ConfigSource.Generated,
+                // A-F6: the same config without the override, kept as the
+                // one core-rejection fallback (see EffectiveConfig).
+                overrideFreeJson = overrideFreeVariant(overrideJson, withOverride) { buildOnce("") },
             )
         }
     }
@@ -199,7 +239,10 @@ object XrayCoreManager {
             val state = run.state
             val settings = state.settings
             val keepTop = selectKeepTop(context, state, run.server, run.servers) { AppLogManager.append(context, "KEEPTOP", it) }
-            val generated = XrayConfigFactory.buildVpn(
+            // Per-subscription override (a3): only the subscription
+            // holding the node being started contributes a fragment.
+            val overrideJson = state.subscriptions.firstOrNull { it.id == run.server.groupId }?.configOverrideJson.orEmpty()
+            fun buildOnce(override: String): String = XrayConfigFactory.buildVpn(
                 node = run.server,
                 availableServers = run.servers,
                 routingRules = routingRules,
@@ -220,14 +263,24 @@ object XrayCoreManager {
                 encryptedDns = encryptedDns,
                 localProxy = localProxy,
                 keepTop = keepTop,
-                // Per-subscription override (a3): only the subscription
-                // holding the node being started contributes a fragment.
-                overrideJson = state.subscriptions.firstOrNull { it.id == run.server.groupId }?.configOverrideJson.orEmpty(),
+                overrideJson = override,
             )
+            val generated = buildOnce(overrideJson)
+            // A-F6: the same generated config without the override, kept
+            // as the one core-rejection fallback (see EffectiveConfig).
+            val overrideFree = overrideFreeVariant(overrideJson, generated) { buildOnce("") }
             // Custom config (a4): the user's hand-written JSON replaces the
             // generated one when enabled and valid; otherwise the generated
             // config runs and the note says why.
-            CustomConfig.resolve(settings, generated)
+            val resolved = CustomConfig.resolve(settings, generated)
+            // The override fallback belongs to the Generated source: when
+            // a custom config runs, its own fallback is the generated
+            // config (override included), exactly as before.
+            if (resolved.source == ConfigSource.Generated && overrideFree != null) {
+                resolved.copy(overrideFreeJson = overrideFree)
+            } else {
+                resolved
+            }
         }
     }
 
@@ -454,6 +507,11 @@ object XrayCoreManager {
                         return Result.failure(IllegalStateException(failureMessage))
                     }
 
+                    // A2: this start is the newest instance; record its
+                    // generation (standalone starts are what temporary
+                    // probes later guard their stop on).
+                    val instanceGeneration = generationGuard.beginInstance()
+                    if (tunFd == null) lastStandaloneGeneration = instanceGeneration
                     val snapshot = XrayCoreSnapshot(
                         status = XrayCoreStatus.Running,
                         abi = prepared.assetAbi,
@@ -472,25 +530,50 @@ object XrayCoreManager {
                 }
 
                 var result = attempt(effective.json)
-                if (result.isFailure && effective.source == ConfigSource.Custom && effective.generatedJson != null) {
-                    // The core rejected the hand-written config (bad semantics
-                    // validation cannot catch, or a missing local inbound the
-                    // running check needs): never leave the VPN dead with no
-                    // way back — run the generated config once instead, and
-                    // say so (the preview shows CustomFallback).
+                // One core-rejection fallback for every source (A-F6
+                // generalizes the a4 custom-config rule): a hand-written
+                // custom config falls back to the generated config, and a
+                // generated config carrying a subscription override falls
+                // back to the same config without the override. The
+                // decision and the user-facing note live on
+                // EffectiveConfig.fallbackAfterCoreRejection; a fallback
+                // config itself has no further fallback, so this retries
+                // exactly once — if the retry also fails, that attempt's
+                // own failure (its CoreFailure category included) is what
+                // surfaces, through the same classification path as any
+                // other start failure.
+                val fallback = if (result.isFailure) {
+                    effective.fallbackAfterCoreRejection(result.exceptionOrNull()?.message)
+                } else {
+                    null
+                }
+                if (fallback != null) {
                     val reason = result.exceptionOrNull()?.message
-                    Log.w(TAG, "Custom config rejected by the core; falling back to generated config: $reason")
-                    AppLogManager.append(context, TAG, "自定义配置被核心拒绝，已回退到生成配置：${reason ?: "未知原因"}")
-                    val fallback = EffectiveConfig(
-                        effective.generatedJson,
-                        ConfigSource.CustomFallback,
-                        note = tr("自定义配置被核心拒绝（${reason ?: "未知原因"}），已回退到生成配置。", "The core rejected the custom config (${reason ?: "unknown reason"}), so the generated config is running.", "Ядро отклонило пользовательскую конфигурацию (${reason ?: "неизвестная причина"}), поэтому работает сгенерированная."),
-                    )
+                    when (fallback.source) {
+                        ConfigSource.CustomFallback -> {
+                            Log.w(TAG, "Custom config rejected by the core; falling back to generated config: $reason")
+                            AppLogManager.append(context, TAG, "自定义配置被核心拒绝，已回退到生成配置：${reason ?: "未知原因"}")
+                        }
+                        else -> {
+                            Log.w(TAG, "Config override rejected by the core; falling back to the config without the override: $reason")
+                            AppLogManager.append(context, TAG, "配置覆写被核心拒绝，已回退到无覆写配置：${reason ?: "未知原因"}")
+                        }
+                    }
                     _lastEffectiveConfig.value = fallback
                     // The failed attempt cleared the allocation; the retry
                     // runs on the same ports, so re-register it.
                     LocalProxyRuntime.restore(localProxy)
                     result = attempt(fallback.json)
+                    if (result.isSuccess) {
+                        // Say the fallback happened on the page state, not
+                        // only in the preview: the running snapshot's
+                        // message is what the status channel carries (the
+                        // VPN service adds the same note to its runtime
+                        // store message from lastEffectiveConfig).
+                        fallback.note?.let { note ->
+                            _snapshot.value = _snapshot.value.copy(message = note)
+                        }
+                    }
                 }
                 return@withContext result
             } catch (error: CancellationException) {
@@ -518,6 +601,23 @@ object XrayCoreManager {
         }
     }
 
+    /**
+     * A-F6: builds the no-override variant of a generated config for the
+     * core-rejection fallback. Null when there is no override (nothing to
+     * fall back from) or when dropping it changes nothing (a retry would
+     * hand the core the identical config). [buildWithoutOverride] runs
+     * only when an override is actually present, so override-free starts
+     * pay nothing for this.
+     */
+    private fun overrideFreeVariant(
+        overrideJson: String,
+        withOverrideJson: String,
+        buildWithoutOverride: () -> String,
+    ): String? {
+        if (overrideJson.isBlank()) return null
+        return buildWithoutOverride().takeIf { it != withOverrideJson }
+    }
+
     suspend fun stop() {
         withContext(Dispatchers.IO) {
             stopNow()
@@ -525,6 +625,10 @@ object XrayCoreManager {
     }
 
     fun stopNow() {
+        // A2: an explicit stop retires the running instance's
+        // generation, so a temporary probe's guarded stop afterwards
+        // is a no-op.
+        generationGuard.invalidate()
         synchronized(coreLock) {
             stopInternal()
         }

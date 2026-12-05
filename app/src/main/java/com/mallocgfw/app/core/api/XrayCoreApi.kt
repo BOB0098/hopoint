@@ -9,6 +9,7 @@ import com.mallocgfw.app.model.tr
 import com.mallocgfw.app.xray.AppLogManager
 import com.mallocgfw.app.xray.NodeLatencyTester
 import com.mallocgfw.app.xray.NodeSpeedTester
+import com.mallocgfw.app.xray.SpeedTestOwner
 import com.mallocgfw.app.xray.VpnRuntimeSnapshot
 import com.mallocgfw.app.xray.VpnRuntimeStore
 import com.mallocgfw.app.xray.VpnServiceController
@@ -150,7 +151,8 @@ class XrayCoreApi(context: Context) : CoreApi {
         val snapshot = VpnRuntimeStore.snapshot.value
         return CoreStatistics(
             connectedAtMs = snapshot.connectedAtMs,
-            durationMs = snapshot.sessionDurationMs,
+            // B-F5: derived from connectedAtMs (the stored field was never written and always read 0).
+            durationMs = VpnRuntimeStore.sessionDurationMs(snapshot),
             rxBytes = snapshot.rxBytes,
             txBytes = snapshot.txBytes,
             rxRateBytesPerSec = snapshot.rxRateBytesPerSec,
@@ -163,7 +165,7 @@ class XrayCoreApi(context: Context) : CoreApi {
         ensureInitialized()
         val node = findNode(nodeId)
         val latency = try {
-            NodeLatencyTester.measure(appContext, node)
+            NodeLatencyTester.measure(appContext, node, owner = SpeedTestOwner.CORE_API)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {
@@ -184,7 +186,7 @@ class XrayCoreApi(context: Context) : CoreApi {
         }
         val settings = AppController.current().settings
         val bytesPerSecond = try {
-            NodeSpeedTester.measure(appContext, node, settings)
+            NodeSpeedTester.measure(appContext, node, settings, owner = SpeedTestOwner.CORE_API)
         } catch (error: CancellationException) {
             throw error
         } catch (error: Throwable) {

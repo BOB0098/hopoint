@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import com.mallocgfw.app.model.DOWNLOAD_FAILED
 import com.mallocgfw.app.model.ServerGroup
 import com.mallocgfw.app.model.ServerNode
+import com.mallocgfw.app.model.measurementAgeMs
 import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.Primary
 import com.mallocgfw.app.ui.theme.SurfaceHigh
@@ -224,7 +225,8 @@ internal fun ServerGridCard(
     val flag = leadingFlagEmoji(server.name)
     val displayName = flag?.let { server.name.removePrefix(it).trimStart() }?.ifBlank { null } ?: server.name
     val isStaleLatency = server.latencyMs > 0 &&
-        System.currentTimeMillis() - server.latencyTestedAtMs > NodeLatencyStaleAfterMs
+        (measurementAgeMs(server.latencyTestedAtMs, System.currentTimeMillis())
+            ?.let { it > NodeLatencyStaleAfterMs } ?: true)
     SurfaceCard(
         // Cards on the 8dp tier (DESIGN.md §3.3, phase 2 radius consolidation).
         shape = Radius.MediumShape,

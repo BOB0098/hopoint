@@ -442,4 +442,14 @@ class AutoSelectTest {
     private companion object {
         const val NOW = 1_800_000_000_000L
     }
+
+    @Test
+    fun futureLatencyStampIsNotFresh() {
+        // B-F4: a stamp 30 days ahead (restored from a faster-clock device)
+        // used to count as fresh until the clock caught up with it.
+        val fiveMin = AutoSelectSettings(checkIntervalMinutes = 5)
+        val future = node("f", "F", latency = 100).copy(latencyTestedAtMs = NOW + 30 * DAY)
+        assertFalse(AutoSelectEngine.isFresh(future, fiveMin, NOW))
+    }
+
 }

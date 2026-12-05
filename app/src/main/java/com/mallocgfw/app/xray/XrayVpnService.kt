@@ -21,6 +21,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.mallocgfw.app.MainActivity
 import com.mallocgfw.app.model.AppDnsMode
+import com.mallocgfw.app.model.ConfigSource
 import com.mallocgfw.app.model.PerAppRouting
 import com.mallocgfw.app.model.DnsInput
 import com.mallocgfw.app.core.AppController
@@ -699,6 +700,15 @@ class XrayVpnService : VpnService() {
         val usableRules = RoutedOutboundFallback.withoutOutbounds(rules, brokenOutbounds)
         val installed = usable
         start(usableRules, usable).getOrThrow()
+        // A-F6: if the core rejected the config carrying the subscription
+        // override, XrayCoreManager already retried once without it and
+        // recorded that fallback as the effective config — surface its
+        // note on the page through the same notice channel as the
+        // routed-outbound fallback above.
+        XrayCoreManager.lastEffectiveConfig.value
+            ?.takeIf { it.source == ConfigSource.OverrideFallback }
+            ?.note
+            ?.let { notices += it }
         routedFallbackNotice = notices.takeIf { it.isNotEmpty() }?.joinToString(" ")
         val droppedIds = (extras - installed.toSet()).map { it.node.id }.toSet()
         StreamingMediaManager.markInstalled(
@@ -1006,9 +1016,14 @@ class XrayVpnService : VpnService() {
                             sessionEstablished = sessionEstablished,
                             snapshotCategory = XrayCoreManager.snapshot.value.failureCategory,
                         )
-                        val rawFailureMessage = XrayCoreManager.snapshot.value.message
-                            ?: error.message
-                            ?: tr("VPN 建立失败。", "Couldn't set up the VPN.", "Не удалось установить VPN.")
+                        // A-F8: only a Failed snapshot's message describes
+                        // this failure; any other snapshot message is stale
+                        // (see CoreFailure.rawFailureMessage).
+                        val rawFailureMessage = CoreFailure.rawFailureMessage(
+                            snapshotStatus = XrayCoreManager.snapshot.value.status,
+                            snapshotMessage = XrayCoreManager.snapshot.value.message,
+                            errorMessage = error.message,
+                        ) ?: tr("VPN 建立失败。", "Couldn't set up the VPN.", "Не удалось установить VPN.")
                         // What the page shows: for Config, the node's
                         // incompatibility reason, or a translated summary
                         // of the core's rejection — never the raw libXray
@@ -1433,6 +1448,13 @@ class XrayVpnService : VpnService() {
                 AppLogManager.append(applicationContext, "HEARTBEAT", "节点心跳成功：${server.name} -> ${latency} ms")
                 return true
             }.onFailure { error ->
+                if (error is SpeedTestSkippedException) {
+                    // B-F2: another speed-test run holds the arbiter
+                    // slot; the heartbeat skips this round — that is
+                    // not a node failure and must not feed failover.
+                    AppLogManager.append(applicationContext, "HEARTBEAT", "跳过心跳：已有测速在跑（${server.name}）")
+                    return null
+                }
                 if (error is UnsupportedOperationException) {
                     AppLogManager.append(applicationContext, "HEARTBEAT", "跳过心跳：${server.name}", error)
                     return null
@@ -1806,6 +1828,15 @@ class XrayVpnService : VpnService() {
 
     private fun startSpeedMeasurement() {
         statsJob?.cancel()
+        // B-F2: the connected-node speed measurement is one more
+        // measurement entry point; it takes the arbiter slot like the
+        // others (background-shaped: a user/auto run in progress means
+        // this post-connect measurement is skipped, not stacked).
+        val lease = SpeedTestArbiter.tryAcquire(SpeedTestOwner.SERVICE, ArbiterKind.SERVICE_SPEED)
+        if (lease == null) {
+            AppLogManager.append(applicationContext, TAG, "跳过连接后测速：已有测速在跑")
+            return
+        }
         statsJob = scope.launch {
             VpnRuntimeStore.setSpeedTestInFlight(applicationContext, inFlight = true, persist = true)
             try {
@@ -1833,6 +1864,7 @@ class XrayVpnService : VpnService() {
                 VpnRuntimeStore.setSpeedTestInFlight(applicationContext, inFlight = false, persist = true)
             }
         }
+        statsJob?.invokeOnCompletion { SpeedTestArbiter.release(lease) }
     }
 
     private fun Builder.applyLocalNetworkExclusions(tailscaleSubnetRoutes: List<String>): Builder = apply {

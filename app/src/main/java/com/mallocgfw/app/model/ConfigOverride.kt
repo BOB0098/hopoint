@@ -58,11 +58,14 @@ import org.json.JSONObject
  *
  * D3: that promise holds for what [validateFragment] can check
  * (shape, routing tags, log level). It does NOT cover Xray-level
- * semantic rejection — a dns.servers object or a policy value that is
- * shaped right but means nothing to Xray still bricks the connection,
- * because the override rides the Generated config source and the
- * Custom-source fallback (XrayCoreManager) never triggers for it.
- * That fallback is follow-up work, not a doc fix.
+ * semantic rejection — a dns.servers value or a policy value that is
+ * shaped right but means nothing to Xray can still be refused by the
+ * core at start time. That case is covered one layer down (A-F6):
+ * XrayCoreManager keeps the same generated config built without the
+ * override (EffectiveConfig.overrideFreeJson) and retries once with
+ * it when the core rejects the override-carrying config, so a bad
+ * fragment costs the override for that connection, not the connection
+ * itself.
  */
 object ConfigOverride {
     /** Top-level Xray sections a fragment may touch. */
@@ -162,6 +165,30 @@ object ConfigOverride {
                 return Validation.Invalid(
                     tr("dns.servers 里的每一项必须是对象或字符串。", "Every dns.servers entry must be an object or a string.", "Каждая запись dns.servers должна быть объектом или строкой."),
                 )
+            }
+        }
+        // A-F6 (semantic spot check): a dns.servers entry's port is the
+        // one field the audit proved bricks the whole config — shaped
+        // right (a number) but outside the range Xray accepts, so the
+        // core refuses the merged config outright. Cheap to refuse here
+        // with a reason the user can act on; the general semantic safety
+        // net is the core-rejection fallback in XrayCoreManager, not an
+        // ever-growing checklist here.
+        fragment.optJSONObject("dns")?.optJSONArray("servers")?.let { servers ->
+            for (i in 0 until servers.length()) {
+                val entry = servers.optJSONObject(i) ?: continue
+                if (!entry.has("port")) continue
+                val port = entry.opt("port")
+                val portNumber = (port as? Number)?.toInt()
+                if (portNumber == null || portNumber !in 1..65535 || (port as Number).toDouble() != portNumber.toDouble()) {
+                    return Validation.Invalid(
+                        tr(
+                            "dns.servers 第 ${i + 1} 项的 port「$port」无效：必须是 1–65535 之间的整数，否则 Xray 会拒收整份配置。",
+                            "dns.servers entry ${i + 1} has an invalid port “$port”: it must be an integer between 1 and 65535, otherwise Xray rejects the whole config.",
+                            "У записи dns.servers ${i + 1} недопустимый port «$port»: нужно целое число от 1 до 65535, иначе Xray отклонит всю конфигурацию.",
+                        ),
+                    )
+                }
             }
         }
         if (fragment.optJSONObject("dns")?.has("servers") == true && fragment.optJSONObject("dns")?.opt("servers") !is JSONArray) {

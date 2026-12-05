@@ -134,6 +134,21 @@ object NodeLatencyTester {
         /** a8: the probe address + per-request timeout, from settings (defaults = the old constants). */
         testUrl: String = PROBE_URL,
         timeoutSeconds: Int = PROBE_TIMEOUT_SECONDS,
+        /** B-F2: which entry point is measuring; the probe runs under that owner's arbiter lease. */
+        owner: SpeedTestOwner = SpeedTestOwner.UI,
+    ): Int {
+        SpeedTestArbiter.bindRuntimeStore(context)
+        return SpeedTestArbiter.withSlot(owner, ArbiterKind.LATENCY) {
+            measureProbed(context, node, allowTemporaryCore, testUrl, timeoutSeconds)
+        }!!
+    }
+
+    private suspend fun measureProbed(
+        context: Context,
+        node: ServerNode,
+        allowTemporaryCore: Boolean = true,
+        testUrl: String = PROBE_URL,
+        timeoutSeconds: Int = PROBE_TIMEOUT_SECONDS,
     ): Int = withContext(Dispatchers.IO) {
         if (!probePipeCoolingDown()) {
             probeConfig(context, node)?.let { config ->
@@ -179,8 +194,9 @@ object NodeLatencyTester {
         timeoutSeconds: Int = PROBE_TIMEOUT_SECONDS,
         provisionalAfterMs: Long = PROVISIONAL_AFTER_MS,
         onProvisional: () -> Unit = {},
+        owner: SpeedTestOwner = SpeedTestOwner.UI,
     ): Int = coroutineScope {
-        val deferred = async { measure(context, node, allowTemporaryCore, testUrl, timeoutSeconds) }
+        val deferred = async { measure(context, node, allowTemporaryCore, testUrl, timeoutSeconds, owner = owner) }
         val answeredQuickly = withTimeoutOrNull(provisionalAfterMs) { deferred.join() } != null
         if (!answeredQuickly) onProvisional()
         deferred.await()
@@ -207,8 +223,20 @@ object NodeLatencyTester {
         }
     }
 
-    /** The VPN service's heartbeat: never queued behind user-started tests. */
-    suspend fun measureHeartbeat(context: Context, node: ServerNode): Int = withContext(Dispatchers.IO) {
+    /**
+     * The VPN service's heartbeat: a background measurement (B-F2) — it
+     * never queues behind a user-started test and never delays one.
+     * When any speed-test run holds the arbiter slot it throws
+     * [SpeedTestSkippedException] and the heartbeat skips this round.
+     */
+    suspend fun measureHeartbeat(context: Context, node: ServerNode): Int {
+        SpeedTestArbiter.bindRuntimeStore(context)
+        return SpeedTestArbiter.withSlot(SpeedTestOwner.HEARTBEAT, ArbiterKind.LATENCY, background = true) {
+            measureHeartbeatProbed(context, node)
+        } ?: throw SpeedTestSkippedException("a speed test is already running; heartbeat skipped this round")
+    }
+
+    private suspend fun measureHeartbeatProbed(context: Context, node: ServerNode): Int = withContext(Dispatchers.IO) {
         if (requiresCoreProbe(node)) {
             if (!VpnServiceController.isActuallyRunning(context)) {
                 return@withContext temporaryCoreMutex.withLock { withTimeout(TOTAL_TIMEOUT_MS) { measureViaTemporaryXray(context, node) } }
@@ -364,6 +392,11 @@ object NodeLatencyTester {
         }
         val startedAt = System.nanoTime()
         XrayCoreManager.start(context, node).getOrElse { throw it }
+        // A2: the generation this start produced. The finally below may
+        // stop the core only while that generation is still the running
+        // instance — if a VPN connect started its own core meanwhile,
+        // the generation has moved on and this probe must not stop it.
+        val myGeneration = XrayCoreManager.standaloneGeneration()
         return try {
             // Authenticated SOCKS inbound of the temporary core; the JDK SOCKS
             // client gets credentials from LocalProxyRuntime's scoped Authenticator.
@@ -387,7 +420,9 @@ object NodeLatencyTester {
             }
             ((System.nanoTime() - startedAt) / 1_000_000L).toInt().coerceAtLeast(1)
         } finally {
-            XrayCoreManager.stop()
+            // A2: guarded stop — a no-op when the running core is no
+            // longer the instance this probe started.
+            XrayCoreManager.stopIfOwner(myGeneration)
         }
     }
 

@@ -31,6 +31,13 @@ import kotlinx.coroutines.withContext
  * it is not — see HIDDIFY-SPEED-B-LOG). Real parallel downloads need
  * a Go-side change to `DownloadSpeed` first; until then the S4 win is
  * the 5 MB default, which makes the serial default round far cheaper.
+ *
+ * B-F2: every download also runs under the process-wide
+ * [SpeedTestArbiter] (see [measure]), so this mutex can only ever queue
+ * a download behind the other downloads of the *same* arbiter run —
+ * the cross-component unbounded queue the audit found (any entry point
+ * piling onto the mutex at any time) is bounded by the arbiter's
+ * one-run-at-a-time lease.
  */
 object NodeSpeedTester {
     const val DURATION_MS = 10_000L
@@ -58,8 +65,22 @@ object NodeSpeedTester {
     /** The most data one test may use. */
     fun maxBytes(settings: AppSettings): Long = settings.speedTestSizeMb.toLong() * 1024L * 1024L
 
-    /** Bytes per second; throws with a readable message when the test fails. */
-    suspend fun measure(context: Context, node: ServerNode, settings: AppSettings): Long = withContext(Dispatchers.IO) {
+    /**
+     * Bytes per second; throws with a readable message when the test
+     * fails. Runs under the [SpeedTestArbiter] slot for [owner]: one
+     * speed-test run at a time process-wide, other foreground runs
+     * queue, background runs yield. A caller already inside a run (its
+     * lease rides the coroutine context, or it owns the active lease)
+     * measures directly.
+     */
+    suspend fun measure(context: Context, node: ServerNode, settings: AppSettings, owner: SpeedTestOwner = SpeedTestOwner.UI): Long {
+        SpeedTestArbiter.bindRuntimeStore(context)
+        return SpeedTestArbiter.withSlot(owner, ArbiterKind.DOWNLOAD) {
+            measureLocked(context, node, settings)
+        }!!
+    }
+
+    private suspend fun measureLocked(context: Context, node: ServerNode, settings: AppSettings): Long = withContext(Dispatchers.IO) {
         val config = probeConfig(context, node) ?: error(unsupportedMessage())
         val maxBytes = maxBytes(settings)
         val url = SpeedTestServers.url(settings.speedTestServer, maxBytes)

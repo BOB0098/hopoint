@@ -8,6 +8,7 @@ import com.mallocgfw.app.model.AutoSelectEngine
 import com.mallocgfw.app.model.ConnectionStatus
 import com.mallocgfw.app.model.PersistedAppState
 import com.mallocgfw.app.model.ServerNode
+import com.mallocgfw.app.model.measurementAgeMs
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
@@ -70,16 +71,15 @@ object NodeMonitor {
      * exactly the cost monitoring exists to avoid.
      */
     fun isLatencyFresh(node: ServerNode, intervalMinutes: Int, nowMs: Long = System.currentTimeMillis()): Boolean =
-        node.latencyTestedAtMs > 0L &&
-            nowMs - node.latencyTestedAtMs < intervalMinutes.coerceIn(1, 60) * MINUTE_MS
+        measurementAgeMs(node.latencyTestedAtMs, nowMs)?.let { it < intervalMinutes.coerceIn(1, 60) * MINUTE_MS } == true
 
     /**
-     * Stale: older than two intervals, or never measured. This is the
+     * Stale: older than two intervals, never measured, or dated in the
+     * future (B-F4). This is the
      * threshold the UI already uses for its stale (moon) mark.
      */
     fun isLatencyStale(node: ServerNode, intervalMinutes: Int, nowMs: Long = System.currentTimeMillis()): Boolean =
-        node.latencyTestedAtMs == 0L ||
-            nowMs - node.latencyTestedAtMs >= intervalMinutes.coerceIn(1, 60) * MINUTE_MS * 2
+        measurementAgeMs(node.latencyTestedAtMs, nowMs)?.let { it >= intervalMinutes.coerceIn(1, 60) * MINUTE_MS * 2 } ?: true
 
     /**
      * Hiddify monitoring order (S5's ordering, reused here so the round and
@@ -155,6 +155,11 @@ object NodeMonitor {
         if (!roundRunning.compareAndSet(false, true)) {
             return MonitorResult(skippedReason = "上一轮监测还在跑")
         }
+        // B-F2: monitoring is a background measurement — when any
+        // speed-test run holds the arbiter slot, this round yields
+        // instead of queueing probes behind it and distorting both.
+        val lease = SpeedTestArbiter.tryAcquire(SpeedTestOwner.MONITOR, ArbiterKind.LATENCY)
+            ?: return MonitorResult(skippedReason = "已有测速在跑，本轮监测跳过").also { roundRunning.set(false) }
         val startedAtMs = System.currentTimeMillis()
         try {
             val app = context.applicationContext
@@ -200,14 +205,20 @@ object NodeMonitor {
             // Batched write-back: per-result state edits recompose the whole
             // nodes list per result when the app is open (the 12:46 storm).
             val batched = mutableMapOf<String, Int?>()
+            // B-F2 freshness: when each node's measurement started, so a
+            // long round cannot overwrite fresher results with late ones.
+            val batchedStartedAt = mutableMapOf<String, Long>()
             var tested = 0
             var succeeded = 0
             fun flushBatch() {
+                var starts: Map<String, Long> = emptyMap()
                 val batch = synchronized(batched) {
                     if (batched.isEmpty()) return
+                    starts = batchedStartedAt.toMap()
+                    batchedStartedAt.clear()
                     batched.toMap().also { batched.clear() }
                 }
-                AppController.edit { StateOps.setNodeLatencies(it, batch) }
+                AppController.edit { StateOps.setNodeLatencies(it, batch, startedAtMs = starts.values.minOrNull() ?: System.currentTimeMillis()) }
             }
             try {
                 val work = Channel<ServerNode>(Channel.UNLIMITED)
@@ -220,6 +231,7 @@ object NodeMonitor {
                                 // Cancellation is not a measurement: a
                                 // cancelled round must not stamp the node
                                 // failed (runCatching would swallow it).
+                                val nodeStartedAtMs = System.currentTimeMillis()
                                 val latency = try {
                                     NodeLatencyTester.measure(
                                         app,
@@ -227,6 +239,7 @@ object NodeMonitor {
                                         allowTemporaryCore = false,
                                         testUrl = state.settings.delayTestUrl,
                                         timeoutSeconds = state.settings.delayTestTimeoutSeconds,
+                                        owner = SpeedTestOwner.MONITOR,
                                     )
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
@@ -236,6 +249,7 @@ object NodeMonitor {
                                 var flushNow = false
                                 synchronized(batched) {
                                     batched[node.id] = latency
+                                    batchedStartedAt[node.id] = nodeStartedAtMs
                                     tested++
                                     if (latency != null) succeeded++
                                     flushNow = batched.size >= FLUSH_EVERY
@@ -269,6 +283,7 @@ object NodeMonitor {
             maybeRequestFailoverCheck(app)
             return result
         } finally {
+            SpeedTestArbiter.release(lease)
             roundRunning.set(false)
         }
     }

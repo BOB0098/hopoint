@@ -103,4 +103,14 @@ class NodeMonitorTest {
         // Selected id gone (deleted node): every server.
         assertEquals(listOf("a1", "a2", "b1"), NodeMonitor.monitorNodes(state(a1, a2, b1, selected = "gone")).map { it.id })
     }
+
+    @Test
+    fun futureStampedNodeIsNeitherFreshNorUnstale() {
+        // B-F4: a stamp from a faster clock must not park the node as
+        // "fresh" until the clock catches up 30 days later.
+        val future = node("future", latency = 100, testedAtMs = now + 30 * 24 * 60 * minute)
+        assertFalse(NodeMonitor.isLatencyFresh(future, 30, now))
+        assertTrue(NodeMonitor.isLatencyStale(future, 30, now))
+    }
+
 }

@@ -31,6 +31,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.mallocgfw.app.model.ServerNode
+import com.mallocgfw.app.model.measurementAgeMs
 import com.mallocgfw.app.model.SpeedTestSizeOptionsMb
 import com.mallocgfw.app.xray.NodeSpeedTester
 import com.mallocgfw.app.ui.theme.Error
@@ -86,8 +87,9 @@ internal fun computeDownloadEstimate(
     val toTest = if (forceRetest) {
         supported
     } else {
-        val cutoff = nowMs - LATENCY_RECENT_SKIP_MS
-        supported.filter { it.downloadTestedAtMs <= cutoff }
+        // Future-dated stamps count as not recently tested (B-F4), same
+        // as the real run's partition in MallocGfwApp.
+        supported.filter { measurementAgeMs(it.downloadTestedAtMs, nowMs)?.let { age -> age >= LATENCY_RECENT_SKIP_MS } ?: true }
     }
     val sizeBytes = sizeMb.toLong() * 1024L * 1024L
     // Upper bound: failed nodes download less than the full size.
@@ -136,7 +138,7 @@ internal fun selectSpeedTestScope(
 ): List<ServerNode> {
     val count = scope.count ?: return nodes
     val byLatency = nodes
-        .filter { it.latencyMs > 0 && it.stable && nowMs - it.latencyTestedAtMs <= freshMs }
+        .filter { it.latencyMs > 0 && it.stable && measurementAgeMs(it.latencyTestedAtMs, nowMs)?.let { age -> age <= freshMs } == true }
         .sortedBy { it.latencyMs }
     return if (byLatency.isNotEmpty()) byLatency.take(count) else nodes.take(count)
 }
@@ -237,7 +239,7 @@ internal fun NodesSpeedTestDialog(
     // sort (A3/A4), passed in by the caller.
     val byLatency = remember(nodes, freshMs) {
         val nowMs = System.currentTimeMillis()
-        nodes.filter { it.latencyMs > 0 && it.stable && nowMs - it.latencyTestedAtMs <= freshMs }.sortedBy { it.latencyMs }
+        nodes.filter { it.latencyMs > 0 && it.stable && measurementAgeMs(it.latencyTestedAtMs, nowMs)?.let { age -> age <= freshMs } == true }.sortedBy { it.latencyMs }
     }
     // Download-only since 2026-12-04 (user feedback): latency has its own
     // entry — the top-bar bolt tests the current group in one tap — so

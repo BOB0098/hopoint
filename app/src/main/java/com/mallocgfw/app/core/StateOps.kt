@@ -857,15 +857,27 @@ object StateOps {
      * can say why, in human words, instead of just "failed". A success
      * clears it; a failure without a message keeps the last known reason.
      */
-    fun setNodeLatency(state: PersistedAppState, nodeId: String, latencyMs: Int?, error: String? = null, nowMs: Long = System.currentTimeMillis()): PersistedAppState =
-        setNodeLatencies(state, mapOf(nodeId to latencyMs), errors = if (error != null) mapOf(nodeId to error) else emptyMap(), nowMs = nowMs)
+    fun setNodeLatency(state: PersistedAppState, nodeId: String, latencyMs: Int?, error: String? = null, nowMs: Long = System.currentTimeMillis(), startedAtMs: Long = nowMs): PersistedAppState =
+        setNodeLatencies(state, mapOf(nodeId to latencyMs), errors = if (error != null) mapOf(nodeId to error) else emptyMap(), nowMs = nowMs, startedAtMs = startedAtMs)
 
     /** Several latency results at once (null: the test failed). [errors] carries a failure message per failed node id; ids absent from it keep their last reason. Each result is also appended to the node's learned quality history (see NodeQualityHistory). */
-    fun setNodeLatencies(state: PersistedAppState, results: Map<String, Int?>, errors: Map<String, String?> = emptyMap(), nowMs: Long = System.currentTimeMillis()): PersistedAppState {
+    /**
+     * B-F2 freshness: [startedAtMs] is when this measurement *started*;
+     * [nowMs] is when it finished and is what gets stamped. A result whose
+     * measurement started before a result already on the node finished is
+     * late — an early-started batch that was queued behind a long download
+     * must not overwrite the fresher result that landed meanwhile, nor
+     * pose as fresh with a just-written stamp. Such nodes are skipped;
+     * latency and download judge freshness independently (their own
+     * TestedAt fields), so a late latency result never blocks a download
+     * result or vice versa.
+     */
+    fun setNodeLatencies(state: PersistedAppState, results: Map<String, Int?>, errors: Map<String, String?> = emptyMap(), nowMs: Long = System.currentTimeMillis(), startedAtMs: Long = nowMs): PersistedAppState {
         if (results.isEmpty()) return state
         return state.copy(
             servers = state.servers.map { node ->
                 if (node.id !in results) return@map node
+                if (node.latencyTestedAtMs > startedAtMs) return@map node
                 val latency = results[node.id]
                 node.copy(
                     latencyMs = latency ?: 0,
@@ -882,11 +894,11 @@ object StateOps {
         )
     }
 
-    /** Records a download test: bytes per second, or null when it failed. */
-    fun setNodeDownload(state: PersistedAppState, nodeId: String, bytesPerSecond: Long?, nowMs: Long = System.currentTimeMillis()): PersistedAppState =
+    /** Records a download test: bytes per second, or null when it failed. Same late-result rule as [setNodeLatencies], judged on the download stamp alone. */
+    fun setNodeDownload(state: PersistedAppState, nodeId: String, bytesPerSecond: Long?, nowMs: Long = System.currentTimeMillis(), startedAtMs: Long = nowMs): PersistedAppState =
         state.copy(
             servers = state.servers.map {
-                if (it.id == nodeId) it.copy(downloadBps = bytesPerSecond?.coerceAtLeast(1L) ?: com.mallocgfw.app.model.DOWNLOAD_FAILED, downloadTestedAtMs = nowMs) else it
+                if (it.id == nodeId && it.downloadTestedAtMs <= startedAtMs) it.copy(downloadBps = bytesPerSecond?.coerceAtLeast(1L) ?: com.mallocgfw.app.model.DOWNLOAD_FAILED, downloadTestedAtMs = nowMs) else it
             },
         )
 

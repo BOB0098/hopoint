@@ -43,4 +43,25 @@ class SubscriptionUsageTest {
     fun usedUpWhenAtOrOverTheAllowance() {
         assertTrue(SubscriptionUsage.parse("upload=60;download=40;total=100")!!.isUsedUp())
     }
+
+    @Test
+    fun hugeReportedValuesSaturateInsteadOfWrappingNegative() {
+        // B-F3: ~8×10^18 on both fields summed past Long.MAX_VALUE and used
+        // to wrap to a negative usedBytes, so the plan read as untouched.
+        val usage = SubscriptionUsage.parse(
+            "upload=8000000000000000000; download=8000000000000000000; total=9000000000000000000",
+        )!!
+        assertEquals(Long.MAX_VALUE, usage.usedBytes)
+        assertTrue(usage.usedBytes!! >= 0)
+        assertTrue(usage.isUsedUp())
+        // One huge field alone stays exact and under a larger allowance.
+        val oneSided = SubscriptionUsage(
+            uploadBytes = 8_000_000_000_000_000_000L,
+            downloadBytes = 0L,
+            totalBytes = 9_000_000_000_000_000_000L,
+        )
+        assertEquals(8_000_000_000_000_000_000L, oneSided.usedBytes)
+        assertFalse(oneSided.isUsedUp())
+    }
+
 }

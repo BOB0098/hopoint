@@ -211,7 +211,7 @@ object DiagnosticsManager {
             return noNode("reachability", tr("节点连通性", "Node reachability", "Доступность узла"), tr("当前没有可检测的节点。", "No node to check.", "Нет узла для проверки."))
         }
         return runCatching {
-            NodeLatencyTester.measure(context, server)
+            NodeLatencyTester.measure(context, server, owner = SpeedTestOwner.DIAGNOSTICS)
         }.fold(
             onSuccess = { latency ->
                 val message = if (NodeLatencyTester.requiresCoreProbe(server)) {

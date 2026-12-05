@@ -63,7 +63,7 @@ object KeepTopPool {
         val selectedNode = selected ?: return null
         val freshMs = AutoSelectEngine.freshMs(settings.autoSelect)
         val ranked = AutoSelectEngine.pool(servers, settings.autoSelect, usable)
-            .filter { it.latencyMs > 0 && it.stable && nowMs - it.latencyTestedAtMs <= freshMs }
+            .filter { it.latencyMs > 0 && it.stable && measurementAgeMs(it.latencyTestedAtMs, nowMs)?.let { age -> age <= freshMs } == true }
             .map { it to effectiveLatencyMs(it, nowMs) }
             .sortedWith(compareBy({ it.second }, { it.first.name.lowercase() }))
             .map { it.first }

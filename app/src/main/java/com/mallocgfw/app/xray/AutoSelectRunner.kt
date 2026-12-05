@@ -18,6 +18,7 @@ import com.mallocgfw.app.model.AutoSelectCriterion
 import com.mallocgfw.app.model.AutoSelectEngine
 import com.mallocgfw.app.model.AutoSelectSettings
 import com.mallocgfw.app.model.ManualNodeFactory
+import com.mallocgfw.app.model.measurementAgeMs
 import com.mallocgfw.app.model.ServerNode
 import com.mallocgfw.app.model.tr
 import kotlinx.coroutines.async
@@ -130,6 +131,11 @@ object AutoSelectRunner {
         val usable = usable(app)
         val pool = AutoSelectEngine.pool(state.servers, settings, usable)
         _status.update { it.copy(checking = true, progress = tr("正在检测 ${pool.size} 个节点…", "Checking ${pool.size} nodes…", "Проверка узлов: ${pool.size}…")) }
+        // B-F2: the whole round runs under one arbiter lease (owner
+        // AUTO_SELECT, foreground: it queues behind a user-started run
+        // instead of piling onto the probe core). The round's own
+        // probes pass owner = AUTO_SELECT and nest under this lease.
+        val lease = SpeedTestArbiter.acquire(SpeedTestOwner.AUTO_SELECT, ArbiterKind.MIXED)
         try {
             val sorted = pool.sortedWith(
                 compareByDescending<ServerNode> { it.favorite }
@@ -162,16 +168,21 @@ object AutoSelectRunner {
             // failover hooks wake on fresh failures, so a dead node is
             // still found by its hook, not by the round.
             val (cached, toMeasure) = toCheck.partition { AutoSelectEngine.isFresh(it, settings, nowMs) }
+            // B-F2 freshness: results are stamped with their completion
+            // (nowMs inside setNodeLatencies) but judged against the
+            // moment this round's measuring started (nowMs, taken just
+            // above), so a result this round queued for cannot
+            // overwrite a fresher one a later-starting run landed.
             val measured = measureLatencies(app, toMeasure, state.settings.delayTestUrl, state.settings.delayTestTimeoutSeconds).toMutableMap()
             val latencies = (measured + cached.associate { it.id to it.latencyMs.takeIf { ms -> ms > 0 } }).toMutableMap()
             // One failed check of the node in use isn't enough to leave it.
             if (current != null && current.id in latencies && latencies[current.id] == null) {
                 latencies[current.id] = runCatching {
-                    NodeLatencyTester.measure(app, current, true, state.settings.delayTestUrl, state.settings.delayTestTimeoutSeconds)
+                    NodeLatencyTester.measure(app, current, true, state.settings.delayTestUrl, state.settings.delayTestTimeoutSeconds, owner = SpeedTestOwner.AUTO_SELECT)
                 }.getOrNull()
                 measured[current.id] = latencies[current.id]
             }
-            AppController.edit { StateOps.setNodeLatencies(it, measured) }
+            AppController.edit { StateOps.setNodeLatencies(it, measured, startedAtMs = nowMs) }
             val measurements = AutoSelectEngine.Measurements(latencies)
 
             if (settings.usesDownload && (!settings.speedOnUnmeteredOnly || NodeSpeedTester.onUnmeteredNetwork(app))) {
@@ -206,13 +217,14 @@ object AutoSelectRunner {
             }
             decision
         } finally {
+            SpeedTestArbiter.release(lease)
             _status.update { it.copy(checking = false, progress = null) }
         }
     }
 
     private suspend fun measureLatencies(context: Context, nodes: List<ServerNode>, testUrl: String, timeoutSeconds: Int): Map<String, Int?> = coroutineScope {
         nodes.map { node ->
-            async { node.id to runCatching { NodeLatencyTester.measure(context, node, true, testUrl, timeoutSeconds) }.getOrNull() }
+            async { node.id to runCatching { NodeLatencyTester.measure(context, node, true, testUrl, timeoutSeconds, owner = SpeedTestOwner.AUTO_SELECT) }.getOrNull() }
         }.awaitAll().toMap()
     }
 
@@ -235,16 +247,17 @@ object AutoSelectRunner {
             .distinctBy { it.id }
             .filter { node ->
                 val latest = AppController.load(context).servers.firstOrNull { it.id == node.id } ?: return@filter false
-                (latest.downloadTestedAtMs == 0L || now - latest.downloadTestedAtMs >= staleAfter) && NodeSpeedTester.supports(context, latest)
+                (measurementAgeMs(latest.downloadTestedAtMs, now)?.let { it >= staleAfter } ?: true) && NodeSpeedTester.supports(context, latest)
             }
         val appSettings = AppController.load(context).settings
         targets.forEachIndexed { index, node ->
             _status.update {
                 it.copy(progress = tr("正在测下载速度 ${index + 1}/${targets.size}：${node.name}", "Download test ${index + 1}/${targets.size}: ${node.name}", "Проверка загрузки ${index + 1}/${targets.size}: ${node.name}"))
             }
-            val speed = runCatching { NodeSpeedTester.measure(context, node, appSettings) }
+            val downloadStartedAtMs = System.currentTimeMillis()
+            val speed = runCatching { NodeSpeedTester.measure(context, node, appSettings, owner = SpeedTestOwner.AUTO_SELECT) }
             speed.onFailure { AppLogManager.append(context, "AUTO", "下载测速失败：${node.name}，${it.message.orEmpty()}") }
-            AppController.edit { StateOps.setNodeDownload(it, node.id, speed.getOrNull()) }
+            AppController.edit { StateOps.setNodeDownload(it, node.id, speed.getOrNull(), startedAtMs = downloadStartedAtMs) }
         }
     }
 
