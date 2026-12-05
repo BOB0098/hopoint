@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -89,6 +90,7 @@ import com.kyant.backdrop.isRuntimeShaderSupported
 import com.kyant.backdrop.shadow.InnerShadow
 import com.kyant.backdrop.shadow.Shadow
 import com.mallocgfw.app.ui.theme.IsLightTheme
+import com.mallocgfw.app.ui.theme.Outline
 import com.mallocgfw.app.ui.theme.Primary
 import com.mallocgfw.app.ui.theme.TextPrimary
 import kotlinx.coroutines.CoroutineScope
@@ -100,8 +102,14 @@ import kotlin.math.sign
 
 internal class GlassTabItem(val label: String, val icon: ImageVector, val badge: Boolean = false)
 
-/** Height of the glass capsule itself, without outer margins. */
+/** Height of the glass bar itself, without outer margins. */
 internal val GlassTabBarHeight = 64.dp
+
+/** Container shape of the docked bar (redesign phase 1, DESIGN.md
+ * §3.5): 12dp top corners, square bottom — the bar is flush with the
+ * bottom edge of the screen instead of a floating capsule. Only the
+ * container layers use it; the selection lens keeps its pill shape. */
+private val DockedTabBarShape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
 
 /** Height of the inner lens/tint layers: the 64.dp capsule minus the
  * 4.dp padding on each side. Kept distinct from GlassTabBarHeight on
@@ -229,7 +237,7 @@ internal fun LiquidGlassTabBar(
                     if (blurSupported) {
                         Modifier.drawBackdrop(
                             backdrop = backdrop,
-                            shape = { CircleShape },
+                            shape = { DockedTabBarShape },
                             effects = {
                                 vibrancy()
                                 blur(blurRadiusPx)
@@ -244,7 +252,7 @@ internal fun LiquidGlassTabBar(
                             onDrawSurface = { drawRect(containerColor) },
                         )
                     } else {
-                        Modifier.background(containerColor, CircleShape)
+                        Modifier.background(containerColor, DockedTabBarShape)
                     },
                 )
                 .then(interactiveHighlight.modifier)
@@ -270,7 +278,7 @@ internal fun LiquidGlassTabBar(
                     if (blurSupported) {
                         Modifier.drawBackdrop(
                             backdrop = backdrop,
-                            shape = { CircleShape },
+                            shape = { DockedTabBarShape },
                             effects = {
                                 val progress = dragAnimation.pressProgress
                                 vibrancy()
@@ -284,7 +292,7 @@ internal fun LiquidGlassTabBar(
                         // Invisible row (alpha 0f): it only carries the taps,
                         // so a plain surface is enough and no backdrop layer
                         // is allocated.
-                        Modifier.background(containerColor, CircleShape)
+                        Modifier.background(containerColor, DockedTabBarShape)
                     },
                 )
                 .then(interactiveHighlight.modifier)
@@ -351,6 +359,16 @@ internal fun LiquidGlassTabBar(
                 )
                 .height(GlassTabInnerHeight)
                 .fillMaxWidth(1f / tabsCount),
+        )
+
+        // Hairline separating the docked bar from the content above
+        // (DESIGN.md §3.5). Drawn last so it sits over the glass layers.
+        Box(
+            Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(Outline),
         )
 
         if (!glassSupported) {

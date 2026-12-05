@@ -1,8 +1,12 @@
 package com.mallocgfw.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.cash.paparazzi.DeviceConfig
 import com.android.resources.NightMode
@@ -21,6 +25,7 @@ import com.mallocgfw.app.model.ServerGroupType
 import com.mallocgfw.app.model.ServerNode
 import com.mallocgfw.app.model.SubscriptionItem
 import com.mallocgfw.app.model.SubscriptionUsage
+import com.mallocgfw.app.ui.theme.Background
 import com.mallocgfw.app.ui.theme.MallocGfwTheme
 import com.mallocgfw.app.xray.GeoDataStatus
 
@@ -214,7 +219,14 @@ internal fun ScreenshotTheme(
 ) {
     MallocGfwTheme(lightTheme = light) {
         CompositionLocalProvider(LocalAppLanguage provides ResolvedLanguage.Chinese) {
-            content()
+            // Screens are shot without the scaffold, so nothing else
+            // paints the page canvas: pad the content with the theme
+            // Background (redesign phase 1). Without this the light
+            // goldens rendered on Paparazzi's dark-grey default backdrop
+            // and the real light page colour was never covered.
+            Box(Modifier.fillMaxSize().background(Background)) {
+                content()
+            }
         }
     }
 }

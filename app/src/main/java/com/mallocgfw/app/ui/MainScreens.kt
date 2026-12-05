@@ -63,10 +63,11 @@ import com.mallocgfw.app.ui.theme.Primary
 import com.mallocgfw.app.ui.theme.PrimaryStrong
 import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.IsLightTheme
-import com.mallocgfw.app.ui.theme.Success
+import com.mallocgfw.app.ui.theme.LatencyFast
+import com.mallocgfw.app.ui.theme.LatencyMid
+import com.mallocgfw.app.ui.theme.LatencySlow
 import com.mallocgfw.app.ui.theme.Surface as SurfaceTone
 import com.mallocgfw.app.ui.theme.TextPrimary
-import com.mallocgfw.app.ui.theme.Warning
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -1501,9 +1502,9 @@ internal fun LatencyText(
         testing || latencyMs <= 0 -> TextSecondary
         // A real request through the node (handshake included), not a bare
         // TCP connect: a good node is a few hundred milliseconds.
-        latencyMs < 800 -> Success
-        latencyMs < 1500 -> Warning
-        else -> Error
+        latencyMs < 800 -> LatencyFast
+        latencyMs < 1500 -> LatencyMid
+        else -> LatencySlow
     }
     Text(
         text = when {

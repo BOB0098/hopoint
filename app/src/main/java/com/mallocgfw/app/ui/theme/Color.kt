@@ -16,51 +16,87 @@ internal fun applyThemePreference(lightThemeEnabled: Boolean) {
 val IsLightTheme: Boolean
     get() = ThemePaletteState.lightThemeEnabled
 
-// Neutral canvas + white cards + one vivid accent (2025-style grouped UI).
-internal val DarkBackgroundColor = Color(0xFF0C0C10)
-internal val DarkSurfaceColor = Color(0xFF18181D)
-internal val DarkSurfaceLowColor = Color(0xFF212128)
-internal val DarkSurfaceHighColor = Color(0xFF2A2A33)
-internal val DarkSurfaceBrightColor = Color(0xFF34343E)
-internal val DarkPrimaryColor = Color(0xFF3DDC97)
-internal val DarkPrimaryStrongColor = Color(0xFF2CC488)
-internal val DarkSecondaryColor = Color(0xFF7BE8BE)
-// Dark ink for text/icons on the green primary/secondary fills (P1).
-// Replaces the old purple 0xFF130B30: same job, brand-matched hue.
-// 0xFF0A2018 vs DarkPrimary 0xFF3DDC97 = 9.64:1, vs DarkSecondary
-// 0xFF7BE8BE = 11.46:1, vs DarkPrimaryStrong 0xFF2CC488 = 7.59:1 (WCAG AA >= 4.5:1).
-internal val DarkOnPrimaryColor = Color(0xFF0A2018)
-internal val DarkOnSecondaryColor = Color(0xFF0A2018)
-internal val DarkTextPrimaryColor = Color(0xFFF3F2F7)
-// P1 measured, unchanged: 7.07:1 on DarkBackground 0xFF0C0C10,
-// 6.40:1 on DarkSurface 0xFF18181D, 5.14:1 on DarkSurfaceHigh 0xFF2A2A33
-// — passes WCAG AA 4.5:1 on every dark surface.
-internal val DarkTextSecondaryColor = Color(0xFF9C9AA8)
+// Pastel-note palette (redesign phase 1, DESIGN.md §2/§3): white canvas +
+// deep-sea navy ink + one violet accent + four pastel tints. The old
+// emerald-on-charcoal brand is retired. Light values come from the
+// reference (Notion DESIGN.md); dark values are derived from the same
+// navy base #0A1530. Contrast ratios below were computed with the WCAG
+// relative-luminance formula when this palette landed.
+//
+// Dark: navy surfaces stepped up from #070D1F, violet accent lightened
+// so it survives on navy.
+internal val DarkBackgroundColor = Color(0xFF070D1F)
+internal val DarkSurfaceColor = Color(0xFF0C1730)
+internal val DarkSurfaceLowColor = Color(0xFF101E3D)
+internal val DarkSurfaceHighColor = Color(0xFF16264A)
+internal val DarkSurfaceBrightColor = Color(0xFF1E3160)
+internal val DarkPrimaryColor = Color(0xFF9D8FFF)
+internal val DarkPrimaryStrongColor = Color(0xFFB3A8FF)
+internal val DarkSecondaryColor = Color(0xFFB9B0FF)
+// Navy ink for text/icons on the light-violet primary/secondary fills:
+// 0xFF0A1530 vs DarkPrimary 0xFF9D8FFF = 6.71:1, vs DarkSecondary
+// 0xFFB9B0FF = 9.22:1, vs DarkPrimaryStrong 0xFFB3A8FF = 8.57:1 (AA >= 4.5:1).
+internal val DarkOnPrimaryColor = Color(0xFF0A1530)
+internal val DarkOnSecondaryColor = Color(0xFF0A1530)
+internal val DarkTextPrimaryColor = Color(0xFFF5F7FF)
+// 0xFFA3AED0: 8.77:1 on DarkBackground 0xFF070D1F, 8.06:1 on
+// DarkSurface 0xFF0C1730, 6.75:1 on DarkSurfaceHigh 0xFF16264A,
+// 5.72:1 on DarkSurfaceBright 0xFF1E3160 — passes AA on every dark surface.
+internal val DarkTextSecondaryColor = Color(0xFFA3AED0)
 internal val DarkOutlineColor = Color(0x24FFFFFF)
 
-internal val LightBackgroundColor = Color(0xFFF2F2F7)
+// Light: reference values. Background and Surface are both pure white;
+// the stepped surfaces are warm paper greys, not navy tints, so grouped
+// cards read as paper notes on a white desk.
+internal val LightBackgroundColor = Color(0xFFFFFFFF)
 internal val LightSurfaceColor = Color(0xFFFFFFFF)
-internal val LightSurfaceLowColor = Color(0xFFF1F5F3)
-internal val LightSurfaceHighColor = Color(0xFFE6EFEB)
-internal val LightSurfaceBrightColor = Color(0xFFD8E6E0)
-internal val LightPrimaryColor = Color(0xFF0F9D6E)
-internal val LightPrimaryStrongColor = Color(0xFF0B7F59)
-internal val LightSecondaryColor = Color(0xFF14B87F)
-internal val LightTextPrimaryColor = Color(0xFF16151B)
-// P1: darkened from 0xFF75737F so secondary text passes WCAG AA 4.5:1 on
-// every light surface it sits on (old: 4.65:1 on white but 4.17:1 on
-// LightBackground 0xFFF2F2F7 and 4.23:1 on SurfaceLow 0xFFF1F5F3).
-// New 0xFF676572: 5.70:1 white, 5.11:1 F2F2F7, 5.19:1 F1F5F3, 4.87:1 E6EFEB.
-// Still 4.43:1 on the brightest tint D8E6E0 — avoid secondary text there.
-internal val LightTextSecondaryColor = Color(0xFF676572)
-internal val LightOutlineColor = Color(0x1F16151B)
+internal val LightSurfaceLowColor = Color(0xFFF7F6F3)
+internal val LightSurfaceHighColor = Color(0xFFEFEEEB)
+internal val LightSurfaceBrightColor = Color(0xFFE8E6E1)
+internal val LightPrimaryColor = Color(0xFF5645D4)
+internal val LightPrimaryStrongColor = Color(0xFF4636B8)
+internal val LightSecondaryColor = Color(0xFF7C6FE8)
+internal val LightTextPrimaryColor = Color(0xFF0A1530)
+// 0xFF47536E: 7.69:1 on white, 7.12:1 on SurfaceLow 0xFFF7F6F3,
+// 6.63:1 on SurfaceHigh 0xFFEFEEEB, 6.17:1 on SurfaceBright 0xFFE8E6E1
+// — passes AA on every light surface. White text on LightSecondary
+// 0xFF7C6FE8 is only 3.97:1, so in light the secondary is for icons and
+// decorative fills, never body text (dark carries ink on it at 9.22:1).
+internal val LightTextSecondaryColor = Color(0xFF47536E)
+internal val LightOutlineColor = Color(0x1A0A1530)
 
-internal val DarkSuccessColor = Color(0xFF4ADE9B)
+// Pastel tints for functional cards / icon chips (DESIGN.md §2, §3.6).
+// TextPrimary on each light pastel: Peach 15.26:1, Lavender 14.79:1
+// (Rose/Mint sit between them); on the dark pastels TextPrimary runs
+// 13.55:1 on Lavender 0xFF262257, the darkest of the four.
+internal val DarkPastelPeachColor = Color(0xFF3A2A1C)
+internal val DarkPastelRoseColor = Color(0xFF3A2230)
+internal val DarkPastelMintColor = Color(0xFF17352A)
+internal val DarkPastelLavenderColor = Color(0xFF262257)
+internal val LightPastelPeachColor = Color(0xFFFFE8D4)
+internal val LightPastelRoseColor = Color(0xFFFDE9F0)
+internal val LightPastelMintColor = Color(0xFFDFF5E9)
+internal val LightPastelLavenderColor = Color(0xFFE9E6FD)
+
+internal val DarkSuccessColor = Color(0xFF3ED598)
 internal val DarkWarningColor = Color(0xFFF5B94C)
 internal val DarkErrorColor = Color(0xFFFF6B70)
 internal val LightSuccessColor = Color(0xFF16A06A)
 internal val LightWarningColor = Color(0xFFC27C0E)
 internal val LightErrorColor = Color(0xFFE5484D)
+
+// Latency tiers (DESIGN.md §3.2): named separately from the semantic
+// Success/Warning/Error so latency UI stops borrowing status names.
+// Values intentionally match the semantic set — the tiers were tuned
+// against these hues (peer-research cutoffs live at the call site in
+// LatencyText) — but the tokens can diverge later without touching
+// status colours. Used as SemiBold figures, not body text.
+internal val DarkLatencyFastColor = DarkSuccessColor
+internal val DarkLatencyMidColor = DarkWarningColor
+internal val DarkLatencySlowColor = DarkErrorColor
+internal val LightLatencyFastColor = LightSuccessColor
+internal val LightLatencyMidColor = LightWarningColor
+internal val LightLatencySlowColor = LightErrorColor
 
 val Background: Color
     get() = if (IsLightTheme) LightBackgroundColor else DarkBackgroundColor
@@ -90,3 +126,17 @@ val Error: Color
     get() = if (IsLightTheme) LightErrorColor else DarkErrorColor
 val Outline: Color
     get() = if (IsLightTheme) LightOutlineColor else DarkOutlineColor
+val PastelPeach: Color
+    get() = if (IsLightTheme) LightPastelPeachColor else DarkPastelPeachColor
+val PastelRose: Color
+    get() = if (IsLightTheme) LightPastelRoseColor else DarkPastelRoseColor
+val PastelMint: Color
+    get() = if (IsLightTheme) LightPastelMintColor else DarkPastelMintColor
+val PastelLavender: Color
+    get() = if (IsLightTheme) LightPastelLavenderColor else DarkPastelLavenderColor
+val LatencyFast: Color
+    get() = if (IsLightTheme) LightLatencyFastColor else DarkLatencyFastColor
+val LatencyMid: Color
+    get() = if (IsLightTheme) LightLatencyMidColor else DarkLatencyMidColor
+val LatencySlow: Color
+    get() = if (IsLightTheme) LightLatencySlowColor else DarkLatencySlowColor

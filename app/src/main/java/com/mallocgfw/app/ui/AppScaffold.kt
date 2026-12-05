@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -148,7 +147,7 @@ internal fun AppScaffold(
     // Everything under the tab bar is recorded so the glass can refract it.
     val backdrop = rememberLayerBackdrop()
     val navigationBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val bottomInset = navigationBottom + GlassTabBarHeight + TabBarBottomMargin + Spacing.Medium
+    val bottomInset = navigationBottom + GlassTabBarHeight + Spacing.Medium
     CompositionLocalProvider(LocalBottomBarInset provides bottomInset) {
         Box(modifier = Modifier.fillMaxSize()) {
             Box(
@@ -190,8 +189,6 @@ internal fun AppScaffold(
         }
     }
 }
-
-private val TabBarBottomMargin = Spacing.Medium
 
 /**
  * The selected-row highlight (P0 L3). One computation for the concept;
@@ -249,14 +246,11 @@ private fun FloatingTabBar(
         selectedIndex = selectedIndex,
         onSelect = { index -> onSelectTab(tabs[index]) },
         backdrop = backdrop,
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            // 16dp, not 20dp: the pill's edges sit on the shared page
-            // margin (better-layout, "Align to shared edges" +
-            // "Inset buttons from the edges"), so the bar lines up with
-            // the cards and titles above it. Pill grows 8dp wider.
-            .padding(start = Spacing.XLarge, end = Spacing.XLarge, bottom = TabBarBottomMargin),
+        // Docked bar (redesign phase 1, DESIGN.md §3.5): full width,
+        // flush to the bottom edge — no side/bottom margins and no
+        // navigation-bar inset, so the glass surface runs under the
+        // (transparent) system gesture area instead of floating above it.
+        modifier = modifier.fillMaxWidth(),
     )
 }
 
