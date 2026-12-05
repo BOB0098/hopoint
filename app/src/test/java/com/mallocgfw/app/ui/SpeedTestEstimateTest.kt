@@ -81,6 +81,60 @@ class SpeedTestEstimateTest {
         assertFalse(estimate(ninetyNine).overBudget)
     }
 
+    // --- selectSpeedTestScope (2026-12-05: defaults moved to Settings;
+    // the standing default is Top10 at 5 MB, never "all" by accident) ---
+
+    private fun latencyNode(id: String, latencyMs: Int, testedAtMs: Long = now): ServerNode =
+        node(id).copy(latencyMs = latencyMs, latencyTestedAtMs = testedAtMs, stable = true)
+
+    @Test
+    fun top10PicksTheTenFastestByFreshLatency() {
+        // 15 nodes, latencies 150..10 ms in list order — the run set is
+        // the 10 lowest latencies, fastest first, not the first 10 rows.
+        val nodes = (1..15).map { latencyNode("n$it", latencyMs = (16 - it) * 10) }
+        val picked = selectSpeedTestScope(nodes, com.mallocgfw.app.model.SpeedTestScope.Top10, Long.MAX_VALUE, now)
+        assertEquals((15 downTo 6).map { "n$it" }, picked.map { it.id })
+    }
+
+    @Test
+    fun top10WithoutLatencyResultsTakesTheFirstTenInOrder() {
+        val nodes = (1..25).map { node("n$it") }
+        val picked = selectSpeedTestScope(nodes, com.mallocgfw.app.model.SpeedTestScope.Top10, Long.MAX_VALUE, now)
+        assertEquals((1..10).map { "n$it" }, picked.map { it.id })
+    }
+
+    @Test
+    fun staleLatencyDoesNotRank() {
+        // Both results are older than the fresh window, so neither
+        // counts as "fastest" — the fallback is group order.
+        val freshMs = 15 * 60 * 1000L
+        val nodes = listOf(
+            latencyNode("a", latencyMs = 900, testedAtMs = now - 60 * 60 * 1000L),
+            latencyNode("b", latencyMs = 10, testedAtMs = now - 60 * 60 * 1000L),
+            node("c"),
+        )
+        val picked = selectSpeedTestScope(nodes, com.mallocgfw.app.model.SpeedTestScope.Top5, freshMs, now)
+        assertEquals(listOf("a", "b", "c"), picked.map { it.id })
+    }
+
+    @Test
+    fun allScopeReturnsEveryNode() {
+        val nodes = (1..30).map { node("n$it") }
+        val picked = selectSpeedTestScope(nodes, com.mallocgfw.app.model.SpeedTestScope.All, Long.MAX_VALUE, now)
+        assertEquals(nodes.map { it.id }, picked.map { it.id })
+    }
+
+    @Test
+    fun sizeOptionsHaveNo100MbAndDefaultStays5Mb() {
+        // 2026-12-05 (user decision): 100 MB wastes too much traffic.
+        // A stored 100 is out of set, so the load/save clamps fall back
+        // to the 5 MB default — that only holds while 100 stays out.
+        assertFalse(100 in com.mallocgfw.app.model.SpeedTestSizeOptionsMb)
+        assertEquals(listOf(1, 5, 10, 25, 50), com.mallocgfw.app.model.SpeedTestSizeOptionsMb)
+        assertEquals(5, com.mallocgfw.app.model.DEFAULT_SPEED_TEST_SIZE_MB)
+        assertEquals(10, com.mallocgfw.app.model.SpeedTestScope.Top10.count)
+    }
+
     @Test
     fun allSkippedDisablesStart() {
         val allFresh = listOf(
