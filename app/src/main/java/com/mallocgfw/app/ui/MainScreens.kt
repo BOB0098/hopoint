@@ -69,7 +69,7 @@ import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.Warning
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -816,7 +816,7 @@ private fun HomeLiveConnectionsCard(
     connectionStatus: ConnectionStatus,
     onOpenStats: () -> Unit,
 ) {
-    val view by ConnectionMonitor.view.collectAsState()
+    val view by ConnectionMonitor.view.collectAsStateWithLifecycle()
     // T2-9: keep the 3s poll alive while this card is composed.
     LaunchedEffect(Unit) {
         while (true) {
@@ -955,7 +955,7 @@ private fun HomeTrafficCard(
     onOpenStats: () -> Unit,
 ) {
     val context = LocalContext.current
-    val version by TrafficStatsStore.version.collectAsState()
+    val version by TrafficStatsStore.version.collectAsStateWithLifecycle()
     val summary by produceState<TrafficSummary?>(initialValue = null, version) {
         value = withContext(Dispatchers.IO) {
             TrafficStatsStore.history(context).summarize(TrafficStatsStore.today(), TrafficHistory.KEEP_DAYS)
@@ -1892,7 +1892,7 @@ internal fun ServersScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(visible, key = { it.id }) { server ->
+                    items(visible, key = { it.id }, contentType = { "server" }) { server ->
                         ServerGridCard(
                             server = server,
                             selected = selectedServerId == server.id,

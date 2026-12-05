@@ -82,11 +82,6 @@ private enum class TrafficGroup { Apps, Nodes }
 private val tabularNums = TextStyle(fontFeatureSettings = "tnum")
 
 /** One-line state for the Me tab row. */
-@Composable
-internal fun statsMenuValue(): String? {
-    val view by ConnectionMonitor.view.collectAsState()
-    return if (view.running) uiText("${view.active.size} 个连接", if (view.active.size == 1) "1 connection" else "${view.active.size} connections", "Соединений: ${view.active.size}") else null
-}
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable

@@ -1385,15 +1385,6 @@ private fun TextFieldValue.replaceCurrentRuleToken(
     return copy(text = nextText, selection = TextRange(nextCursor.coerceIn(0, nextText.length)))
 }
 
-@Composable
-private fun InactiveRulesHint() {
-    Text(
-        text = uiText("全局模式下不生效"),
-        color = TextSecondary,
-        fontSize = TypeScale.Tiny,
-        lineHeight = TypeScale.TinyLine,
-    )
-}
 
 /** Warning at the top of the top-priority rule editor. */
 @Composable

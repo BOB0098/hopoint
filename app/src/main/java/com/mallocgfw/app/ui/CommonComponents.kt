@@ -8,7 +8,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +25,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -83,7 +81,6 @@ import com.mallocgfw.app.ui.theme.Primary
 import com.mallocgfw.app.ui.theme.PrimaryStrong
 import com.mallocgfw.app.ui.theme.Success
 import com.mallocgfw.app.ui.theme.Surface as SurfaceTone
-import com.mallocgfw.app.ui.theme.SurfaceBright
 import com.mallocgfw.app.ui.theme.SurfaceLow
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
@@ -110,10 +107,6 @@ internal fun showAppSnackbar(message: String) {
     appSnackbarScope.launch { appSnackbarHostState.showSnackbar(message) }
 }
 
-@Composable
-internal fun DiagnosticsScreenPadding(content: @Composable () -> Unit) {
-    Column(modifier = Modifier.fillMaxWidth()) { content() }
-}
 
 @Composable
 internal fun DiagnosticCard(step: DiagnosticStep) {
@@ -158,15 +151,6 @@ internal fun DiagnosticCard(step: DiagnosticStep) {
     }
 }
 
-@Composable
-internal fun FeatureList(items: List<FeatureAction>) {
-    GroupedCard {
-        items.forEachIndexed { index, action ->
-            if (index > 0) GroupDivider(startIndent = 56.dp)
-            FeatureListRow(action = action)
-        }
-    }
-}
 
 @Composable
 internal fun FeatureListRow(action: FeatureAction) {
@@ -799,26 +783,6 @@ internal fun SearchField(
     )
 }
 
-@Composable
-internal fun FilterRow(
-    filter: String,
-    onFilterChange: (String) -> Unit,
-) {
-    Row(
-        modifier = Modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
-    ) {
-        listOf(
-            "all" to uiText("全部", "All", "Все"),
-            "asia" to uiText("亚洲"),
-            "latency" to uiText("低延迟"),
-            "favorites" to uiText("收藏"),
-            "fast" to uiText("下载快", "Fastest", "Быстрые"),
-        ).forEach { (value, label) ->
-            ChoiceChip(text = label, selected = filter == value, onClick = { onFilterChange(value) })
-        }
-    }
-}
 
 /** Pill chip: solid accent when selected, white otherwise. */
 @Composable
@@ -1038,63 +1002,6 @@ internal fun DetailRow(
     }
 }
 
-@Composable
-internal fun DetailMenuRow(
-    label: String,
-    value: String,
-    selection: String,
-    onClick: () -> Unit,
-    enabled: Boolean = true,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = TouchTarget.Min)
-            .clickable(enabled = enabled, onClick = onClick)
-            .padding(start = Spacing.Medium, top = Spacing.Large, end = Spacing.XSmall, bottom = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 18.dp)) {
-            Text(
-                text = uiText(label),
-                color = TextSecondary,
-                fontSize = TypeScale.Meta,
-                lineHeight = TypeScale.MetaLine,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = uiText(value),
-                fontSize = TypeScale.ListTitle,
-                lineHeight = TypeScale.ListTitleLine,
-                fontWeight = FontWeight.Bold,
-                color = if (enabled) TextPrimary else TextSecondary,
-            )
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
-        ) {
-            Text(
-                text = when (selection) {
-                    "未设置", "不支持" -> uiText(selection)
-                    else -> selection
-                },
-                color = if (enabled) Primary else TextSecondary,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.widthIn(max = 168.dp),
-            )
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
-                contentDescription = null,
-                tint = if (enabled) Primary else TextSecondary,
-                modifier = Modifier.size(16.dp),
-            )
-        }
-    }
-}
 
 @Composable
 internal fun ParameterReadRow(
@@ -1419,30 +1326,6 @@ internal fun OutlinedActionChip(
     )
 }
 
-@Composable
-internal fun DetectActionChip(
-    text: String,
-    accent: Color,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .clip(CircleShape)
-            .background(accent.copy(alpha = 0.16f))
-            .heightIn(min = TouchTarget.Min)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 9.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = uiText(text),
-            color = accent,
-            fontWeight = FontWeight.Bold,
-            fontSize = TypeScale.Meta,
-            lineHeight = TypeScale.MetaLine,
-        )
-    }
-}
 
 @Composable
 internal fun TogglePill(
@@ -1621,49 +1504,7 @@ internal fun CompactIconAction(
     }
 }
 
-@Composable
-internal fun FloatingTag(
-    text: String,
-    icon: ImageVector,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .clip(Radius.LargeShape)
-            .background(SurfaceBright.copy(alpha = 0.92f))
-            .padding(horizontal = Spacing.Large, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
-    ) {
-        Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(18.dp))
-        Text(text, color = TextPrimary, fontWeight = FontWeight.Bold)
-    }
-}
 
-@Composable
-internal fun SmallPill(
-    text: String,
-    icon: ImageVector,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier
-            .clip(CircleShape)
-            .background(ControlSurfaceColor)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
-    ) {
-        Icon(icon, contentDescription = null, tint = TextSecondary, modifier = Modifier.size(16.dp))
-        Text(
-            text = uiText(text),
-            color = TextSecondary,
-            fontSize = TypeScale.Meta,
-            lineHeight = TypeScale.MetaLine,
-            fontWeight = FontWeight.Bold,
-        )
-    }
-}
 
 @Composable
 internal fun ScreenHeader(

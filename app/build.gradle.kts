@@ -36,6 +36,12 @@ android {
         versionCode = 10001
         versionName = "1.0.1"
 
+        // Keep only the languages this app actually ships (values / values-zh /
+        // values-ru). AndroidX libraries pull in strings for dozens of locales;
+        // without this, all of them land in resources.arsc. Version qualifiers
+        // (values-v27 / values-v31) are not locales and are unaffected.
+        resourceConfigurations += listOf("en", "zh", "ru")
+
         ndk {
             abiFilters += "arm64-v8a"
         }

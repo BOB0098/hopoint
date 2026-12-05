@@ -64,29 +64,6 @@ import com.mallocgfw.app.ui.theme.Warning
 import com.mallocgfw.app.xray.GeoDataSnapshot
 import com.mallocgfw.app.xray.GeoDataStatus
 
-@Composable
-internal fun RuleSourceSectionHeader(
-    title: String,
-    subtitle: String,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
-        Text(
-            text = uiText(title),
-            fontSize = TypeScale.SectionTitle,
-            lineHeight = TypeScale.SectionTitleLine,
-            fontWeight = FontWeight.Bold,
-            color = TextPrimary,
-        )
-        Text(
-            text = uiText(subtitle),
-            color = TextSecondary,
-            fontSize = TypeScale.Meta,
-            lineHeight = TypeScale.MetaLine,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
