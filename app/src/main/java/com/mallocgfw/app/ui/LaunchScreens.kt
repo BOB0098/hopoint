@@ -237,7 +237,11 @@ internal fun OnboardingScreen(
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 28.dp),
+                    // One horizontal inset for the whole screen: the
+                    // bottom controls column below already uses
+                    // XXXLarge (24); the pages used a one-off 28, so
+                    // the two edges never lined up (phase 2 tidy).
+                    .padding(horizontal = Spacing.XXXLarge),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
@@ -682,7 +686,7 @@ internal fun PermissionScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
         item {
             AppTopBar(
@@ -702,19 +706,19 @@ internal fun PermissionScreen(
                         innerPadding = 24.dp,
                         gradient = Brush.linearGradient(listOf(Primary, PrimaryStrong)),
                     )
-                    Spacer(modifier = Modifier.height(20.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                    Spacer(modifier = Modifier.height(Spacing.XXLarge))
+                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.XLarge)) {
                         MiniIcon(icon = Icons.Rounded.Security)
                         Text("—", color = TextSecondary)
                         MiniIcon(icon = Icons.Rounded.VerifiedUser)
                     }
-                    Spacer(modifier = Modifier.height(20.dp))
+                    Spacer(modifier = Modifier.height(Spacing.XXLarge))
                     ScreenHeader(
                         title = "建立安全隧道",
                         subtitle = if (granted) "已获得系统 VPN 权限，可以直接连接。" else "需要系统 VPN 权限来建立加密隧道。",
                         align = TextAlign.Center,
                     )
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(Spacing.XLarge))
                     if (granted) {
                         StatusPill(text = "已授权", color = Success, background = Success.copy(alpha = 0.16f))
                     } else {
