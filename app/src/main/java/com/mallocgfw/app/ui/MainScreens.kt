@@ -87,7 +87,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
-import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1415,6 +1414,10 @@ private fun CurrentNodeCard(
     }
 }
 
+/** How far a naturally laid-out flag glyph is scaled so it fills the
+ * avatar circle and the clip crops its corners (see NodeAvatar). */
+private const val FlagGlyphScale = 1.65f
+
 /**
  * Round badge for a node: the country flag when one can be told from the name
  * (see NodeFlags), otherwise the first letter / emoji of the name.
@@ -1430,10 +1433,11 @@ private fun CurrentNodeCard(
 internal fun NodeAvatar(server: ServerNode, size: androidx.compose.ui.unit.Dp = 40.dp) {
     val flag = remember(server.name) { NodeFlags.flagFor(server.name) }
     if (flag != null) {
-        // Oversize factor: the glyph must cover the whole circle so the clip
-        // crops its corners; at 1:1 the emoji's internal bearings leave a
-        // ring of card colour and the square corners still show.
-        val glyphSize = (size.value * 1.55f).sp
+        // The glyph is laid out at natural size (where it sits centred and
+        // complete, as the old chip rendering showed) and then scaled up
+        // with a graphics layer. Blowing up the font size instead decentres
+        // the flag: colour-emoji font metrics are not centred on the ink,
+        // so the circle ended up cropping a window below the glyph centre.
         Box(
             modifier = Modifier
                 .size(size)
@@ -1442,9 +1446,11 @@ internal fun NodeAvatar(server: ServerNode, size: androidx.compose.ui.unit.Dp = 
         ) {
             Text(
                 text = flag,
-                fontSize = glyphSize,
-                lineHeight = glyphSize,
-                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                fontSize = size.value.sp,
+                modifier = Modifier.graphicsLayer {
+                    scaleX = FlagGlyphScale
+                    scaleY = FlagGlyphScale
+                },
                 softWrap = false,
                 maxLines = 1,
             )
