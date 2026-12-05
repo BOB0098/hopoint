@@ -387,7 +387,7 @@ private fun ManualWifiDialog(
                 textStyle = compactInputTextStyle(),
                 label = { CompactInputLabel(uiText("Wi-Fi 名称", "Wi-Fi name", "Имя сети")) },
                 isError = cleaned != null && cleaned in existing,
-                shape = RoundedCornerShape(14.dp),
+                shape = Radius.MediumShape,
                 colors = ruleFieldColors(),
             )
             if (cleaned != null && cleaned in existing) {

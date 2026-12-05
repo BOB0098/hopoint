@@ -1,8 +1,12 @@
 package com.mallocgfw.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.cash.paparazzi.DeviceConfig
 import com.android.resources.NightMode
@@ -21,7 +25,9 @@ import com.mallocgfw.app.model.ServerGroupType
 import com.mallocgfw.app.model.ServerNode
 import com.mallocgfw.app.model.SubscriptionItem
 import com.mallocgfw.app.model.SubscriptionUsage
+import com.mallocgfw.app.ui.theme.Background
 import com.mallocgfw.app.ui.theme.MallocGfwTheme
+import com.mallocgfw.app.ui.theme.applyThemePreference
 import com.mallocgfw.app.xray.GeoDataStatus
 
 /**
@@ -60,6 +66,11 @@ internal object ScreenshotFixtures {
             transport = "tcp", description = "", address = "jp-1.example.com",
             port = "443", flow = "", stable = true, favorite = false,
             rawUri = "", latencyTestedAtMs = 1_700_000_000_000L,
+            // A measured download rate so the grid golden exercises the
+            // card's download line. downloadTestedAtMs stays 0: a real
+            // timestamp would render a relative "N 天前" that changes
+            // with the run date and makes the golden unreproducible.
+            downloadBps = 25_000_000L,
         ),
         ServerNode(
             id = "hk-1", groupId = "sub-1", name = "🇭🇰 香港 IEPL 02",
@@ -212,9 +223,24 @@ internal fun ScreenshotTheme(
     light: Boolean,
     content: @Composable () -> Unit,
 ) {
+    // Set the process-global palette state synchronously, before the
+    // first frame composes. MallocGfwTheme also sets it, but from a
+    // SideEffect — under Paparazzi the first captured frame could then
+    // still read the previous test's leftover value through the global
+    // accessors (Background/Surface/...), which is how several light
+    // goldens came out on the dark navy canvas while their
+    // MaterialTheme-driven content was already light.
+    applyThemePreference(light)
     MallocGfwTheme(lightTheme = light) {
         CompositionLocalProvider(LocalAppLanguage provides ResolvedLanguage.Chinese) {
-            content()
+            // Screens are shot without the scaffold, so nothing else
+            // paints the page canvas: pad the content with the theme
+            // Background (redesign phase 1). Without this the light
+            // goldens rendered on Paparazzi's dark-grey default backdrop
+            // and the real light page colour was never covered.
+            Box(Modifier.fillMaxSize().background(Background)) {
+                content()
+            }
         }
     }
 }

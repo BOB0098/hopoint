@@ -18,35 +18,35 @@ internal val BrandWordmark = Primary
 internal val BrandTitleColor: Color get() = Primary
 internal val BrandIconTint = Secondary
 internal val ModalScrimColor: Color get() = if (IsLightTheme) Color(0x66000000) else Color(0xB3000000)
-internal val ModalSurfaceColor: Color get() = if (IsLightTheme) Color(0xFFFFFFFF) else Color(0xFF1C1C22)
-internal val LaunchGradientStart: Color get() = if (IsLightTheme) Color(0xFFE6F4EC) else Color(0xFF0E1A16)
-internal val ControlSurfaceColor: Color get() = if (IsLightTheme) Color(0xFFF2F1F7) else Color(0xFF26262E)
-internal val ControlSurfaceStrongColor: Color get() = if (IsLightTheme) Color(0xFFEAE8F1) else Color(0xFF2E2E37)
-internal val ControlSurfaceTrackColor: Color get() = if (IsLightTheme) Color(0xFFE2E1E8) else Color(0xFF3A3A44)
-// P1: dark value was the leftover purple 0xFF130B30; now the same dark
-// green ink as DarkOnPrimaryColor (0xFF0A2018: 9.64:1 vs dark primary
-// 0xFF3DDC97), so text/icons on accent fills are brand-matched.
-internal val AccentContentColor: Color get() = if (IsLightTheme) Color(0xFFFFFFFF) else Color(0xFF0A2018)
-internal val PendingBannerColor: Color get() = if (IsLightTheme) Color(0xFFE8F5EE) else Color(0xFF16281F)
+internal val ModalSurfaceColor: Color get() = if (IsLightTheme) Color(0xFFFFFFFF) else Color(0xFF0C1730)
+internal val LaunchGradientStart: Color get() = if (IsLightTheme) Color(0xFFE9E6FD) else Color(0xFF262257)
+internal val ControlSurfaceColor: Color get() = if (IsLightTheme) Color(0xFFF2F3F7) else Color(0xFF1A2748)
+internal val ControlSurfaceStrongColor: Color get() = if (IsLightTheme) Color(0xFFE8EAF1) else Color(0xFF22325C)
+internal val ControlSurfaceTrackColor: Color get() = if (IsLightTheme) Color(0xFFDFE2EC) else Color(0xFF2C3E6B)
+// Content on accent fills: white on the light violet primary (6.57:1),
+// the same navy ink as DarkOnPrimaryColor on the dark light-violet
+// primary (0xFF0A1530 vs 0xFF9D8FFF = 6.71:1).
+internal val AccentContentColor: Color get() = if (IsLightTheme) Color(0xFFFFFFFF) else Color(0xFF0A1530)
+internal val PendingBannerColor: Color get() = if (IsLightTheme) Color(0xFFDFF5E9) else Color(0xFF17352A)
 internal val SelectedTabBackgroundColor: Color get() = Primary.copy(alpha = if (IsLightTheme) 0.12f else 0.20f)
 internal val SelectedTabForegroundColor: Color get() = Primary
-internal val BottomBarSurfaceColor: Color get() = if (IsLightTheme) Color(0xF7FFFFFF) else Color(0xF21E1E25)
-internal val FixedTopBarSurfaceColor: Color get() = if (IsLightTheme) Color(0xF2F2F2F7) else Color(0xF20C0C10)
-internal val CardOutlineColor: Color get() = if (IsLightTheme) Color(0x0F16151B) else Color(0x14FFFFFF)
+internal val BottomBarSurfaceColor: Color get() = if (IsLightTheme) Color(0xF7FFFFFF) else Color(0xF20C1730)
+internal val FixedTopBarSurfaceColor: Color get() = if (IsLightTheme) Color(0xF2FAF9F7) else Color(0xF2070D1F)
+internal val CardOutlineColor: Color get() = if (IsLightTheme) Color(0x0F0A1530) else Color(0x14FFFFFF)
 /** Shade under a group's node rows, so they read as its contents. */
-// P1 (P0 L4): was a lavender "folder" card (light 0xFFE1DAF8 / dark
-// 0xFF2D2843) unrelated to the green brand. Now brand-tinted green,
-// light and dark tuned separately (task book §7): light is a pale green
-// tint, dark is a deep green tint that still reads apart from
-// DarkSurface 0xFF18181D. TextPrimary on the new fills: light 15.13:1,
-// dark 12.86:1; Primary on the new fills: light 2.89:1 (decorative only —
-// do not put primary-coloured body text on a group card), dark 8.11:1.
-internal val GroupCardColor: Color get() = if (IsLightTheme) Color(0xFFDCEFE4) else Color(0xFF1C2E24)
-internal val GroupCardPressedColor: Color get() = if (IsLightTheme) Color(0xFFC9E6D6) else Color(0xFF274233)
-internal val GroupPanelColor: Color get() = if (IsLightTheme) Color(0xFFFFFFFF) else Color(0xFF15141B)
-internal val DividerColor: Color get() = if (IsLightTheme) Color(0x1416151B) else Color(0x1AFFFFFF)
-internal val PromoGradientStartColor: Color get() = if (IsLightTheme) Color(0xFFE6F2EC) else Color(0xFF16281F)
-internal val PromoGradientEndColor: Color get() = if (IsLightTheme) Color(0xFFFFFFFF) else Color(0xFF18181D)
+// Redesign phase 1 (DESIGN.md §2/§3.6): the group card is the lavender
+// pastel (the P0 lavender folder, retired for green in P1, returns as a
+// deliberate brand tint now that the palette is pastel violet). Light
+// 0xFFE9E6FD / dark 0xFF262257 are exactly PastelLavender. TextPrimary
+// on the fills: light 14.79:1, dark 13.55:1; Primary on the fills:
+// light 5.38:1, dark 5.39:1 — body text in Primary is allowed here,
+// unlike on the old green tint.
+internal val GroupCardColor: Color get() = if (IsLightTheme) Color(0xFFE9E6FD) else Color(0xFF262257)
+internal val GroupCardPressedColor: Color get() = if (IsLightTheme) Color(0xFFD9D3FA) else Color(0xFF322C6E)
+internal val GroupPanelColor: Color get() = if (IsLightTheme) Color(0xFFFFFFFF) else Color(0xFF0A1428)
+internal val DividerColor: Color get() = if (IsLightTheme) Color(0x140A1530) else Color(0x1AFFFFFF)
+internal val PromoGradientStartColor: Color get() = if (IsLightTheme) Color(0xFFE9E6FD) else Color(0xFF262257)
+internal val PromoGradientEndColor: Color get() = if (IsLightTheme) Color(0xFFFFFFFF) else Color(0xFF0C1730)
 internal val PreProxyCardStartColor: Color get() = if (IsLightTheme) Color(0xFFFFF7E0) else Color(0xFF2A2516)
 internal val PreProxyCardEndColor: Color get() = if (IsLightTheme) Color(0xFFFFF7E0) else Color(0xFF2A2516)
 internal val PreProxyCardBorderColor: Color get() = if (IsLightTheme) Color(0x33C27C0E) else Color(0x4DF5B94C)
@@ -88,33 +88,31 @@ internal object Spacing {
 }
 
 /**
- * Radius tokens (P1, P0 H3). Canonical scale: the existing AppShapes
- * 8/12/16/22/28dp plus ExtraSmall for hairline chips and Pill for
- * full-bleed/pill shapes. Every [RoundedCornerShape] call site should use
- * one of these [RoundedCornerShape] values (or CircleShape for circles).
+ * Radius tokens (P1, P0 H3). Every [RoundedCornerShape] call site should
+ * use one of these [RoundedCornerShape] values (or CircleShape for
+ * circles).
  *
- * Migration map for the literals found in the codebase (counts are
- * RoundedCornerShape occurrences at P1 time):
- * 14.dp x30 -> [Medium] 12.dp (nearest canonical; dominant off-scale value)
- * 18.dp x5  -> [Large] 16.dp
- * 20.dp x3  -> [XLarge] 22.dp
- * 24.dp x4  -> [XXLarge] 28.dp
- * 10.dp x3  -> [Medium] 12.dp
- * 9.dp x1   -> [Small] 8.dp
- * 6.dp x4   -> [Small] 8.dp
- * 3.dp x3, 2.dp x1 -> [ExtraSmall] 4.dp
- * 999.dp x1 -> [Pill]; `50%` shapes -> [Pill] or CircleShape as before
- * 8/12/16/22/28.dp -> Small/Medium/Large/XLarge/XXLarge (no change)
- * P2: verify the 14.dp -> 12.dp and 18.dp -> 16.dp steps visually; they are
- * the only down-steps larger than 2dp.
+ * Phase 2 consolidation (DESIGN.md §3.3, layout audit §2): the old
+ * 4/8/12/16/22/28 scale is retired onto the approved squared system —
+ * the same five tiers as AppShapes in Theme.kt (6/8/8/12/12). Roles:
+ * chips and hairline surfaces -> [ExtraSmall] 6; buttons and cards ->
+ * [Small]/[Medium] 8 (DESIGN.md: 卡片统一收至 8dp 方角); dialogs,
+ * sheets and large panels -> [Large]/[XLarge]/[XXLarge] 12. The tier
+ * names are kept so call sites did not need to move; only the values
+ * above the 8dp line collapsed (16/22/28 -> 12) and the two lowest
+ * tiers aligned (4 -> 6, 12 -> 8). [Pill] is unchanged.
+ *
+ * Historical P1 migration map (literals at P1 time, for reference):
+ * 14.dp -> Medium, 18.dp -> Large, 20.dp -> XLarge, 24.dp -> XXLarge,
+ * 10.dp -> Medium, 9/6.dp -> Small, 3/2.dp -> ExtraSmall, 999.dp -> Pill.
  */
 internal object Radius {
-    val ExtraSmall = 4.dp
+    val ExtraSmall = 6.dp
     val Small = 8.dp
-    val Medium = 12.dp
-    val Large = 16.dp
-    val XLarge = 22.dp
-    val XXLarge = 28.dp
+    val Medium = 8.dp
+    val Large = 12.dp
+    val XLarge = 12.dp
+    val XXLarge = 12.dp
     /** Full-bleed / pill radius (replaces the 999.dp literal). */
     val Pill = 999.dp
 
