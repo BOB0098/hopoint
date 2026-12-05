@@ -4058,11 +4058,10 @@ fun MallocGfwApp(
                                     VpnServiceController.refreshSpeedMeasurement(context)
                                 }
                             },
-                            onOpenNodeDetail = { openNodeDetailForServer(selectedServer?.id) },
                             // F5: "use the fastest" — the app's own
                             // recommendation, not a manual node pick: it
                             // must NOT pause "switch when better" (A5).
-                            // The home card row only mounts while
+                            // The home offer row only mounts while
                             // auto-select is off (where the pause is a
                             // no-op anyway). Tapping a node row or
                             // the detail page's connect button still
@@ -4071,7 +4070,6 @@ fun MallocGfwApp(
                                 servers.firstOrNull { it.id == id }?.let { connectOrSwitchServer(it, navigateHomeAfterStart = true) }
                             },
                             onOpenStats = { navigateSecondary(AppScreen.Stats) },
-                            onOpenImport = { goToMain(MainTab.Import) },
                             // W3 simplify/home: mode changes go through
                             // updateProxyMode (reconnects a running VPN).
                             onSelectProxyMode = ::updateProxyMode,

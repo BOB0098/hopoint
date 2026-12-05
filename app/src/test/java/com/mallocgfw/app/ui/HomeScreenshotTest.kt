@@ -57,8 +57,6 @@ class HomeScreenshotTest {
                     latencyTesting = false,
                     onToggleConnection = {},
                     onRetestLatency = {},
-                    onOpenNodeDetail = {},
-                    onOpenImport = {},
                 )
             }
         }
@@ -86,8 +84,6 @@ class HomeScreenshotTest {
                     latencyTesting = false,
                     onToggleConnection = {},
                     onRetestLatency = {},
-                    onOpenNodeDetail = {},
-                    onOpenImport = {},
                 )
             }
         }
@@ -125,8 +121,6 @@ class HomeScreenshotTest {
                     latencyTesting = false,
                     onToggleConnection = {},
                     onRetestLatency = {},
-                    onOpenNodeDetail = {},
-                    onOpenImport = {},
                 )
             }
         }
@@ -163,8 +157,6 @@ class HomeScreenshotTest {
                     latencyTesting = false,
                     onToggleConnection = {},
                     onRetestLatency = {},
-                    onOpenNodeDetail = {},
-                    onOpenImport = {},
                 )
             }
         }

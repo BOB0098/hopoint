@@ -34,8 +34,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.automirrored.rounded.ArrowForwardIos
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Bolt
@@ -155,9 +153,7 @@ internal fun HomeScreen(
     // as tapping a row on the nodes page. Null until wired at the call
     // site.
     onSwitchToFastest: ((String) -> Unit)? = null,
-    onOpenNodeDetail: () -> Unit,
     onOpenStats: () -> Unit = {},
-    onOpenImport: () -> Unit,
     // W3 simplify/home: the mode change goes through MallocGfwApp's
     // updateProxyMode (reconnects a running VPN); a plain state write
     // would leave the running tunnel on the old mode.
@@ -222,8 +218,9 @@ internal fun HomeScreen(
     // §7 item 8 (conditional visibility): a lone empty Local group is not
     // content — first run ships it with zero servers and zero
     // subscriptions (FakeRepository), so "nothing yet" means no servers
-    // AND no subscriptions, and the home shows the empty state: the start
-    // card alone, whose node row is the single add action.
+    // AND no subscriptions, and the home shows the empty state: the hero
+    // alone (its disconnected line is the prompt; importing lives on the
+    // nodes / import tabs, one tap away).
     val hasContent = servers.isNotEmpty() || subscriptions.isNotEmpty()
     val currentRouteHint = currentServer?.ssrCompatibilityLabel()
     val speedTestTimeoutSubtitle = if (currentRouteHint != null) {
@@ -302,11 +299,20 @@ internal fun HomeScreen(
         // item is unconditional — it is the irremovable start card
         // (§5.4); the rest appear only when there is something to show
         // (§7 item 8). With nothing imported yet (no servers, no
-        // subscriptions) the home is just the start card, whose node row
-        // is the single add action — not an empty dashboard.
+        // subscriptions) the home is just the hero — not an empty
+        // dashboard.
         item(key = "home-current-outbound") {
-            // Intra-group 8.dp (label to card) against the 24.dp between
-            // groups: the label belongs to this card, the gaps say so.
+            // Dedup (user, 2026-12-05, after seeing it on a real phone):
+            // the standalone current-node card repeated what the hero's
+            // right column already says (status / node name · protocol /
+            // latency), so the card is gone entirely. The hero now also
+            // carries the node's flag (NodeAvatar, the same component the
+            // node cards use), which makes its node row the complete one
+            // place for current-node info on Home; the full detail still
+            // lives on the node detail page, one tap away from the nodes
+            // tab. What survives from the old card is only the §5.1.4
+            // fastest-switch offer — an action, not node info — as its
+            // own card, mounted only while its conditions hold (below).
             Column(
                 modifier = Modifier.animateItem(placementSpec = motionSpring()),
                 verticalArrangement = Arrangement.spacedBy(Spacing.Medium),
@@ -320,22 +326,32 @@ internal fun HomeScreen(
                     latencyProvisional = latencyProvisional,
                     onToggleConnection = onToggleConnection,
                 )
-                SectionLabel("当前节点")
-                CurrentNodeCard(
-                    server = currentServer,
-                    hint = currentRouteHint,
-                    latencyTesting = latencyTesting,
-                    latencyProvisional = latencyProvisional,
-                    fastestServer = fastestServer,
-                    failureFreshMs = AutoSelectEngine.freshMs(appSettings.autoSelect),
-                    autoSelectEnabled = appSettings.autoSelect.enabled,
-                    onSwitchToFastest = onSwitchToFastest,
-                    onOpenImport = onOpenImport,
-                    onOpenDetail = onOpenNodeDetail,
-                    sharedTransitionScope = sharedTransitionScope,
-                    animatedVisibilityScope = animatedVisibilityScope,
-                    sharedKeyPrefix = sharedKeyPrefix,
-                )
+                // §5.1.4 (Hiddify's canSwitchToFastest): automatic
+                // selection is off, the node in use failed, and a faster
+                // node is known — offer one tap to switch to it, on the
+                // existing path (onSwitchToFastest →
+                // connectOrSwitchServer). The row only mounts when all
+                // of it holds, so it takes no space on a normal day. A4:
+                // both sides must be fresh — fastestServer is already
+                // filtered to fresh results, and the failure here must be
+                // inside the same window, so a days-old failure can't
+                // raise the offer.
+                val heroServer = currentServer
+                if (!appSettings.autoSelect.enabled && onSwitchToFastest != null && fastestServer != null &&
+                    heroServer != null && fastestServer.id != heroServer.id && fastestServer.latencyMs > 0 &&
+                    heroServer.latencyMs <= 0 && heroServer.latencyTestedAtMs > 0L &&
+                    System.currentTimeMillis() - heroServer.latencyTestedAtMs <=
+                    AutoSelectEngine.freshMs(appSettings.autoSelect)
+                ) {
+                    GroupedCard {
+                        ListRow(
+                            title = uiText("用最快的", "Switch to fastest", "Перейти на самый быстрый"),
+                            subtitle = fastestServer.name,
+                            icon = Icons.Rounded.Bolt,
+                            onClick = { onSwitchToFastest(fastestServer.id) },
+                        )
+                    }
+                }
             }
         }
         if (hasContent) {
@@ -511,8 +527,12 @@ private fun ConnectHero(
     // 96.dp on the left, and on the right the status line (status,
     // duration and mode merged into one line) over the current node's
     // name / protocol / latency, so the first screen's golden zone
-    // carries the node itself, not just the button. The full node card
-    // stays directly below (detail entry, fastest-switch offer). The
+    // carries the node itself, not just the button. Since the dedup
+    // (2026-12-05) removed the standalone current-node card below, this
+    // row is the complete current-node summary: it also leads with the
+    // node's flag via NodeAvatar — the same component (and the same
+    // NodeFlags lookup) the node cards use, so Home and the nodes page
+    // always show the same flag for the same node. The
     // button still scales with the available width (30%, capped), so a
     // 320.dp phone gets an ~86.dp button instead of a crowded one; all
     // inner geometry stays a fraction of heroSize.
@@ -627,8 +647,13 @@ private fun ConnectHero(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(Spacing.ItemGap),
                 ) {
+                    // The same avatar the node cards render (NodeFlags
+                    // lookup inside), at a size that sits on the meta
+                    // line: the flag glyph lands at 12.sp next to the
+                    // 13.sp name text.
+                    NodeAvatar(server = currentServer, size = 20.dp)
                     Text(
-                        // Same name treatment as the node card below:
+                        // Same name treatment as the node cards:
                         // a leading flag belongs to the avatar, not the text.
                         text = listOfNotNull(
                             leadingFlagEmoji(currentServer.name)
@@ -1315,134 +1340,6 @@ private fun HomeQuickSettingsSheet(
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
-private fun CurrentNodeCard(
-    server: ServerNode?,
-    hint: String?,
-    latencyTesting: Boolean,
-    latencyProvisional: Boolean = false,
-    // §5.1.4 (Hiddify's canSwitchToFastest): the fastest known node
-    // and the switch that takes it, for the one-tap offer below.
-    // A4: how fresh a failure must be to count (the shared auto-select
-    // window); an old failure is not an offer, it is the next round's job.
-    fastestServer: ServerNode? = null,
-    failureFreshMs: Long = Long.MAX_VALUE,
-    autoSelectEnabled: Boolean = true,
-    onSwitchToFastest: ((String) -> Unit)? = null,
-    onOpenImport: () -> Unit,
-    onOpenDetail: () -> Unit,
-    // P3-A: shared-transition scopes + key prefix ("home"), null from any
-    // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
-    sharedTransitionScope: SharedTransitionScope? = null,
-    animatedVisibilityScope: AnimatedVisibilityScope? = null,
-    sharedKeyPrefix: String? = null,
-) {
-    GroupedCard {
-        if (server == null) {
-            ListRow(
-                title = "导入节点",
-                subtitle = "粘贴订阅链接、扫码或选择文件",
-                icon = Icons.Rounded.Add,
-                onClick = onOpenImport,
-            )
-            return@GroupedCard
-        }
-        // The name column is the flex child (better-layout: "Truncated
-        // value needs a way back" + "Order by importance"): it already had
-        // weight(1f) with the latency + chevron trailing, but the fixed
-        // siblings crowded it — 16.dp side padding, 12.dp gaps, a 40.dp
-        // avatar left ~149.dp for the name on a 360.dp phone, so names
-        // truncated to "VLESS-1…". Padding 12, gaps 8 and a 36.dp avatar
-        // hand the name ~173.dp (+24.dp, +16%). The row opens the node's
-        // detail page (the shared-element pair above), and the detail view
-        // still shows the full name — that is the way back for the
-        // truncated value.
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onOpenDetail)
-                .padding(horizontal = Spacing.ContentPadding, vertical = Spacing.Medium),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Spacing.ItemGap),
-        ) {
-            // P3-A: avatar + name are the shared pair with the detail
-            // header (keys "node-avatar-<prefix>-<id>" / "node-<prefix>-<id>").
-            // The prefix keeps Home's pair distinct from the Servers list's
-            // pair for the same node id (see sharedElementOrSelf).
-            Box(
-                modifier = Modifier.sharedElementOrSelf(
-                    key = sharedKeyPrefix?.let { "node-avatar-$it-${server.id}" },
-                    sharedTransitionScope = sharedTransitionScope,
-                    animatedVisibilityScope = animatedVisibilityScope,
-                ),
-            ) {
-                NodeAvatar(server = server, size = 36.dp)
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    // Same as the node list: a leading flag is shown by the avatar only.
-                    text = leadingFlagEmoji(server.name)
-                        ?.let { server.name.removePrefix(it).trimStart().ifBlank { null } }
-                        ?: server.name,
-                    color = TextPrimary,
-                    fontSize = TypeScale.ListTitle,
-                    lineHeight = TypeScale.ListTitleLine,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.sharedElementOrSelf(
-                        key = sharedKeyPrefix?.let { "node-$it-${server.id}" },
-                        sharedTransitionScope = sharedTransitionScope,
-                        animatedVisibilityScope = animatedVisibilityScope,
-                    ),
-                )
-                Text(
-                    text = listOfNotNull(
-                        server.protocol.takeIf { it.isNotBlank() }?.let(::protocolDisplayName),
-                        hint?.let { uiText(it) } ?: uiText(server.subscription).takeIf { it.isNotBlank() },
-                    ).joinToString(" · "),
-                    color = TextSecondary,
-                    fontSize = TypeScale.Meta,
-                    lineHeight = TypeScale.MetaLine,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            LatencyText(latencyMs = server.latencyMs, testing = latencyTesting, provisional = latencyProvisional)
-            Icon(
-                imageVector = Icons.AutoMirrored.Rounded.ArrowForwardIos,
-                // Decorative: the row itself is the action; the chevron only
-                // shows that it opens the node's detail page.
-                contentDescription = null,
-                tint = TextSecondary,
-                modifier = Modifier.size(IconSize.Small),
-            )
-        }
-        // §5.1.4 (Hiddify's canSwitchToFastest): automatic selection is
-        // off, the node in use failed, and a faster node is known — offer
-        // one tap to switch to it, on the existing path
-        // (onSwitchToFastest → connectOrSwitchServer). The row only
-        // mounts when all of it holds, so it takes no space on a normal
-        // day. A4: both sides must
-        // be fresh — fastestServer is already filtered to fresh results,
-        // and the failure here must be inside the same window, so a
-        // days-old failure can't raise the offer.
-        if (!autoSelectEnabled && onSwitchToFastest != null && fastestServer != null &&
-            fastestServer.id != server.id && fastestServer.latencyMs > 0 &&
-            server.latencyMs <= 0 && server.latencyTestedAtMs > 0L &&
-            System.currentTimeMillis() - server.latencyTestedAtMs <= failureFreshMs
-        ) {
-            GroupDivider(startIndent = Spacing.XLarge)
-            ListRow(
-                title = uiText("用最快的", "Switch to fastest", "Перейти на самый быстрый"),
-                subtitle = fastestServer.name,
-                icon = Icons.Rounded.Bolt,
-                onClick = { onSwitchToFastest(fastestServer.id) },
-            )
-        }
-    }
-}
-
 /**
  * Badge for a node: the country flag when one can be told from the name
  * (see NodeFlags), otherwise the first letter / emoji of the name.
