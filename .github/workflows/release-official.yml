@@ -1,0 +1,122 @@
+name: Release official signed APK
+
+# Builds a release APK signed with the OFFICIAL keystore (stored as repo
+# secrets) and publishes it as a GitHub Release. The key never touches the
+# repository: it is decoded from RELEASE_KEYSTORE_B64 at build time only.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v1.0.2). Leave blank to use versionName from build.gradle.kts.'
+        required: false
+        default: ''
+      prerelease:
+        description: 'Mark as pre-release'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Configure preinstalled Android SDK
+        run: |
+          SDK=/usr/local/lib/android/sdk
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Accept licenses and install SDK platform and build tools
+        run: |
+          SDK=/usr/local/lib/android/sdk
+          SM=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          yes | "$SM" --licenses > /dev/null || true
+          "$SM" --channel=1 --install "platforms;android-37.1"
+          "$SM" --install "platform-tools" "build-tools;37.0.0"
+
+      - name: Restore OFFICIAL signing key from secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}
+          STORE_PASS: ${{ secrets.RELEASE_STORE_PASS }}
+          KEY_PASS: ${{ secrets.RELEASE_KEY_PASS }}
+          KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
+        run: |
+          set -e
+          mkdir -p keystore
+          echo "$KEYSTORE_B64" | base64 -d > keystore/hopoint-release.jks
+          cat > keystore.properties <<EOF
+          storeFile=keystore/hopoint-release.jks
+          storePassword=$STORE_PASS
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASS
+          EOF
+          echo "=== verify restored key ==="
+          keytool -list -keystore keystore/hopoint-release.jks \
+            -storepass "$STORE_PASS" -alias "$KEY_ALIAS" 2>&1 | grep -E 'Alias name|Valid from|SHA256' || true
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Build OFFICIAL signed release APK
+        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Verify signature and stage release files
+        run: |
+          set -e
+          APK=$(find app/build/outputs/apk/release -name '*.apk' | head -1)
+          test -n "$APK" || { echo "No APK produced"; exit 1; }
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/*/ | head -1)
+          echo "=== apksigner verify ==="
+          "${BT}apksigner" verify --verbose "$APK"
+          echo "=== signer certificate fingerprint ==="
+          "${BT}apksigner" verify --print-certs "$APK" | grep -i 'Signer #1 certificate SHA-256' || true
+          VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -1)
+          echo "RELEASE_TAG=${{ github.event.inputs.tag }}" >> "$GITHUB_ENV"
+          echo "APP_VERSION=$VERSION" >> "$GITHUB_ENV"
+          mkdir -p dist
+          cp "$APK" "dist/Hopoint-${VERSION}-arm64.apk"
+          (cd dist && sha256sum "Hopoint-${VERSION}-arm64.apk" > SHA256SUMS.txt)
+          echo "=== staged files ===" && ls -lh dist/
+
+      - name: Resolve release tag
+        id: tag
+        run: |
+          INPUT="${{ github.event.inputs.tag }}"
+          if [ -n "$INPUT" ]; then TAG="$INPUT"; else TAG="v${APP_VERSION}"; fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Resolved tag: $TAG"
+
+      - name: Create GitHub Release and upload APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          TAG="${{ steps.tag.outputs.tag }}"
+          PRERELEASE="${{ github.event.inputs.prerelease }}"
+          FLAGS=""
+          if [ "$PRERELEASE" = "true" ]; then FLAGS="--prerelease"; fi
+          gh release create "$TAG" \
+            dist/Hopoint-${APP_VERSION}-arm64.apk dist/SHA256SUMS.txt \
+            --title "Hopoint ${APP_VERSION} (official signed)" \
+            --notes "Official release signed with the project keystore. arm64-v8a, minSdk 26 / targetSdk 35. See SHA256SUMS.txt." \
+            $FLAGS || {
+              echo "Release create failed (tag may exist); retrying as asset upload."
+              gh release upload "$TAG" dist/Hopoint-${APP_VERSION}-arm64.apk dist/SHA256SUMS.txt --clobber
+            }
+          echo "=== release published ==="
+          gh release view "$TAG"

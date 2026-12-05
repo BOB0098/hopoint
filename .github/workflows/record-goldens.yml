@@ -1,0 +1,58 @@
+name: Record Paparazzi goldens
+
+# Manual only: re-records Paparazzi screenshot goldens on the branch it is
+# dispatched from and pushes the updated images back to that branch.
+# Use after an intentional UI change makes screenshot verification fail.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  record-goldens:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Configure preinstalled Android SDK
+        run: |
+          SDK=/usr/local/lib/android/sdk
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "$SDK/cmdline-tools/latest/bin" >> "$GITHUB_PATH"
+          echo "$SDK/platform-tools" >> "$GITHUB_PATH"
+
+      - name: Accept licenses and install SDK platform and build tools
+        run: |
+          SDK=/usr/local/lib/android/sdk
+          SM=$(ls -d "$SDK"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          yes | "$SM" --licenses > /dev/null || true
+          "$SM" --channel=1 --install "platforms;android-37.1"
+          "$SM" --install "platform-tools" "build-tools;37.0.0"
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Record Paparazzi goldens
+        run: ./gradlew :app:recordPaparazziDebug --no-daemon --stacktrace
+
+      - name: Commit and push updated goldens
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/src/test/snapshots
+          if git diff --cached --quiet; then
+            echo "No golden changes."
+          else
+            git commit -m "test: re-record Paparazzi goldens"
+            git push
+          fi
