@@ -58,6 +58,13 @@ object AppLogManager {
 
     fun xrayAccessLogFile(context: Context): File = ensureLogFile(context, XRAY_ACCESS_LOG).also(::trimAsync)
 
+    /** Truncates the Xray access log (the Request Log screen's 清空). Best effort — returns false when the file could not be cleared, so the screen can say so instead of blanking rows that are still there. */
+    fun clearAccessLog(context: Context): Boolean {
+        return runCatching { ensureLogFile(context, XRAY_ACCESS_LOG).writeText("") }
+            .onFailure { Log.w(LOGCAT_TAG, "Unable to clear access log", it) }
+            .isSuccess
+    }
+
     /**
      * Where Xray writes its access log (every site connected to: in effect a
      * browsing history). Only kept at the Info and Debug levels, which the

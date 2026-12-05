@@ -30,15 +30,40 @@ object VpnServiceController {
         return systemVpnActive
     }
 
-    fun start(context: Context, server: ServerNode) {
+    /**
+     * True when a VPN other than ours is the active network. Android allows
+     * only one VPN at a time, so establishing ours would tear the other one
+     * down — automatic connects and reconnects must check this first and
+     * stand down. When our own service runs, the active network IS ours and
+     * this is false. A manual connect (the user tapped) always overrides it.
+     */
+    fun isAnotherVpnActive(context: Context): Boolean {
+        if (XrayVpnService.isRunning()) return false
+        return isSystemVpnNetworkActive(context)
+    }
+
+    /** Raw check: the active network is a VPN tunnel, whoever owns it. */
+    fun isSystemVpnNetworkActive(context: Context): Boolean = runCatching {
+        val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val activeNetwork = connectivityManager.activeNetwork ?: return@runCatching false
+        val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return@runCatching false
+        capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+    }.getOrDefault(false)
+
+    /**
+     * [automatic]: not started by the user tapping something. Automatic
+     * connects stand down at [XrayVpnService.beginConnect] when another
+     * app's VPN owns the slot; manual connects always go through.
+     */
+    fun start(context: Context, server: ServerNode, automatic: Boolean = false) {
         ContextCompat.startForegroundService(
             context,
-            connectIntent(context, server),
+            connectIntent(context, server, automatic),
         )
     }
 
-    fun connectIntent(context: Context, server: ServerNode): Intent {
-        return XrayVpnService.connectIntent(context, server.id)
+    fun connectIntent(context: Context, server: ServerNode, automatic: Boolean = false): Intent {
+        return XrayVpnService.connectIntent(context, server.id, automatic)
     }
 
     /** The user turning the VPN off; refused in lockdown mode (see [manualDisconnectBlocked]). */

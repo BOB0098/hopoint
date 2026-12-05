@@ -1,7 +1,6 @@
 package com.mallocgfw.app.ui
 
 import androidx.activity.compose.BackHandler
-import android.graphics.BitmapFactory
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
@@ -14,7 +13,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PowerSettingsNew
@@ -27,27 +25,24 @@ import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import com.mallocgfw.app.R
-import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.Success
-import com.mallocgfw.app.ui.theme.Warning
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -55,18 +50,18 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.GppGood
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.VerifiedUser
@@ -74,45 +69,46 @@ import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.VpnLock
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mallocgfw.app.ui.theme.Background
 import com.mallocgfw.app.ui.theme.Primary
 import com.mallocgfw.app.ui.theme.PrimaryStrong
-import com.mallocgfw.app.ui.theme.Secondary
 import com.mallocgfw.app.ui.theme.Surface as SurfaceTone
-import com.mallocgfw.app.ui.theme.SurfaceLow
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
 import kotlinx.coroutines.launch
 
 @Composable
 internal fun LaunchScreen(onSkip: () -> Unit) {
-    var progressStarted by remember { mutableStateOf(false) }
-    val progress by animateFloatAsState(
-        targetValue = if (progressStarted) 0.92f else 0.12f,
-        animationSpec = tween(durationMillis = 1100),
-        label = "launch-progress",
-    )
-    LaunchedEffect(Unit) { progressStarted = true }
-
+    // No progress bar here, by design (P0 H6): the real launch work
+    // (AppController.loadForUi) runs synchronously before the first frame,
+    // and MallocGfwApp only holds this screen on a fixed 1200ms delay
+    // before routing to Home/Onboarding — there is no real progress
+    // signal to bind a bar to, so any bar would be fake. Static brand
+    // mark only; tap anywhere to skip.
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Background)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(horizontal = 32.dp, vertical = 16.dp),
+            .padding(horizontal = 32.dp, vertical = Spacing.XLarge)
+            .clickable(
+                onClickLabel = uiText("跳过", "Skip", "Пропустить"),
+                role = Role.Button,
+                onClick = onSkip,
+            ),
     ) {
         Column(
             modifier = Modifier.align(Alignment.Center),
@@ -132,38 +128,18 @@ internal fun LaunchScreen(onSkip: () -> Unit) {
                 color = TextSecondary,
                 fontSize = TypeScale.Body,
                 lineHeight = TypeScale.BodyLine,
-                modifier = Modifier.padding(top = 6.dp),
+                modifier = Modifier.padding(top = Spacing.Small),
             )
         }
-        Column(
+        Text(
+            text = "v$APP_VERSION_BADGE",
+            color = TextSecondary,
+            fontSize = TypeScale.Tiny,
+            lineHeight = TypeScale.TinyLine,
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = 24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(
-                modifier = Modifier
-                    .width(120.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(Primary.copy(alpha = 0.14f)),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(progress)
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(Primary),
-                )
-            }
-            Text(
-                text = "v$APP_VERSION_BADGE",
-                color = TextSecondary,
-                fontSize = TypeScale.Tiny,
-                lineHeight = TypeScale.TinyLine,
-                modifier = Modifier.padding(top = 12.dp),
-            )
-        }
+                .padding(bottom = Spacing.XXXLarge),
+        )
     }
 }
 
@@ -172,16 +148,20 @@ internal fun BrandLogo(size: Dp) {
     Box(
         modifier = Modifier
             .size(size)
-            .shadow(18.dp, RoundedCornerShape(size * 0.28f), ambientColor = Primary, spotColor = Primary)
+            .shadow(Elevation.Raised, RoundedCornerShape(size * 0.28f), ambientColor = Primary, spotColor = Primary)
             .clip(RoundedCornerShape(size * 0.28f))
             // Same near-black green the launcher icon sits on, so the mark reads
             // the same in-app as it does on the home screen.
+            // TODO(P1): these two stops want a UiTokens BrandLogoGradient
+            // token; no such token exists yet, so the literals stay here
+            // rather than being duplicated somewhere else.
             .background(Brush.linearGradient(listOf(Color(0xFF17251F), Color(0xFF0E1A16))))
             .border(1.dp, Primary.copy(alpha = 0.18f), RoundedCornerShape(size * 0.28f)),
         contentAlignment = Alignment.Center,
     ) {
         Image(
             painter = painterResource(R.drawable.ic_launcher_foreground),
+            // Decorative: the brand name text below it carries the meaning.
             contentDescription = null,
             contentScale = ContentScale.Crop,
             // The vector keeps the adaptive-icon safe margin; zoom past it so the
@@ -228,7 +208,7 @@ internal fun OnboardingScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(52.dp)
-                .padding(horizontal = 20.dp),
+                .padding(horizontal = Spacing.XXLarge),
         ) {
             if (!lastPage) {
                 Text(
@@ -241,7 +221,9 @@ internal fun OnboardingScreen(
                         .align(Alignment.CenterEnd)
                         .clip(CircleShape)
                         .clickable(onClick = onSkip)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                        .heightIn(min = TouchTarget.Min)
+                        .wrapContentHeight(Alignment.CenterVertically)
+                        .padding(horizontal = Spacing.Medium, vertical = Spacing.Small),
                 )
             }
         }
@@ -259,22 +241,42 @@ internal fun OnboardingScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center,
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(320.dp),
+                // Illustrations are drawn at a fixed 300.dp and scaled down
+                // on narrow/short screens (adaptive §1) instead of
+                // overflowing a 320.dp-wide viewport.
+                BoxWithConstraints(
+                    modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center,
                 ) {
+                    val illustrationHeight = minOf(320.dp, maxHeight * 0.42f)
+                    val illustrationScale = minOf(
+                        maxWidth / 320.dp,
+                        illustrationHeight / 300.dp,
+                    ).coerceAtMost(1f)
                     Box(
                         modifier = Modifier
-                            .size(300.dp)
-                            .background(
-                                Brush.radialGradient(
-                                    listOf(Primary.copy(alpha = 0.16f), Primary.copy(alpha = 0f)),
-                                ),
-                            ),
-                    )
-                    page.illustration()
+                            .fillMaxWidth()
+                            .height(illustrationHeight),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(300.dp)
+                                .scale(illustrationScale),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(300.dp)
+                                    .background(
+                                        Brush.radialGradient(
+                                            listOf(Primary.copy(alpha = 0.16f), Primary.copy(alpha = 0f)),
+                                        ),
+                                    ),
+                            )
+                            page.illustration()
+                        }
+                    }
                 }
                 Spacer(modifier = Modifier.height(36.dp))
                 Text(
@@ -298,11 +300,11 @@ internal fun OnboardingScreen(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 20.dp),
+                .padding(horizontal = Spacing.XXXLarge, vertical = Spacing.XXLarge),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             PageDots(count = pages.size, current = pagerState.currentPage)
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(Spacing.XXXLarge))
             PrimaryActionButton(
                 text = if (lastPage) "开始使用" else "下一步",
                 onClick = {
@@ -319,10 +321,29 @@ internal fun OnboardingScreen(
 
 @Composable
 private fun PageDots(count: Int, current: Int) {
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+    // uiText is @Composable, so it cannot run inside the semantics block
+    // below (a plain lambda); resolve it here and pass the plain String in.
+    val dotsDescription = uiText(
+        "第 ${current + 1} 页，共 $count 页",
+        "Page ${current + 1} of $count",
+        "Страница ${current + 1} из $count",
+    )
+    Row(
+        // TalkBack reads the page position from the row; the dots
+        // themselves are decorative indicators, not targets.
+        modifier = Modifier.semantics {
+            contentDescription = dotsDescription
+        },
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         repeat(count) { index ->
             val active = index == current
-            val width by animateDpAsState(if (active) 22.dp else 6.dp, label = "dot-width")
+            val width by animateDpAsState(
+                if (active) 22.dp else 6.dp,
+                animationSpec = motionSpec(MotionDuration.Icon),
+                label = "dot-width",
+            )
             Box(
                 modifier = Modifier
                     .width(width)
@@ -345,18 +366,19 @@ private fun IllustrationChip(
 ) {
     Row(
         modifier = modifier
-            .shadow(10.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.2f), spotColor = Color.Black.copy(alpha = 0.2f))
+            .shadow(Elevation.Card, CircleShape, ambientColor = Color.Black.copy(alpha = 0.2f), spotColor = Color.Black.copy(alpha = 0.2f))
             .clip(CircleShape)
             .background(SurfaceTone)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = Spacing.ContentPadding, vertical = Spacing.Medium),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
     ) {
         if (dotColor != null) {
             Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(dotColor))
         }
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+            // Decorative: the chip text beside it carries the meaning.
+            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(IconSize.Small))
         }
         Text(
             text = uiText(text),
@@ -364,32 +386,58 @@ private fun IllustrationChip(
             fontSize = TypeScale.Meta,
             lineHeight = TypeScale.MetaLine,
             fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f, fill = false),
         )
     }
 }
 
 @Composable
 private fun ConnectIllustration() {
-    val pulse = rememberInfiniteTransition(label = "connect-pulse")
-    val ring by pulse.animateFloat(
-        initialValue = 0.86f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Reverse),
-        label = "ring",
-    )
+    // Decorative first-run pulse (Explanation/Delight). Under reduced
+    // motion it renders its resting frame: the ring at full scale.
+    val ring = if (infiniteAnimationsEnabled()) {
+        val pulse = rememberInfiniteTransition(label = "connect-pulse")
+        pulse.animateFloat(
+            initialValue = 0.86f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1600), RepeatMode.Reverse),
+            label = "ring",
+        ).value
+    } else {
+        1f
+    }
     Box(modifier = Modifier.size(280.dp), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(250.dp).scale(ring).clip(CircleShape).background(Primary.copy(alpha = 0.07f)))
+        // P4-W1: ring is an infinite-transition value; the old .scale(ring)
+        // read it in Composition and recomposed this illustration on
+        // every frame of the 1600ms pulse for as long as onboarding was
+        // visible. The graphicsLayer lambda reads it in the Draw phase
+        // only (.scale is graphicsLayer-based, identical visually).
+        Box(
+            Modifier
+                .size(250.dp)
+                .graphicsLayer {
+                    scaleX = ring
+                    scaleY = ring
+                }
+                .clip(CircleShape)
+                .background(Primary.copy(alpha = 0.07f)),
+        )
         Box(Modifier.size(190.dp).clip(CircleShape).background(Primary.copy(alpha = 0.10f)))
         Box(
             modifier = Modifier
                 .size(124.dp)
-                .shadow(24.dp, CircleShape, ambientColor = Primary, spotColor = Primary)
+                .shadow(Elevation.Modal, CircleShape, ambientColor = Primary, spotColor = Primary)
                 .clip(CircleShape)
                 .background(Brush.linearGradient(listOf(Primary, PrimaryStrong))),
             contentAlignment = Alignment.Center,
         ) {
             Icon(
                 Icons.Rounded.PowerSettingsNew,
+                // Decorative illustration; the "已连接" chip carries the state.
+                // Note: white icon on the primary gradient (existing; the
+                // P1 light-onPrimary text finding does not add new instances).
                 contentDescription = null,
                 tint = Color.White,
                 modifier = Modifier.size(54.dp),
@@ -417,7 +465,7 @@ private fun NodesIllustration() {
                 .offset(y = 26.dp)
                 .width(200.dp)
                 .height(170.dp)
-                .clip(RoundedCornerShape(22.dp))
+                .clip(Radius.XLargeShape)
                 .background(Primary.copy(alpha = 0.12f)),
         )
         Box(
@@ -425,22 +473,25 @@ private fun NodesIllustration() {
                 .offset(y = 13.dp)
                 .width(226.dp)
                 .height(172.dp)
-                .clip(RoundedCornerShape(22.dp))
+                .clip(Radius.XLargeShape)
                 .background(Primary.copy(alpha = 0.22f)),
         )
         Column(
             modifier = Modifier
                 .width(250.dp)
-                .shadow(20.dp, RoundedCornerShape(22.dp), ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.25f))
-                .clip(RoundedCornerShape(22.dp))
+                .shadow(Elevation.Raised, Radius.XLargeShape, ambientColor = Color.Black.copy(alpha = 0.25f), spotColor = Color.Black.copy(alpha = 0.25f))
+                .clip(Radius.XLargeShape)
                 .background(SurfaceTone)
-                .padding(vertical = 6.dp),
+                .padding(vertical = Spacing.Small),
         ) {
-            MockNodeRow("T", "Tokyo 01", "VLESS", 48, selected = true)
-            MockDivider()
-            MockNodeRow("S", "Singapore", "Trojan", 126, selected = false)
-            MockDivider()
-            MockNodeRow("L", "Los Angeles", "Hysteria2", 320, selected = false)
+            // Neutral placeholder bars, not node data: no names, no
+            // protocols, no latencies (P0 H6) — the stack reads as a list
+            // without ever rendering fake nodes.
+            IllustrationPlaceholderRow(nameWidthFraction = 0.55f)
+            IllustrationDivider()
+            IllustrationPlaceholderRow(nameWidthFraction = 0.45f)
+            IllustrationDivider()
+            IllustrationPlaceholderRow(nameWidthFraction = 0.6f)
         }
         IllustrationChip(
             text = "扫码导入",
@@ -456,7 +507,7 @@ private fun NodesIllustration() {
 }
 
 @Composable
-private fun MockDivider() {
+private fun IllustrationDivider() {
     Box(
         modifier = Modifier
             .padding(start = 60.dp)
@@ -466,43 +517,43 @@ private fun MockDivider() {
     )
 }
 
+/** One neutral row of the onboarding node-stack illustration: an avatar dot
+ * plus two text bars in the accent tint. Deliberately carries no name,
+ * protocol or latency, so it can never be read as node data. */
 @Composable
-private fun MockNodeRow(letter: String, name: String, protocol: String, latency: Int, selected: Boolean) {
+private fun IllustrationPlaceholderRow(nameWidthFraction: Float) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+            .padding(horizontal = Spacing.ContentPadding, vertical = Spacing.Medium),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
     ) {
         Box(
             modifier = Modifier
                 .size(34.dp)
                 .clip(CircleShape)
-                .background(if (selected) Primary else Primary.copy(alpha = 0.12f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (selected) {
-                Icon(Icons.Rounded.Check, contentDescription = null, tint = AccentContentColor, modifier = Modifier.size(18.dp))
-            } else {
-                Text(letter, color = Primary, fontWeight = FontWeight.Bold, fontSize = TypeScale.Meta)
-            }
-        }
-        Column(modifier = Modifier.weight(1f)) {
-            Text(name, color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine)
-            Text(protocol, color = TextSecondary, fontSize = TypeScale.Tiny, lineHeight = TypeScale.TinyLine)
-        }
-        Text(
-            text = "$latency ms",
-            color = when {
-                latency < 200 -> Success
-                latency < 500 -> Warning
-                else -> Error
-            },
-            fontWeight = FontWeight.SemiBold,
-            fontSize = TypeScale.Tiny,
-            lineHeight = TypeScale.TinyLine,
+                .background(Primary.copy(alpha = 0.12f)),
         )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(Spacing.Small),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(nameWidthFraction)
+                    .height(10.dp)
+                    .clip(CircleShape)
+                    .background(Primary.copy(alpha = 0.22f)),
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(0.4f)
+                    .height(8.dp)
+                    .clip(CircleShape)
+                    .background(Primary.copy(alpha = 0.12f)),
+            )
+        }
     }
 }
 
@@ -510,13 +561,20 @@ private fun MockNodeRow(letter: String, name: String, protocol: String, latency:
 private fun RoutingIllustration() {
     val directColor = Success
     val proxyColor = Primary
-    val flow = rememberInfiniteTransition(label = "route-flow")
-    val phase by flow.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
-        label = "phase",
-    )
+    // Decorative first-run flow (Explanation). Under reduced motion it
+    // renders its final frame: phase 1f, which draws identically to the
+    // resting dash offset (the dash period is 2× the dash length).
+    val phase = if (infiniteAnimationsEnabled()) {
+        val flow = rememberInfiniteTransition(label = "route-flow")
+        flow.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(tween(1400, easing = LinearEasing)),
+            label = "phase",
+        ).value
+    } else {
+        1f
+    }
     Box(modifier = Modifier.size(width = 300.dp, height = 280.dp)) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val source = Offset(size.width / 2f, size.height - 62.dp.toPx())
@@ -559,12 +617,20 @@ private fun RoutingIllustration() {
                 .align(Alignment.BottomCenter)
                 .padding(bottom = 30.dp)
                 .size(64.dp)
-                .shadow(18.dp, CircleShape, ambientColor = Primary, spotColor = Primary)
+                .shadow(Elevation.Raised, CircleShape, ambientColor = Primary, spotColor = Primary)
                 .clip(CircleShape)
                 .background(Brush.linearGradient(listOf(Primary, PrimaryStrong))),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.PhoneAndroid, contentDescription = null, tint = Color.White, modifier = Modifier.size(30.dp))
+            Icon(
+                Icons.Rounded.PhoneAndroid,
+                // Decorative illustration; the "直连"/"代理" nodes carry the meaning.
+                // Note: white icon on the primary gradient (existing; the
+                // P1 light-onPrimary text finding adds no new instances).
+                contentDescription = null,
+                tint = Color.White,
+                modifier = Modifier.size(IconSize.Large),
+            )
         }
     }
 }
@@ -579,21 +645,22 @@ private fun RouteNode(
 ) {
     Row(
         modifier = modifier
-            .shadow(12.dp, RoundedCornerShape(16.dp), ambientColor = Color.Black.copy(alpha = 0.2f), spotColor = Color.Black.copy(alpha = 0.2f))
-            .clip(RoundedCornerShape(16.dp))
+            .shadow(Elevation.Card, Radius.LargeShape, ambientColor = Color.Black.copy(alpha = 0.2f), spotColor = Color.Black.copy(alpha = 0.2f))
+            .clip(Radius.LargeShape)
             .background(SurfaceTone)
-            .padding(start = 8.dp, end = 14.dp, top = 8.dp, bottom = 8.dp),
+            .padding(start = Spacing.Medium, end = Spacing.ContentPadding, top = Spacing.Medium, bottom = Spacing.Medium),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
     ) {
         Box(
             modifier = Modifier
                 .size(32.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(Radius.MediumShape)
                 .background(color.copy(alpha = 0.16f)),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
+            // Decorative: the node title beside it carries the meaning.
+            Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(IconSize.Standard))
         }
         Column {
             Text(uiText(title), color = TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine)
@@ -623,6 +690,7 @@ internal fun PermissionScreen(
                 onBack = null,
                 onAction = onClose,
                 actionIcon = Icons.Rounded.Close,
+                actionContentDescription = uiText("关闭", "Close", "Закрыть"),
             )
         }
         item {
@@ -661,6 +729,8 @@ internal fun PermissionScreen(
                 Triple("零日志架构", "不记录访问历史、IP 或 DNS 查询内容。", Icons.Rounded.VisibilityOff),
                 Triple("系统级集成", "授权后通过 Android VPN 工作。", Icons.Rounded.Security),
             ),
+            key = { it.first },
+            contentType = { "permission-info" },
         ) { item ->
             InfoRow(title = item.first, subtitle = item.second, icon = item.third)
         }

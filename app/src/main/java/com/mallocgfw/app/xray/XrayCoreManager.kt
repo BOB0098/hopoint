@@ -1,6 +1,18 @@
 package com.mallocgfw.app.xray
 
 import com.mallocgfw.app.model.RuleSourceManager
+import com.mallocgfw.app.model.AppDnsMode
+import com.mallocgfw.app.model.AppSettings
+import com.mallocgfw.app.model.ConfigSource
+import com.mallocgfw.app.model.CustomConfig
+import com.mallocgfw.app.model.DnsInput
+import com.mallocgfw.app.model.EffectiveConfig
+import com.mallocgfw.app.model.KeepTopConfig
+import com.mallocgfw.app.model.KeepTopPool
+import com.mallocgfw.app.model.PerAppRouting
+import com.mallocgfw.app.model.StreamingMediaManager
+import com.mallocgfw.app.model.StreamingRoutingSetup
+import com.mallocgfw.app.model.normalizedAppVpnMtu
 
 import android.content.Context
 import android.os.Build
@@ -40,6 +52,23 @@ data class XrayCoreSnapshot(
     val activeServerName: String? = null,
 )
 
+/** What the runtime preview shows: the config text, where it came from, and
+ * whether it is the config the core is running right now (Running), the
+ * last one it ran (LastRun), or the one the next connect will use
+ * (WouldBe). */
+enum class PreviewOrigin {
+    Running,
+    LastRun,
+    WouldBe,
+}
+
+data class ConfigPreview(
+    val json: String,
+    val source: ConfigSource,
+    val origin: PreviewOrigin,
+    val note: String? = null,
+)
+
 object XrayCoreManager {
     private const val TAG = "XrayCoreManager"
     private const val LIBXRAY_API_VERSION = 3
@@ -48,6 +77,13 @@ object XrayCoreManager {
     private val coreLock = Any()
     private val _snapshot = MutableStateFlow(XrayCoreSnapshot())
     val snapshot: StateFlow<XrayCoreSnapshot> = _snapshot.asStateFlow()
+    /**
+     * The config the core was last started with (a4): the runtime preview
+     * reads this, so it shows exactly what the core is running, custom or
+     * generated. Kept after disconnect (the preview then says "last run").
+     */
+    private val _lastEffectiveConfig = MutableStateFlow<EffectiveConfig?>(null)
+    val lastEffectiveConfig: StateFlow<EffectiveConfig?> = _lastEffectiveConfig.asStateFlow()
 
     suspend fun initialize(context: Context) {
         withContext(Dispatchers.IO) {
@@ -86,20 +122,32 @@ object XrayCoreManager {
         ) { run, localProxy ->
             val state = run.state
             val settings = state.settings
-            XrayConfigFactory.build(
-                node = run.server,
-                availableServers = run.servers,
-                routingRules = routingRules,
-                additionalOutbounds = run.outbounds,
-                logLevel = settings.logLevel.wireValue,
-                errorLogPath = AppLogManager.xrayErrorLogFile(context).absolutePath,
-                accessLogPath = AppLogManager.xrayAccessLogTarget(context, settings.logLevel),
-                globalProxyEnabled = settings.globalProxyEnabled,
-                geoRoutingRegion = settings.geoRoutingRegion,
-                homeSitesDirect = RuleSourceManager.homeSitesDirect(state.ruleSources),
-                tailscale = TailscaleRuntimeManager.snapshot.value.routing(settings),
-                fallbackDirect = settings.fallbackDirect,
-                localProxy = localProxy,
+            val keepTop = selectKeepTop(context, state, run.server, run.servers) { AppLogManager.append(context, "KEEPTOP", it) }
+            // The standalone core (latency probes) always runs the generated
+            // config: a probe must measure the node through the real config,
+            // and a hand-written VPN config cannot serve as a probe. Custom
+            // config applies to the VPN tunnel only (startVpn).
+            EffectiveConfig(
+                XrayConfigFactory.build(
+                    node = run.server,
+                    availableServers = run.servers,
+                    routingRules = routingRules,
+                    additionalOutbounds = run.outbounds,
+                    logLevel = settings.logLevel.wireValue,
+                    errorLogPath = AppLogManager.xrayErrorLogFile(context).absolutePath,
+                    accessLogPath = AppLogManager.xrayAccessLogTarget(context, settings.logLevel),
+                    globalProxyEnabled = settings.globalProxyEnabled,
+                    geoRoutingRegion = settings.geoRoutingRegion,
+                    homeSitesDirect = RuleSourceManager.homeSitesDirect(state.ruleSources),
+                    tailscale = TailscaleRuntimeManager.snapshot.value.routing(settings),
+                    fallbackDirect = settings.fallbackDirect,
+                    localProxy = localProxy,
+                    keepTop = keepTop,
+                    // Per-subscription override (a3): only the subscription
+                    // holding the node being started contributes a fragment.
+                    overrideJson = state.subscriptions.firstOrNull { it.id == run.server.groupId }?.configOverrideJson.orEmpty(),
+                ),
+                ConfigSource.Generated,
             )
         }
     }
@@ -128,7 +176,8 @@ object XrayCoreManager {
         ) { run, localProxy ->
             val state = run.state
             val settings = state.settings
-            XrayConfigFactory.buildVpn(
+            val keepTop = selectKeepTop(context, state, run.server, run.servers) { AppLogManager.append(context, "KEEPTOP", it) }
+            val generated = XrayConfigFactory.buildVpn(
                 node = run.server,
                 availableServers = run.servers,
                 routingRules = routingRules,
@@ -148,8 +197,56 @@ object XrayCoreManager {
                 dnsOverProxy = dnsOverProxy,
                 encryptedDns = encryptedDns,
                 localProxy = localProxy,
+                keepTop = keepTop,
+                // Per-subscription override (a3): only the subscription
+                // holding the node being started contributes a fragment.
+                overrideJson = state.subscriptions.firstOrNull { it.id == run.server.groupId }?.configOverrideJson.orEmpty(),
             )
+            // Custom config (a4): the user's hand-written JSON replaces the
+            // generated one when enabled and valid; otherwise the generated
+            // config runs and the note says why.
+            CustomConfig.resolve(settings, generated)
         }
+    }
+
+    /**
+     * The KeepTop pool for this start, from the measurements already saved
+     * on the nodes — no new probes: AutoSelectRunner is the one component
+     * that measures, this only reads what it saved, so a pool rebuild never
+     * repeats a probe. Null means the single-node config (KeepTop off, or
+     * fewer than two usable measured nodes): build()/buildVpn() then output
+     * exactly today's config. [log] records the pool and, when the chosen
+     * strategy has no native Xray equivalent, the approximation — never
+     * silently presented as the real thing.
+     */
+    private fun selectKeepTop(
+        context: Context,
+        state: com.mallocgfw.app.model.PersistedAppState,
+        server: ServerNode,
+        /** The node list the config is built from ([StartRun.servers]) — the pool must come from it, not from a second load. */
+        servers: List<ServerNode>,
+        log: ((String) -> Unit)? = null,
+    ): KeepTopConfig? {
+        val settings = state.settings
+        val keepTop = KeepTopPool.select(
+            selected = server,
+            servers = servers,
+            settings = settings,
+            // A9: the same membership test evaluate() uses, so the pool
+            // the tunnel balances across is the pool auto-select would
+            // pick from after connecting.
+            usable = AutoSelectRunner.usable(context),
+        )
+        log?.let { emit ->
+            if (!settings.keepTopEnabled) return@let
+            if (keepTop == null) {
+                emit(tr("KeepTop 开着，但只有 1 个可用已测节点，暂用单节点连接（先测一轮延迟，凑够 2 个就开始分流）。", "KeepTop is on, but only one usable measured node exists, so this runs as a single node for now (run a latency round; balancing starts once two nodes are measured).", "KeepTop включён, но измерен только один рабочий узел — пока одиночное подключение (запустите проверку задержки; балансировка начнётся, когда будет измерено два узла)."))
+            } else {
+                val names = keepTop.members.joinToString("、") { it.name }
+                emit(tr("KeepTop：最快的 ${keepTop.members.size} 个节点轮流分流（$names）。", "KeepTop: balancing across the fastest ${keepTop.members.size} nodes in turn ($names).", "KeepTop: балансировка по ${keepTop.members.size} самым быстрым узлам по очереди ($names)."))
+            }
+        }
+        return keepTop
     }
 
     /** A node that may need a pinned certificate, and the node it dials through. */
@@ -232,7 +329,7 @@ object XrayCoreManager {
         tunFd: Int?,
         additionalOutbounds: List<XrayNamedOutbound> = emptyList(),
         servers: List<ServerNode>? = null,
-        buildConfigJson: (StartRun, LocalProxyAllocation) -> String,
+        buildConfigJson: (StartRun, LocalProxyAllocation) -> EffectiveConfig,
     ): Result<XrayCoreSnapshot> {
         return withContext(Dispatchers.IO) {
             try {
@@ -260,71 +357,98 @@ object XrayCoreManager {
                 // Fresh random ports and credentials for every run; see LocalProxyRuntime.
                 val localProxy = LocalProxyRuntime.allocate(::freePortsFromCore)
                 fetchChainedPins(context, pinCandidates.filter { it.front != null }, localProxy, datDir, run.servers)
-                val configJson = buildConfigJson(run, localProxy)
-                _snapshot.value = _snapshot.value.copy(
-                    status = XrayCoreStatus.Starting,
-                    message = message,
-                    activeServerName = server.name,
-                )
-                val runtimeConfigJson = withRuntimeEnv(configJson, datDir, tunFd)
-                val response = synchronized(coreLock) {
-                    stopInternal()
-                    invoke(
-                        method = "runXray",
-                        payload = JSONObject().put("xrayJson", runtimeConfigJson),
-                    )
-                }
-                if (!response.success) {
-                    val failureMessage = response.error ?: tr("Xray 启动失败。", "Xray failed to start.", "Не удалось запустить Xray.")
-                    Log.e(TAG, "Unable to start Xray: $failureMessage")
-                    LocalProxyRuntime.clear()
-                    _snapshot.value = _snapshot.value.copy(
-                        status = XrayCoreStatus.Failed,
-                        abi = prepared.assetAbi,
-                        version = xrayVersion(),
-                        message = failureMessage,
-                        activeServerName = null,
-                    )
-                    return@withContext Result.failure(IllegalStateException(failureMessage))
-                }
+                val effective = buildConfigJson(run, localProxy)
+                _lastEffectiveConfig.value = effective
 
-                // libXray's runXray returns after core.Start(); still verify outside
-                // of coreLock that the core reports running and its local HTTP inbound
-                // is accepting connections. The HTTP inbound is also the safe egress path for app-level
-                // resource refreshes while PurpleBear itself is excluded from the VPN.
-                val isRunning = waitForRunningState()
-                if (!isRunning) {
-                    val failureMessage = tr("Xray 启动后未进入运行状态，本地 HTTP 代理不可用。", "Xray didn't reach the running state after starting; the local HTTP proxy is unavailable.", "После запуска Xray не перешёл в рабочее состояние, локальный HTTP-прокси недоступен.")
-                    Log.e(TAG, failureMessage)
-                    synchronized(coreLock) {
+                suspend fun attempt(configJson: String): Result<XrayCoreSnapshot> {
+                    _snapshot.value = _snapshot.value.copy(
+                        status = XrayCoreStatus.Starting,
+                        message = message,
+                        activeServerName = server.name,
+                    )
+                    val runtimeConfigJson = withRuntimeEnv(configJson, datDir, tunFd)
+                    val response = synchronized(coreLock) {
                         stopInternal()
+                        invoke(
+                            method = "runXray",
+                            payload = JSONObject().put("xrayJson", runtimeConfigJson),
+                        )
                     }
-                    LocalProxyRuntime.clear()
-                    _snapshot.value = _snapshot.value.copy(
-                        status = XrayCoreStatus.Failed,
+                    if (!response.success) {
+                        val failureMessage = response.error ?: tr("Xray 启动失败。", "Xray failed to start.", "Не удалось запустить Xray.")
+                        Log.e(TAG, "Unable to start Xray: $failureMessage")
+                        LocalProxyRuntime.clear()
+                        _snapshot.value = _snapshot.value.copy(
+                            status = XrayCoreStatus.Failed,
+                            abi = prepared.assetAbi,
+                            version = xrayVersion(),
+                            message = failureMessage,
+                            activeServerName = null,
+                        )
+                        return Result.failure(IllegalStateException(failureMessage))
+                    }
+
+                    // libXray's runXray returns after core.Start(); still verify outside
+                    // of coreLock that the core reports running and its local HTTP inbound
+                    // is accepting connections. The HTTP inbound is also the safe egress path for app-level
+                    // resource refreshes while PurpleBear itself is excluded from the VPN.
+                    val isRunning = waitForRunningState()
+                    if (!isRunning) {
+                        val failureMessage = tr("Xray 启动后未进入运行状态，本地 HTTP 代理不可用。", "Xray didn't reach the running state after starting; the local HTTP proxy is unavailable.", "После запуска Xray не перешёл в рабочее состояние, локальный HTTP-прокси недоступен.")
+                        Log.e(TAG, failureMessage)
+                        synchronized(coreLock) {
+                            stopInternal()
+                        }
+                        LocalProxyRuntime.clear()
+                        _snapshot.value = _snapshot.value.copy(
+                            status = XrayCoreStatus.Failed,
+                            abi = prepared.assetAbi,
+                            version = xrayVersion(),
+                            message = failureMessage,
+                            activeServerName = null,
+                        )
+                        return Result.failure(IllegalStateException(failureMessage))
+                    }
+
+                    val snapshot = XrayCoreSnapshot(
+                        status = XrayCoreStatus.Running,
                         abi = prepared.assetAbi,
                         version = xrayVersion(),
-                        message = failureMessage,
-                        activeServerName = null,
+                        message = if (tunFd == null) {
+                            tr("Xray 已启动，本地 SOCKS ${localProxy.socks.port} / HTTP ${localProxy.http.port}（需认证）", "Xray started, local SOCKS ${localProxy.socks.port} / HTTP ${localProxy.http.port} (auth required)", "Xray запущен, локальный SOCKS ${localProxy.socks.port} / HTTP ${localProxy.http.port} (с аутентификацией)")
+                        } else {
+                            tr("系统 VPN 已建立，Xray 正在运行", "System VPN is up and Xray is running", "Системный VPN установлен, Xray работает")
+                        },
+                        localSocksPort = localProxy.socks.port,
+                        localHttpPort = localProxy.http.port,
+                        activeServerName = server.name,
                     )
-                    return@withContext Result.failure(IllegalStateException(failureMessage))
+                    _snapshot.value = snapshot
+                    return Result.success(snapshot)
                 }
 
-                val snapshot = XrayCoreSnapshot(
-                    status = XrayCoreStatus.Running,
-                    abi = prepared.assetAbi,
-                    version = xrayVersion(),
-                    message = if (tunFd == null) {
-                        tr("Xray 已启动，本地 SOCKS ${localProxy.socks.port} / HTTP ${localProxy.http.port}（需认证）", "Xray started, local SOCKS ${localProxy.socks.port} / HTTP ${localProxy.http.port} (auth required)", "Xray запущен, локальный SOCKS ${localProxy.socks.port} / HTTP ${localProxy.http.port} (с аутентификацией)")
-                    } else {
-                        tr("系统 VPN 已建立，Xray 正在运行", "System VPN is up and Xray is running", "Системный VPN установлен, Xray работает")
-                    },
-                    localSocksPort = localProxy.socks.port,
-                    localHttpPort = localProxy.http.port,
-                    activeServerName = server.name,
-                )
-                _snapshot.value = snapshot
-                Result.success(snapshot)
+                var result = attempt(effective.json)
+                if (result.isFailure && effective.source == ConfigSource.Custom && effective.generatedJson != null) {
+                    // The core rejected the hand-written config (bad semantics
+                    // validation cannot catch, or a missing local inbound the
+                    // running check needs): never leave the VPN dead with no
+                    // way back — run the generated config once instead, and
+                    // say so (the preview shows CustomFallback).
+                    val reason = result.exceptionOrNull()?.message
+                    Log.w(TAG, "Custom config rejected by the core; falling back to generated config: $reason")
+                    AppLogManager.append(context, TAG, "自定义配置被核心拒绝，已回退到生成配置：${reason ?: "未知原因"}")
+                    val fallback = EffectiveConfig(
+                        effective.generatedJson,
+                        ConfigSource.CustomFallback,
+                        note = tr("自定义配置被核心拒绝（${reason ?: "未知原因"}），已回退到生成配置。", "The core rejected the custom config (${reason ?: "unknown reason"}), so the generated config is running.", "Ядро отклонило пользовательскую конфигурацию (${reason ?: "неизвестная причина"}), поэтому работает сгенерированная."),
+                    )
+                    _lastEffectiveConfig.value = fallback
+                    // The failed attempt cleared the allocation; the retry
+                    // runs on the same ports, so re-register it.
+                    LocalProxyRuntime.restore(localProxy)
+                    result = attempt(fallback.json)
+                }
+                return@withContext result
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
@@ -364,6 +488,132 @@ object XrayCoreManager {
             activeServerName = serverName,
             message = message ?: _snapshot.value.message,
         )
+    }
+
+    /**
+     * The runtime preview (a4): the config the core is running, or the last
+     * one it ran, or — when it never started — the config the next connect
+     * will use, built by the same assembly as the VPN service's connect
+     * path (same rule / per-app / media setups, same broken-outbound
+     * filter, same factory call). The preview is honest about what it
+     * cannot know before connect: the system DNS is resolved off the live
+     * network then, and Tailscale MagicDNS attaches then, so both are
+     * noted, not guessed. Null when there is no node to build a config for.
+     */
+    suspend fun previewVpnConfig(context: Context): ConfigPreview? {
+        _lastEffectiveConfig.value?.let { recorded ->
+            val status = _snapshot.value.status
+            val failureNote = if (status == XrayCoreStatus.Failed) {
+                tr(
+                    "上次启动失败：${_snapshot.value.message ?: "未知原因"}",
+                    "Last start failed: ${_snapshot.value.message ?: "unknown reason"}",
+                    "Последний запуск не удался: ${_snapshot.value.message ?: "неизвестная причина"}",
+                )
+            } else {
+                null
+            }
+            return ConfigPreview(
+                json = recorded.json,
+                source = recorded.source,
+                origin = if (status == XrayCoreStatus.Running) PreviewOrigin.Running else PreviewOrigin.LastRun,
+                note = listOfNotNull(failureNote, recorded.note).takeIf { it.isNotEmpty() }?.joinToString("\n"),
+            )
+        }
+        return withContext(Dispatchers.IO) { buildWouldBePreview(context) }
+    }
+
+    private suspend fun buildWouldBePreview(context: Context): ConfigPreview? {
+        val state = AppController.load(context)
+        val settings = state.settings
+        val server = state.servers.firstOrNull { it.id == state.selectedServerId }
+            ?: state.servers.firstOrNull()
+            ?: return null
+        val servers = state.servers
+        val globalProxyEnabled = settings.globalProxyEnabled
+        val ruleRouting = RuleSourceManager.buildRoutingSetup(
+            context = context,
+            sources = state.ruleSources,
+            servers = servers,
+            region = settings.geoRoutingRegion,
+            globalMode = globalProxyEnabled,
+        )
+        val streamingRouting = if (globalProxyEnabled) {
+            StreamingRoutingSetup()
+        } else {
+            StreamingMediaManager.buildRoutingSetup(
+                context = context,
+                settings = settings,
+                selectedServerId = server.id,
+                servers = servers,
+            )
+        }
+        val perAppRouting = PerAppRouting.buildSetup(context, state, server.id)
+        val extras = perAppRouting.outbounds + streamingRouting.outbounds + ruleRouting.outbounds
+        val rules = perAppRouting.routingRules + streamingRouting.routingRules + ruleRouting.routingRules
+        // Same broken-outbound filter as the VPN service's startCore.
+        val broken = RoutedOutboundFallback.brokenChains(extras, servers) +
+            RoutedOutboundFallback.unusableOutbounds(extras)
+        val brokenTags = broken.map { it.first.tag }.toSet()
+        val usable = extras.filter { it.tag !in brokenTags }
+        val usableRules = RoutedOutboundFallback.withoutOutbounds(rules, broken.map { it.first })
+        val dnsServer = previewDnsServer(settings)
+        val encryptedDns = DnsInput.encryptedOf(settings.customDnsValue)
+            .takeIf { settings.dnsMode == AppDnsMode.Custom }
+        val generated = XrayConfigFactory.buildVpn(
+            node = server,
+            availableServers = servers,
+            routingRules = usableRules,
+            additionalOutbounds = usable,
+            logLevel = settings.logLevel.wireValue,
+            errorLogPath = AppLogManager.xrayErrorLogFile(context).absolutePath,
+            accessLogPath = AppLogManager.xrayAccessLogTarget(context, settings.logLevel),
+            vpnMtu = normalizedAppVpnMtu(settings.vpnMtu),
+            magicDnsUpstream = null,
+            globalProxyEnabled = globalProxyEnabled,
+            geoRoutingRegion = settings.geoRoutingRegion,
+            homeSitesDirect = RuleSourceManager.homeSitesDirect(state.ruleSources),
+            tailscale = TailscaleRuntimeManager.snapshot.value.routing(settings),
+            fallbackDirect = settings.fallbackDirect,
+            proxyQuicEnabled = settings.proxyQuicEnabled,
+            dnsServer = dnsServer,
+            dnsOverProxy = settings.dnsMode == AppDnsMode.Remote ||
+                (dnsServer != null && encryptedDns == null && DnsInput.needsProxy(dnsServer, settings.geoRoutingRegion)),
+            encryptedDns = encryptedDns,
+            localProxy = LocalProxyRuntime.current() ?: LocalProxyAllocation.ephemeral(),
+            // Same pool the next connect would run (a4 preview is honest
+            // about the config, KeepTop included); no log line here — the
+            // preview opens often, the connect is where it is recorded.
+            keepTop = selectKeepTop(context, state, server, servers),
+        )
+        val effective = CustomConfig.resolve(settings, generated)
+        val notes = buildList {
+            effective.note?.let(::add)
+            if (settings.dnsMode == AppDnsMode.System) {
+                add(tr("系统 DNS 在连接时解析；此处未指定。", "The system DNS is resolved at connect time; it is not set here.", "Системный DNS определяется при подключении; здесь он не задан."))
+            }
+            if (settings.tailscaleEnabled) {
+                add(tr("Tailscale MagicDNS 在连接时接入；此处未包含。", "Tailscale MagicDNS is attached at connect time; it is not included here.", "Tailscale MagicDNS подключается при соединении; здесь он не включён."))
+            }
+        }
+        return ConfigPreview(
+            json = effective.json,
+            source = effective.source,
+            origin = PreviewOrigin.WouldBe,
+            note = notes.takeIf { it.isNotEmpty() }?.joinToString("\n"),
+        )
+    }
+
+    /**
+     * The DNS server the connect path would use, from settings alone. The
+     * system DNS is read off the live network at connect time, so a
+     * not-yet-connected preview cannot know it and shows none.
+     */
+    private fun previewDnsServer(settings: AppSettings): String? = when (settings.dnsMode) {
+        AppDnsMode.System -> null
+        // XrayVpnService.DEFAULT_REMOTE_DNS (private there).
+        AppDnsMode.Remote -> "1.1.1.1"
+        AppDnsMode.Custom -> DnsInput.hostOf(settings.customDnsValue)
+            ?: XrayConfigFactory.ENCRYPTED_DNS_ADDRESS.takeIf { DnsInput.encryptedOf(settings.customDnsValue) != null }
     }
 
     private suspend fun prepareRuntime(context: Context): PreparedRuntime {

@@ -1,351 +1,382 @@
 package com.mallocgfw.app.ui
 
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.draw.rotate
-import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.LinearOutSlowInEasing
-import androidx.compose.animation.core.VisibilityThreshold
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.indication
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Sync
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.Cloud
-import androidx.compose.material.icons.rounded.MoreHoriz
-import androidx.compose.material.icons.rounded.PhoneAndroid
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.NightlightRound
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
-import androidx.compose.material3.ripple
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.mallocgfw.app.model.ServerGroup
 import com.mallocgfw.app.model.ServerNode
-import com.mallocgfw.app.model.ServerGroupType
 import com.mallocgfw.app.ui.theme.Error
-import com.mallocgfw.app.ui.theme.IsLightTheme
-import com.mallocgfw.app.ui.theme.Outline
 import com.mallocgfw.app.ui.theme.Primary
-import com.mallocgfw.app.ui.theme.Secondary
-import com.mallocgfw.app.ui.theme.SurfaceLow
+import com.mallocgfw.app.ui.theme.SurfaceHigh
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
 
+/**
+ * Nodes page, FlClash proxies tab: a chip bar + a single-group grid.
+ * The collapsible group sections (GroupSectionHeader / GroupSectionRows)
+ * were deleted 2026-12-04 — the chip bar is the only group switcher now,
+ * and the grid shows one group at a time. Metrics are FlClash's
+ * (lib/views/proxies/group_tabs.dart + card.dart + common.dart, v0.9.5),
+ * rendered in Hopoint's tokens: chip inset 16 / spacing 8 / side
+ * padding 16, grid spacing 8 both axes, standard card 86dp.
+ */
+
+/**
+ * The subscription-group chips over the nodes grid (FlClash
+ * group_tabs.dart GroupTabs). Tapping a chip switches group only — never
+ * the configuration. The selected chip is a solid Primary pill with
+ * onPrimary text; the rest are SurfaceHigh with TextSecondary text.
+ * The selected chip is auto-centered (FlClash _reveal: jump on first
+ * layout, animate on later switches); when the strip can scroll, a
+ * chevron lists every group with a check on the current one — the
+ * chevron is the scroll hint. There is no trailing-edge fade: the
+ * DstIn fade drew a solid black bar on light theme on a real phone
+ * (user feedback 2026-12-04).
+ */
 @Composable
-internal fun GroupSectionCard(
-    section: ServerSection,
-    expanded: Boolean,
-    selectedServerId: String,
-    onToggleGroup: () -> Unit,
-    onSelectServer: (String) -> Unit,
-    onOpenServerDetail: (String) -> Unit,
-    onToggleFavorite: (String) -> Unit,
-    latencyTestingIds: Set<String>,
-    onTestLatency: (String) -> Unit,
-    /** Tests the whole group at once; the caller bounds how many run together. */
-    onTestGroupLatency: (List<String>) -> Unit = {},
-    onDeleteServer: (ServerNode) -> Unit,
-    onDeleteGroup: (ServerGroup) -> Unit,
-    refreshing: Boolean,
-    onRefreshGroup: () -> Unit,
-    onCreateLocalNode: () -> Unit,
-    downloadTestingIds: Set<String> = emptySet(),
-    /** "3/10" while this group's download test runs, else null. */
-    downloadProgress: String? = null,
-    onTestGroupDownload: () -> Unit = {},
-    onStopGroupDownload: () -> Unit = {},
+internal fun GroupChipBar(
+    groups: List<ServerGroup>,
+    currentGroupId: String,
+    onSelectGroup: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val containsSelectedServer = section.servers.any { it.id == selectedServerId }
-    val groupTesting = section.servers.any { latencyTestingIds.contains(it.id) }
-    val isLocal = section.group.type == ServerGroupType.Local
-    val fastestLatency = section.servers.mapNotNull { it.latencyMs.takeIf { ms -> ms > 0 } }.minOrNull()
-    var menuOpen by remember { mutableStateOf(false) }
-    // Pressing the header tints the card's whole coloured area (header and the
-    // frame round the node panel) instead of a ripple that stops in a straight
-    // line where the panel starts.
-    val headerInteraction = remember { MutableInteractionSource() }
-    val headerPressed by headerInteraction.collectIsPressedAsState()
-    val cardColor by animateColorAsState(
-        targetValue = if (headerPressed) GroupCardPressedColor else GroupCardColor,
-        animationSpec = tween(durationMillis = if (headerPressed) 90 else 260),
-        label = "group-card-press",
-    )
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(CardRadius))
-            .background(cardColor),
+    val index = groups.indexOfFirst { it.id == currentGroupId }.coerceAtLeast(0)
+    val listState = rememberLazyListState()
+    var moreOpen by rememberSaveable { mutableStateOf(false) }
+    var firstReveal by remember { mutableStateOf(true) }
+    LaunchedEffect(currentGroupId) {
+        if (groups.isEmpty()) return@LaunchedEffect
+        listState.scrollToItem(index)
+        val info = listState.layoutInfo
+        val item = info.visibleItemsInfo.firstOrNull { it.index == index } ?: return@LaunchedEffect
+        val viewport = info.viewportEndOffset - info.viewportStartOffset
+        val centerOffset = (viewport - item.size) / 2
+        if (centerOffset <= 0) return@LaunchedEffect
+        if (firstReveal) {
+            firstReveal = false
+            listState.scrollToItem(index, scrollOffset = -centerOffset)
+        } else {
+            listState.animateScrollToItem(index, scrollOffset = -centerOffset)
+        }
+    }
+    // The chevron only shows when the strip can scroll at all.
+    val canScroll = listState.canScrollForward || listState.canScrollBackward
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Group header: a rounded-square type icon, bold name and a full-width
-        // divider set it apart from the round-avatar node rows it contains.
-        Row(
+        LazyRow(
+            state = listState,
             modifier = Modifier
-                .fillMaxWidth()
-                .clickable(interactionSource = headerInteraction, indication = null, onClick = onToggleGroup)
-                .padding(start = 14.dp, end = 4.dp, top = 14.dp, bottom = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                .weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
+            contentPadding = PaddingValues(
+                start = Spacing.XLarge,
+                end = if (canScroll) 0.dp else Spacing.XLarge,
+            ),
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Primary),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (isLocal) Icons.Rounded.PhoneAndroid else Icons.Rounded.Cloud,
-                    contentDescription = null,
-                    tint = AccentContentColor,
-                    modifier = Modifier.size(22.dp),
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(groups, key = { it.id }) { group ->
+                val selected = group.id == currentGroupId
+                Box(
+                    modifier = Modifier
+                        .height(40.dp)
+                        // A very long group name must not push every other
+                        // chip off-screen: FlClash caps chip width at its
+                        // popup label width; 200dp is Hopoint's cap.
+                        .widthIn(max = 200.dp)
+                        .clip(Radius.PillShape)
+                        .background(if (selected) Primary else SurfaceHigh)
+                        .clickable(onClick = { onSelectGroup(group.id) })
+                        .padding(horizontal = Spacing.XLarge),
+                    contentAlignment = Alignment.Center,
+                ) {
                     Text(
-                        text = uiText(section.group.name),
-                        color = TextPrimary,
-                        fontSize = TypeScale.ListTitle,
-                        lineHeight = TypeScale.ListTitleLine,
-                        fontWeight = FontWeight.Bold,
+                        text = group.name,
+                        color = if (selected) AccentContentColor else TextSecondary,
+                        fontSize = TypeScale.Body,
+                        lineHeight = TypeScale.BodyLine,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
                     )
-                    if (containsSelectedServer) {
-                        Text(
-                            text = uiText("使用中", "In use"),
-                            color = AccentContentColor,
-                            fontSize = TypeScale.Tiny,
-                            lineHeight = TypeScale.TinyLine,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(Primary)
-                                .padding(horizontal = 6.dp, vertical = 1.dp),
-                        )
-                    }
-                }
-                Text(
-                    text = buildString {
-                        append(uiText("${section.servers.size} 个节点", "${section.servers.size} nodes", "Узлов: ${section.servers.size}"))
-                        if (section.group.type == ServerGroupType.Subscription) {
-                            append(" · ")
-                            append(if (refreshing) uiText("更新中…", "Updating…", "Обновление…") else uiText(section.group.updatedAt))
-                        }
-                        if (downloadProgress != null) {
-                            append(" · ${uiText("下载测速 $downloadProgress", "Download test $downloadProgress", "Проверка загрузки $downloadProgress")}")
-                        } else {
-                            val testingNow = section.servers.count { it.id in latencyTestingIds }
-                            if (testingNow > 0) {
-                                append(" · ${uiText("测速中 $testingNow", "Testing $testingNow", "Проверка: $testingNow")}")
-                            } else {
-                                fastestLatency?.let { append(" · ${uiText("最快", "Fastest")} $it ms") }
-                            }
-                        }
-                        if (section.hiddenUnsupportedNodeCount > 0) {
-                            append(" · ${uiText("隐藏 ${section.hiddenUnsupportedNodeCount} 个", "${section.hiddenUnsupportedNodeCount} hidden", "скрыто: ${section.hiddenUnsupportedNodeCount}")}")
-                        }
-                    },
-                    color = TextSecondary,
-                    fontSize = TypeScale.Tiny,
-                    lineHeight = TypeScale.TinyLine,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(top = 2.dp),
-                )
-            }
-            if (section.servers.isNotEmpty()) {
-                CompactIconAction(
-                    icon = Icons.Rounded.Speed,
-                    tint = if (groupTesting) Primary else TextSecondary,
-                    onClick = { onTestGroupLatency(section.servers.map { it.id }) },
-                    // A collapsed group hides its results, so testing it would
-                    // only spend traffic: the icon dims and ignores taps until
-                    // the group is expanded.
-                    enabled = expanded,
-                )
-            }
-            // Group actions live in a menu, so "delete group" is never a stray
-            // tap away from the expand arrow.
-            Box {
-                CompactIconAction(icon = Icons.Rounded.MoreHoriz, tint = TextSecondary, onClick = { menuOpen = true })
-                DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                    if (section.servers.isNotEmpty()) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (downloadProgress != null) uiText("停止下载测速", "Stop download test", "Остановить проверку") else uiText("测下载速度", "Test download speed", "Проверить загрузку"),
-                                    color = TextPrimary,
-                                )
-                            },
-                            leadingIcon = { Icon(Icons.Rounded.Download, contentDescription = null, tint = Primary) },
-                            onClick = {
-                                menuOpen = false
-                                if (downloadProgress != null) onStopGroupDownload() else onTestGroupDownload()
-                            },
-                        )
-                    }
-                    if (isLocal) {
-                        DropdownMenuItem(
-                            text = { Text(uiText("新建节点"), color = TextPrimary) },
-                            leadingIcon = { Icon(Icons.Rounded.Add, contentDescription = null, tint = Primary) },
-                            onClick = {
-                                menuOpen = false
-                                onCreateLocalNode()
-                            },
-                        )
-                    } else {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    if (refreshing) uiText("更新中…", "Updating…", "Обновление…") else uiText("更新订阅", "Update subscription", "Обновить подписку"),
-                                    color = if (refreshing) TextSecondary else TextPrimary,
-                                )
-                            },
-                            leadingIcon = { Icon(Icons.Rounded.Sync, contentDescription = null, tint = if (refreshing) TextSecondary else Primary) },
-                            enabled = !refreshing,
-                            onClick = {
-                                menuOpen = false
-                                onRefreshGroup()
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text(uiText("删除订阅组"), color = Error) },
-                            leadingIcon = { Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = Error) },
-                            onClick = {
-                                menuOpen = false
-                                onDeleteGroup(section.group)
-                            },
-                        )
-                    }
                 }
             }
-            // The chevron turns over with the panel instead of swapping icons.
-            val chevronTurn by animateFloatAsState(
-                targetValue = if (expanded) 180f else 0f,
-                animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMediumLow),
-                label = "group-chevron",
-            )
-            Icon(
-                imageVector = Icons.Rounded.ExpandMore,
-                contentDescription = null,
-                tint = TextSecondary,
-                modifier = Modifier
-                    .padding(end = 6.dp)
-                    .size(24.dp)
-                    .rotate(chevronTurn),
-            )
         }
+        if (canScroll) {
+            Box(modifier = Modifier.padding(start = Spacing.Medium)) {
+                CompactIconAction(
+                    icon = Icons.Rounded.KeyboardArrowDown,
+                    tint = TextSecondary,
+                    contentDescription = uiText("全部的分组", "All groups", "Все группы"),
+                    onClick = { moreOpen = true },
+                )
+                DropdownMenu(
+                    expanded = moreOpen,
+                    onDismissRequest = { moreOpen = false },
+                    // b8 (FlClash group_tabs.dart:149 maxVisibleItems: 7):
+                    // the overflow menu shows at most 7 groups; with more
+                    // groups it scrolls internally (DropdownMenu content
+                    // is vertically scrollable) instead of filling the
+                    // screen. 7 rows x 48dp (DropdownMenuItem min height).
+                    modifier = Modifier.heightIn(max = 336.dp),
+                ) {
+                    groups.forEach { group ->
+                        DropdownMenuItem(
+                            text = { Text(group.name) },
+                            leadingIcon = if (group.id == currentGroupId) {
+                                { Icon(Icons.Rounded.Check, contentDescription = null, tint = Primary) }
+                            } else {
+                                null
+                            },
+                            onClick = { moreOpen = false; onSelectGroup(group.id) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
-        // The node panel unfolds with a soft spring (a little settle at the end)
-        // while fading and growing in from the top; folding away is quicker and
-        // without the bounce.
-        AnimatedVisibility(
-            visible = expanded,
-            enter = expandVertically(
-                animationSpec = spring(
-                    dampingRatio = 0.8f,
-                    stiffness = 280f,
-                    visibilityThreshold = IntSize.VisibilityThreshold,
-                ),
-                expandFrom = Alignment.Top,
-            ) + fadeIn(tween(durationMillis = 320, delayMillis = 40, easing = LinearOutSlowInEasing)) +
-                scaleIn(
-                    animationSpec = spring(dampingRatio = 0.8f, stiffness = 280f),
-                    initialScale = 0.96f,
-                    transformOrigin = TransformOrigin(0.5f, 0f),
-                ),
-            exit = shrinkVertically(
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow,
-                    visibilityThreshold = IntSize.VisibilityThreshold,
-                ),
-                shrinkTowards = Alignment.Top,
-            ) + fadeOut(tween(durationMillis = 160, easing = FastOutLinearInEasing)),
+/**
+ * One node in the grid (FlClash proxies/card.dart ProxyCard, standard
+ * type). 2 columns, min 86dp tall — FlClash's getItemHeight(standard):
+ * 16 + subheadline x2 + footnote + 8 + 4. Top row: Hopoint's round
+ * flag (FlClash has none — its flag is emoji in the node name) + name
+ * up to 2 lines + the 22dp selected badge. Bottom row: protocol type
+ * + latency, right-aligned, with the measured download rate on its own
+ * small line underneath (user feedback 2026-12-04: the results panel
+ * is gone, so the card carries the number); only when one was measured,
+ * never a 0 — and never an upload number, the engine has no upload
+ * test. Selected is a 1dp Primary border + the badge (the badge is the
+ * non-colour signal; the card is not filled).
+ * Tapping selects an unselected card and opens the detail of the
+ * already-selected one (same as the old list row). The latency slot is
+ * tappable to re-test that node (FlClash _DelayText).
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+internal fun ServerGridCard(
+    server: ServerNode,
+    selected: Boolean,
+    testing: Boolean,
+    /** S3: the probe has run 1 s without answering yet. */
+    provisional: Boolean = false,
+    onSelect: () -> Unit,
+    onOpenDetail: () -> Unit,
+    onTestLatency: () -> Unit,
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    sharedKeyPrefix: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    // The avatar already shows a leading flag; don't repeat it in the name.
+    val flag = leadingFlagEmoji(server.name)
+    val displayName = flag?.let { server.name.removePrefix(it).trimStart() }?.ifBlank { null } ?: server.name
+    val isStaleLatency = server.latencyMs > 0 &&
+        System.currentTimeMillis() - server.latencyTestedAtMs > NodeLatencyStaleAfterMs
+    SurfaceCard(
+        shape = Radius.LargeShape,
+        border = if (selected) BorderStroke(1.dp, Primary) else null,
+        contentPadding = PaddingValues(horizontal = Spacing.ContentPadding, vertical = Spacing.Medium),
+        modifier = modifier
+            .heightIn(min = 86.dp)
+            .clip(Radius.LargeShape)
+            // TalkBack action label: tap selects an unselected card and
+            // opens the detail of the already-selected one; the label
+            // says which (same as the old list row).
+            .clickable(
+                onClickLabel = if (selected) {
+                    uiText("打开详情", "Open details", "Открыть")
+                } else {
+                    uiText("选择节点", "Select node", "Выбрать узел")
+                },
+                onClick = { if (selected) onOpenDetail() else onSelect() },
+            )
+            .semantics { this.selected = selected },
+    ) {
+        Row(
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(Spacing.TightGap),
         ) {
-            // The nodes sit in an inset panel inside the group card.
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(GroupPanelColor),
+            Box(
+                modifier = Modifier.sharedElementOrSelf(
+                    key = sharedKeyPrefix?.let { "node-avatar-$it-${server.id}" },
+                    sharedTransitionScope = sharedTransitionScope,
+                    animatedVisibilityScope = animatedVisibilityScope,
+                ),
             ) {
-                if (section.servers.isEmpty()) {
-                    Text(
-                        text = uiText(
-                            if (isLocal) "还没有节点，点 + 新建或导入" else "没有匹配的节点",
-                        ),
-                        color = TextSecondary,
+                NodeAvatar(server = server, size = 28.dp)
+            }
+            // Name one step down (Body 15sp -> Meta 13sp, user feedback
+            // 2026-12-04: names like "日本 4|@ripaojiedian" wrapped and
+            // still truncated in the small card). Still max 2 lines +
+            // ellipsis, and the full name is never edited — only the
+            // size changes; flag, protocol and latency are untouched.
+            Text(
+                text = displayName,
+                color = TextPrimary,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                // P3-A: name side of the shared pair ("node-<prefix>-<id>").
+                modifier = Modifier
+                    .weight(1f)
+                    .sharedElementOrSelf(
+                        key = sharedKeyPrefix?.let { "node-$it-${server.id}" },
+                        sharedTransitionScope = sharedTransitionScope,
+                        animatedVisibilityScope = animatedVisibilityScope,
+                    ),
+            )
+            if (selected) {
+                Box(
+                    modifier = Modifier
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(Primary),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        Icons.Rounded.Check,
+                        // Decorative: the border + the semantics selected
+                        // flag already mark the card as selected.
+                        contentDescription = null,
+                        tint = AccentContentColor,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(Spacing.Medium))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = protocolDisplayName(server.protocol),
+                color = TextSecondary,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            // Latency states (same as the old list row, compact):
+            // testing "…", fresh number, stale faded number + moon,
+            // failed red "失败", untested bolt (FlClash _DelayText).
+            // The whole slot taps through to re-test the node.
+            Box(
+                modifier = Modifier
+                    .clickable(
+                        onClickLabel = uiText("测试延迟", "Test latency", "Проверить задержку"),
+                        onClick = onTestLatency,
+                    )
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    testing -> LatencyText(latencyMs = server.latencyMs, testing = true, provisional = provisional)
+                    server.latencyMs > 0 && !isStaleLatency -> LatencyText(latencyMs = server.latencyMs)
+                    server.latencyMs > 0 -> Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.TightGap),
+                    ) {
+                        // Hiddify resting state: keep the last latency
+                        // at 0.55 alpha + a moon icon beside it.
+                        Box(modifier = Modifier.alpha(0.55f)) {
+                            LatencyText(latencyMs = server.latencyMs)
+                        }
+                        Icon(
+                            Icons.Rounded.NightlightRound,
+                            // Decorative: the faded number is the
+                            // information; the moon only marks it stale.
+                            contentDescription = null,
+                            tint = TextSecondary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    server.latencyTestedAtMs > 0L -> Text(
+                        // F3: the stored probe reason in human words
+                        // ("超时" / "握手被拒" / "DNS 失败"), not bare "失败".
+                        text = latencyFailureShortLabel(server.latencyError),
+                        color = Error,
                         fontSize = TypeScale.Meta,
                         lineHeight = TypeScale.MetaLine,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                } else {
-                    section.servers.forEachIndexed { index, server ->
-                        if (index > 0) GroupDivider(startIndent = 62.dp)
-                        ServerCard(
-                            server = server,
-                            selected = selectedServerId == server.id,
-                            latencyTesting = latencyTestingIds.contains(server.id),
-                            onClick = { onSelectServer(server.id) },
-                            onOpenDetail = { onOpenServerDetail(server.id) },
-                            onToggleFavorite = { onToggleFavorite(server.id) },
-                            onTestLatency = { onTestLatency(server.id) },
-                            onDelete = null,
-                            downloadTesting = downloadTestingIds.contains(server.id),
-                        )
-                    }
+                    else -> Icon(
+                        Icons.Rounded.Bolt,
+                        contentDescription = uiText("测速", "Test latency", "Проверить"),
+                        tint = Primary,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
+        }
+        // Measured download rate, one small line under protocol +
+        // latency (user feedback 2026-12-04: the results panel is gone,
+        // the card carries the number). Only when a download was
+        // actually measured (downloadBps > 0): untested is 0 and a
+        // failed test is DOWNLOAD_FAILED (-1) — both show nothing, no
+        // fabricated 0. No upload number anywhere: the engine has no
+        // upload test, so nothing is invented. The card is min 86dp,
+        // not fixed, so only cards with a rate grow by this line.
+        if (server.downloadBps > 0) {
+            Text(
+                text = "↓ ${formatRate(server.downloadBps)}",
+                color = TextSecondary,
+                fontSize = TypeScale.Tiny,
+                lineHeight = TypeScale.TinyLine,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(top = Spacing.TightGap),
+            )
         }
     }
 }

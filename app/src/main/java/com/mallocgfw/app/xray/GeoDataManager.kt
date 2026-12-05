@@ -54,11 +54,10 @@ object GeoDataManager {
             val geositeBytes = fetchBytes(GEOSITE_URL)
             saveBytes(cacheFile(context, "geoip.dat"), geoipBytes)
             saveBytes(cacheFile(context, "geosite.dat"), geositeBytes)
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putString(UPDATED_AT_KEY, "刚刚")
-                .putString(SOURCE_LABEL_KEY, "v2fly 最新资源")
-                .apply()
+            val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+            editor.putString(UPDATED_AT_KEY, "刚刚")
+            editor.putString(SOURCE_LABEL_KEY, "v2fly 最新资源")
+            editor.apply()
             load(context).copy(
                 status = GeoDataStatus.Ready,
                 updatedAt = "刚刚",

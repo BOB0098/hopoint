@@ -75,10 +75,9 @@ object AppUpdateManager {
     }
 
     fun markAutoCheckToday(context: Context) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(LAST_AUTO_CHECK_DATE_KEY, LocalDate.now().toString())
-            .apply()
+        val editor = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+        editor.putString(LAST_AUTO_CHECK_DATE_KEY, LocalDate.now().toString())
+        editor.apply()
     }
 
     fun currentVersionCode(context: Context): Int {

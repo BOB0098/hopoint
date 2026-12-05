@@ -1,6 +1,9 @@
 package com.mallocgfw.app.xray
 
 import com.mallocgfw.app.model.DnsInput
+import com.mallocgfw.app.model.ConfigOverride
+import com.mallocgfw.app.model.KeepTopConfig
+import com.mallocgfw.app.model.KeepTopPool
 import com.mallocgfw.app.model.ManualNodeFactory
 import com.mallocgfw.app.model.NodeCompatibility
 import com.mallocgfw.app.model.AppGeoRoutingRegion
@@ -82,8 +85,23 @@ object XrayConfigFactory {
         /** Rule mode: send traffic no rule matched direct instead of through the proxy. */
         fallbackDirect: Boolean = false,
         localProxy: LocalProxyAllocation = LocalProxyRuntime.current() ?: LocalProxyAllocation.ephemeral(),
+        /**
+         * KeepTop pool (F2): null runs exactly today's single-node config.
+         * Non-null balances proxy traffic across [KeepTopConfig.members]
+         * (head = the selected node) through a balancer that owns the
+         * "proxy" tag; the members are tagged keeptop-0… instead.
+         */
+        keepTop: KeepTopConfig? = null,
+        /**
+         * Per-subscription config override (a3, ConfigOverride): a validated
+         * JSON fragment merged into the generated config AFTER it is built.
+         * Blank means none. The merge never throws and never corrupts the
+         * base config — a bad fragment leaves it untouched.
+         */
+        overrideJson: String = "",
     ): String {
-        return JSONObject().apply {
+        return ConfigOverride.applyTo(
+            JSONObject().apply {
             put(
                 "log",
                 JSONObject().apply {
@@ -102,7 +120,7 @@ object XrayConfigFactory {
             put(
                 "outbounds",
                 JSONArray().apply {
-                    buildOutboundChain(node, "proxy", availableServers).forEach(::put)
+                    keepTopOutbounds(node, availableServers, keepTop).forEach(::put)
                     additionalOutbounds.forEach { outbound ->
                         buildOutboundChain(outbound.node, outbound.tag, availableServers).forEach(::put)
                     }
@@ -137,11 +155,13 @@ object XrayConfigFactory {
                             homeSitesDirect = homeSitesDirect,
                             tailscale = tailscale,
                             fallbackDirect = fallbackDirect,
+                            proxyBalancerTag = keepTop?.let { KeepTopPool.BALANCER_TAG },
                         ),
                     )
+                    keepTop?.let { put("balancers", keepTopBalancers(it)) }
                 },
             )
-        }.toString(2)
+        }, overrideJson).toString(2)
     }
 
     fun buildVpn(
@@ -170,9 +190,19 @@ object XrayConfigFactory {
         /** Encrypted custom DNS; [dnsServer] is then [ENCRYPTED_DNS_ADDRESS]. */
         encryptedDns: DnsInput.EncryptedDns? = null,
         localProxy: LocalProxyAllocation = LocalProxyRuntime.current() ?: LocalProxyAllocation.ephemeral(),
+        /** KeepTop pool (F2): null runs exactly today's single-node config; see [build]. */
+        keepTop: KeepTopConfig? = null,
+        /**
+         * Per-subscription config override (a3, ConfigOverride): a validated
+         * JSON fragment merged into the generated config AFTER it is built.
+         * Blank means none. The merge never throws and never corrupts the
+         * base config — a bad fragment leaves it untouched.
+         */
+        overrideJson: String = "",
     ): String {
         val normalizedMtu = normalizedAppVpnMtu(vpnMtu)
-        return JSONObject().apply {
+        return ConfigOverride.applyTo(
+            JSONObject().apply {
             put(
                 "log",
                 JSONObject().apply {
@@ -202,14 +232,19 @@ object XrayConfigFactory {
             put(
                 "outbounds",
                 JSONArray().apply {
-                    buildOutboundChain(node, "proxy", availableServers).forEach(::put)
+                    keepTopOutbounds(node, availableServers, keepTop).forEach(::put)
                     additionalOutbounds.forEach { outbound ->
                         buildOutboundChain(outbound.node, outbound.tag, availableServers).forEach(::put)
                     }
                     tailscale?.let { put(tailscaleOutbound(it)) }
                     magicDnsUpstream?.let { upstream -> magicDnsOutbounds(upstream, tailscale).forEach(::put) }
                     if (dnsServer != null && dnsOverProxy) {
-                        put(remoteDnsOutbound(dnsServer, if (tailscale?.routeAllTraffic == true) "tailscale" else "proxy"))
+                        // dialerProxy names an outbound, never the balancer:
+                        // remote DNS goes through the pool head (the
+                        // selected node) when KeepTop runs.
+                        val via = if (tailscale?.routeAllTraffic == true) "tailscale"
+                            else keepTop?.let { KeepTopPool.memberTag(0) } ?: "proxy"
+                        put(remoteDnsOutbound(dnsServer, via))
                     }
                     encryptedDns?.let { dns ->
                         val magicDnsHosts = tailscale?.takeIf { magicDnsUpstream != null && it.resolvesMagicDns }
@@ -252,8 +287,10 @@ object XrayConfigFactory {
                             dnsOverProxy = dnsOverProxy,
                             encryptedDns = encryptedDns,
                             fallbackDirect = fallbackDirect,
+                            proxyBalancerTag = keepTop?.let { KeepTopPool.BALANCER_TAG },
                         ),
                     )
+                    keepTop?.let { put("balancers", keepTopBalancers(it)) }
                 },
             )
             val magicDnsHosts = tailscale?.takeIf { magicDnsUpstream != null && it.resolvesMagicDns }
@@ -261,7 +298,7 @@ object XrayConfigFactory {
                 encryptedDns != null -> put("dns", encryptedDnsSettings(encryptedDns, magicDnsHosts))
                 magicDnsHosts != null -> put("dns", magicDnsSettings(magicDnsHosts))
             }
-        }.toString(2)
+        }, overrideJson).toString(2)
     }
 
     private fun buildRoutingRules(
@@ -278,6 +315,13 @@ object XrayConfigFactory {
         dnsOverProxy: Boolean = false,
         encryptedDns: DnsInput.EncryptedDns? = null,
         fallbackDirect: Boolean = false,
+        /**
+         * KeepTop (F2): when non-null, traffic that would go to the "proxy"
+         * outbound goes to this balancer instead (rules use `balancerTag`,
+         * never `outboundTag` — Xray resolves a balancer only through
+         * `balancerTag`). Null keeps every rule exactly as before.
+         */
+        proxyBalancerTag: String? = null,
     ): JSONArray {
         val rules = JSONArray()
 
@@ -353,7 +397,8 @@ object XrayConfigFactory {
                     if (isIp) put("ip", JSONArray().put(host)) else put("domain", JSONArray().put("full:$host"))
                     put("network", "tcp")
                     put("port", encryptedDns.port.toString())
-                    put("outboundTag", if (tailscale?.routeAllTraffic == true) "tailscale" else "proxy")
+                    if (tailscale?.routeAllTraffic == true) put("outboundTag", "tailscale")
+                    else putRoutingTarget("proxy", proxyBalancerTag)
                 },
             )
         }
@@ -367,7 +412,7 @@ object XrayConfigFactory {
                         put(SPEED_TEST_INBOUND_TAG)
                         put(APP_SOCKS_INBOUND_TAG)
                     })
-                    put("outboundTag", "proxy")
+                    putRoutingTarget("proxy", proxyBalancerTag)
                 },
             )
         }
@@ -375,6 +420,7 @@ object XrayConfigFactory {
         addGooglePlayDownloadRules(
             rules = rules,
             forceUdp443Fallback = forceUdp443Fallback,
+            proxyBalancerTag = proxyBalancerTag,
         )
 
         tailscale?.let { config ->
@@ -439,6 +485,12 @@ object XrayConfigFactory {
                         put("ruleTag", RuleTags.tag(RuleTags.Kind.Quic))
                         put("network", "udp")
                         put("port", "443")
+                        // A balancer rule carries balancerTag, not
+                        // outboundTag: drop it here so the copy points at
+                        // the QUIC blackhole alone (Xray's conf build lets
+                        // outboundTag win over balancerTag, but a rule with
+                        // both is a trap for the next reader).
+                        remove("balancerTag")
                         put("outboundTag", QUIC_FALLBACK_TAG)
                     },
                 )
@@ -474,7 +526,7 @@ object XrayConfigFactory {
                             put("type", "field")
                             rule.ruleTag?.let { put("ruleTag", it) }
                             put("process", JSONArray(rule.processes))
-                            put("outboundTag", outboundTag)
+                            putRoutingTarget(outboundTag, proxyBalancerTag)
                         },
                     )
                 }
@@ -490,7 +542,7 @@ object XrayConfigFactory {
                             put("type", "field")
                             rule.ruleTag?.let { put("ruleTag", it) }
                             put("domain", domains)
-                            put("outboundTag", outboundTag)
+                            putRoutingTarget(outboundTag, proxyBalancerTag)
                         },
                     )
                 }
@@ -504,7 +556,7 @@ object XrayConfigFactory {
                             put("type", "field")
                             rule.ruleTag?.let { put("ruleTag", it) }
                             put("ip", ips)
-                            put("outboundTag", outboundTag)
+                            putRoutingTarget(outboundTag, proxyBalancerTag)
                         },
                     )
                 }
@@ -556,15 +608,12 @@ object XrayConfigFactory {
                 put("type", "field")
                 put("ruleTag", RuleTags.tag(RuleTags.Kind.Final))
                 put("network", "tcp,udp")
-                put(
-                    "outboundTag",
-                    when {
-                        tailscale?.routeAllTraffic == true -> "tailscale"
-                        // Global mode means everything through the proxy.
-                        fallbackDirect && !globalProxyEnabled -> "direct"
-                        else -> "proxy"
-                    },
-                )
+                when {
+                    tailscale?.routeAllTraffic == true -> put("outboundTag", "tailscale")
+                    // Global mode means everything through the proxy.
+                    fallbackDirect && !globalProxyEnabled -> put("outboundTag", "direct")
+                    else -> putRoutingTarget("proxy", proxyBalancerTag)
+                }
             },
         )
 
@@ -808,6 +857,7 @@ object XrayConfigFactory {
     private fun addGooglePlayDownloadRules(
         rules: JSONArray,
         forceUdp443Fallback: Boolean,
+        proxyBalancerTag: String? = null,
     ) {
         val domains = JSONArray().apply {
             GOOGLE_PLAY_DOWNLOAD_DOMAINS.forEach { put("domain:$it") }
@@ -831,7 +881,7 @@ object XrayConfigFactory {
                 put("type", "field")
                 put("ruleTag", RuleTags.tag(RuleTags.Kind.Play))
                 put("domain", domains)
-                put("outboundTag", "proxy")
+                putRoutingTarget("proxy", proxyBalancerTag)
             },
         )
     }
@@ -887,6 +937,76 @@ object XrayConfigFactory {
             put("pass", password)
         }
     }
+
+    /**
+     * Sends traffic to [outboundTag]: through the balancer when KeepTop runs
+     * (rules must use `balancerTag` — an `outboundTag` naming a balancer is
+     * not resolved), through the outbound otherwise. Only "proxy" is ever
+     * re-targeted; every other tag (direct, block, per-app, media, …) is
+     * untouched.
+     */
+    private fun JSONObject.putRoutingTarget(outboundTag: String, proxyBalancerTag: String?) {
+        if (outboundTag == "proxy" && proxyBalancerTag != null) put("balancerTag", proxyBalancerTag)
+        else put("outboundTag", outboundTag)
+    }
+
+    /**
+     * The proxy outbounds: one chain for the selected node when [keepTop]
+     * is null (exactly today's config), or one chain per pool member when
+     * it runs. Members are tagged keeptop-0… (head = the selected node);
+     * the balancer itself owns the "proxy" tag in routing.balancers, so no
+     * outbound is tagged "proxy" while the pool runs.
+     */
+    private fun keepTopOutbounds(
+        node: ServerNode,
+        availableServers: List<ServerNode>,
+        keepTop: KeepTopConfig?,
+    ): List<JSONObject> {
+        val members = keepTop?.members
+        if (members.isNullOrEmpty()) return buildOutboundChain(node, "proxy", availableServers)
+        return members.flatMapIndexed { index, member ->
+            buildOutboundChain(member, KeepTopPool.memberTag(index), availableServers, frontTagMarkerFirst = true)
+        }
+    }
+
+    /**
+     * The routing.balancers entry for [keepTop]: one balancer tagged
+     * "proxy", selecting exactly the pool members, round-robin.
+     *
+     * A7: there is NO fallback and NO health check. The KDoc used to
+     * claim a fallback to the selected node (keeptop-0) "when the
+     * strategy yields no candidate"; 3cf20a8 removed the fallbackTag,
+     * so when every member is dead the dial simply fails. Likewise a
+     * member that dies mid-connection keeps receiving its ~1/N share of
+     * new connections until the next connect/switch rebuilds the pool —
+     * roundRobin never probes, and this app never generates an
+     * observatory (a non-empty fallbackTag would make core.New fail for
+     * lack of it). Hiddify/FlClash get runtime health from the core
+     * (sing-box urltest / mihomo health-check groups); Hopoint has no
+     * equivalent yet — that is the follow-up, not a doc fix.
+     */
+    private fun keepTopBalancers(keepTop: KeepTopConfig): JSONArray = JSONArray().put(
+        JSONObject().apply {
+            put("tag", KeepTopPool.BALANCER_TAG)
+            put(
+                "selector",
+                JSONArray().apply {
+                    keepTop.members.indices.forEach { put(KeepTopPool.memberTag(it)) }
+                },
+            )
+            // Round robin is the only strategy kept (user decision
+            // 2026-12-04): the bundled core recognises it natively. The
+            // other two Hiddify strategies had no native equivalent and
+            // ran as random, so they were removed, not hidden.
+            put("strategy", JSONObject().put("type", "roundRobin"))
+            // No fallbackTag on purpose: a non-empty one makes xray-core
+            // require the "observatory" feature at startup, which this app
+            // never generates, so core.New fails ("not all dependencies are
+            // resolved.") and the VPN never starts. The pool always has
+            // >= 2 members and the selector matches them exactly, so the
+            // fallback could never trigger anyway. Do not re-add.
+        },
+    )
 
     /**
      * A minimal config that only runs [front] (with its own pre-proxy chain)
@@ -950,6 +1070,15 @@ object XrayConfigFactory {
         node: ServerNode,
         tag: String,
         availableServers: List<ServerNode>,
+        /**
+         * Pool chains (KeepTop) put the front marker first ("pre_<id>_<tag>"):
+         * Xray balancer selectors match outbound tags by prefix, so a
+         * selector "keeptop-0" would also match a hop tagged
+         * "keeptop-0_pre_<id>" and send traffic out of the front hop as if
+         * it were a full node. The single-node path keeps "${tag}_pre_<id>"
+         * so its output is byte-identical with KeepTop off.
+         */
+        frontTagMarkerFirst: Boolean = false,
     ): List<JSONObject> {
         val chain = preProxyChain(node, availableServers)
         // A loop or an over-long chain never runs with a hop left out.
@@ -959,7 +1088,8 @@ object XrayConfigFactory {
             var outboundTag = tag
             add(outbound)
             chain.fronts.forEach { front ->
-                val frontTag = "${outboundTag}_pre_${front.id.takeLast(6)}"
+                val frontTag = if (frontTagMarkerFirst) "pre_${front.id.takeLast(6)}_$outboundTag"
+                    else "${outboundTag}_pre_${front.id.takeLast(6)}"
                 attachDialerProxy(outbound, frontTag)
                 outbound = proxyOutbound(front, frontTag)
                 outboundTag = frontTag

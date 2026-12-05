@@ -11,7 +11,6 @@ enum class AppScreen {
     Servers,
     Rules,
     Import,
-    Me,
     NodeDetail,
     ConfirmImport,
     Subscriptions,
@@ -22,6 +21,8 @@ enum class AppScreen {
     PerApp,
     Diagnostics,
     Settings,
+    SettingsGeneral,
+    SettingsAdvanced,
     Tailscale,
     OpenSourceLicenses,
     About,
@@ -34,16 +35,41 @@ enum class AppScreen {
     PerAppNodePicker,
     PreProxyNodePicker,
     LogViewer,
+    RequestLog,
     LocalNodeBuilder,
+    ManualNodes,
     AutoSelect,
+    /** Per-subscription config override editor (a3). */
+    SubscriptionOverride,
+    /** Hand-written full Xray config editor (a4). */
+    CustomConfig,
+    /** Read-only view of the effective Xray config (a4). */
+    ConfigPreview,
+    /** Developer screen: mode switch + log level (b4). */
+    Developer,
 }
 
 enum class MainTab {
     Home,
     Servers,
-    Rules,
+    /**
+     * Subscriptions is the 4th bottom tab (2026-12-04, user decision (a),
+     * superseding the earlier 3-tab decision): 首页 / 节点 / 配置 / 设置.
+     * It hosts the subscriptions/config list (FlClash Profiles is a
+     * top-level tab). The Nodes top-bar "订阅" button is gone — the tab
+     * is now the only entry.
+     */
+    Subscriptions,
+    /**
+     * Settings is a top-level tab (simplify/nav, research §7.1): it owns
+     * the former Rules tab's screens (Rules and its detail/editor screens)
+     * and the former Me tab's screens (Settings itself plus Diagnostics,
+     * Permission, LogViewer, Update, Licenses, About, Tailscale, Mcp,
+     * Stats, WifiRules) as sub-routes. Import stays a non-visible tab:
+     * it is opened from the Nodes "+" and Home, never from the bar.
+     */
+    Settings,
     Import,
-    Me,
 }
 
 enum class ConnectionStatus {
@@ -57,6 +83,11 @@ enum class ProxyMode {
     Smart,
     Global,
     PerApp,
+}
+
+/** Load-balance strategy for the KeepTop pool (F2, Hiddify parity). Only Round robin is kept (user decision 2026-12-04): the other two Hiddify strategies had no native Xray equivalent and ran as random, so they were removed, not hidden. */
+enum class LoadBalanceStrategy {
+    RoundRobin,
 }
 
 enum class AppDnsMode {
@@ -178,11 +209,15 @@ data class ServerNode(
     /** Last download test in bytes per second: 0 never tested, [DOWNLOAD_FAILED] failed. */
     val downloadBps: Long = 0L,
     val downloadTestedAtMs: Long = 0L,
+    /** Learned quality: recent latency tests (successes and failures) for auto-select scoring. Empty on old saves. */
+    val qualityHistory: NodeQualityHistory = NodeQualityHistory(),
+    /** Last latency failure, in the probe's own words (F3); null when the last test succeeded or never ran. */
+    val latencyError: String? = null,
 )
 
 /** Keeps [old]'s latency time and download result (the same node, re-imported or edited). */
 fun ServerNode.withMeasurementsOf(old: ServerNode): ServerNode =
-    copy(latencyTestedAtMs = old.latencyTestedAtMs, downloadBps = old.downloadBps, downloadTestedAtMs = old.downloadTestedAtMs)
+    copy(latencyTestedAtMs = old.latencyTestedAtMs, downloadBps = old.downloadBps, downloadTestedAtMs = old.downloadTestedAtMs, qualityHistory = old.qualityHistory, latencyError = old.latencyError)
 
 /** [ServerNode.downloadBps] of a node whose download test failed. */
 const val DOWNLOAD_FAILED = -1L
@@ -291,6 +326,14 @@ data class SubscriptionItem(
     val usage: SubscriptionUsage? = null,
     /** The provider's website, when its subscription names one (ProviderProfile). */
     val webPageUrl: String? = null,
+    /**
+     * Per-subscription config override (a3, ConfigOverride): a validated
+     * JSON fragment merged into the Xray config generated for this
+     * subscription's nodes. Blank means none — the pure generated config.
+     * Survives refreshes (StateOps.applyImport keeps it); a refresh that
+     * replaces the subscription must never silently drop it.
+     */
+    val configOverrideJson: String = "",
 )
 
 /**
@@ -414,6 +457,12 @@ data class PersistedAppState(
     val recentImports: List<String>,
     val protectedApps: List<ProtectedApp>,
     val selectedServerId: String,
+    /** Nodes page: the group the chip bar shows. "" (old saves) means
+     * "the group holding the selected node, else the first group"
+     * (currentServerSection in MiscUiHelpers.kt). */
+    val currentServerGroupId: String = "",
+    /** When the last "全部同步" batch finished; null until the first full update runs (b7). */
+    val lastRefreshAllAtMs: Long? = null,
     val proxyMode: ProxyMode,
     val settings: AppSettings,
 )
@@ -487,11 +536,86 @@ data class AppSettings(
     val speedTestSizeMb: Int = DEFAULT_SPEED_TEST_SIZE_MB,
     /** Download test server: a [SpeedTestServers] key, or a custom http(s) URL. */
     val speedTestServer: String = SpeedTestServers.CLOUDFLARE,
+    /**
+     * Delay (latency) test probe URL and per-request timeout (a8, FlClash
+     * delayTestTimeout + per-group testUrl): the address the real probe
+     * fetches through the node, and how long one probe waits for it.
+     */
+    val delayTestUrl: String = DEFAULT_DELAY_TEST_URL,
+    val delayTestTimeoutSeconds: Int = DEFAULT_DELAY_TEST_TIMEOUT_SECONDS,
+    /** Background latency monitoring (S2/F1, Hiddify monitoring): re-test interval in minutes (1–60). */
+    val monitorIntervalMinutes: Int = 10,
+    /** KeepTop (F2): only the fastest N nodes stay in the running config, balanced round-robin. */
+    val keepTopEnabled: Boolean = true,
+    val keepTopCount: Int = 5,
+    val loadBalanceStrategy: LoadBalanceStrategy = LoadBalanceStrategy.RoundRobin,
+    /**
+     * Hide timed-out proxies (FlClash parity, lib/common/compute.dart
+     * computeHideTimeout): nodes whose latency test failed are hidden
+     * from the grid; untested nodes still show. Display filter only —
+     * the nodes stay stored. Default off.
+     */
+    val hideTimeoutProxies: Boolean = false,
     val autoSelect: AutoSelectSettings = AutoSelectSettings(),
+    /** Hand-written full Xray config (a4): on, the core runs [customConfigText] instead of the generated config. */
+    val customConfigEnabled: Boolean = false,
+    /** The raw hand-written Xray JSON; only used when [customConfigEnabled] and valid (see CustomConfig). */
+    val customConfigText: String = "",
+    /**
+     * WebDAV backup sync (FlClash parity): the user's own server + account,
+     * a daily auto-backup switch, and when the last backup succeeded. Stored
+     * in the same plain SharedPreferences state as the Tailscale auth key —
+     * the app has no encrypted store — and it travels inside backup files
+     * with the rest of the settings, so restoring a backup also restores
+     * the WebDAV account.
+     */
+    val webDavServerUrl: String = "",
+    val webDavUsername: String = "",
+    val webDavPassword: String = "",
+    val webDavAutoBackup: Boolean = false,
+    val webDavLastBackupMs: Long = 0L,
+    /**
+     * Developer mode (b4, FlClash developerMode): off by default; turned
+     * on by tapping the About hero five times within a second, off from
+     * the Developer screen. While on, the Advanced page shows the
+     * developer entry and the a4 debug rows (custom config + runtime
+     * preview); while off those rows are hidden, so a beginner never
+     * meets them.
+     */
+    val developerMode: Boolean = false,
 )
 
-const val DEFAULT_SPEED_TEST_SIZE_MB = 10
-val SpeedTestSizeOptionsMb = listOf(5, 10, 25, 50, 100)
+/** First-run default: 5 MB (user decision 2026-12-04 20:53, superseding
+ * the 17:50 decision for 1 MB — 1 MB finishes in ~0.3 s on a fast node,
+ * mostly connection noise, so 5 MB ranks download speed); each node is
+ * capped at ~10 s anyway; the dialog and Settings still offer up to
+ * 100 MB. */
+const val DEFAULT_SPEED_TEST_SIZE_MB = 5
+val SpeedTestSizeOptionsMb = listOf(1, 5, 10, 25, 50, 100)
+
+/** Delay test defaults (a8): the probe address and per-request timeout. */
+const val DEFAULT_DELAY_TEST_URL = "http://www.gstatic.com/generate_204"
+const val DEFAULT_DELAY_TEST_TIMEOUT_SECONDS = 4
+val DelayTestTimeoutOptionsSeconds = listOf(2, 4, 8, 10)
+
+/**
+ * Delay-test probe presets (G2, Hiddify `connection-test-url` candidates,
+ * `config_option_repository.dart:159-171`, copied verbatim — all public
+ * probe addresses). The Hopoint default stays
+ * `http://www.gstatic.com/generate_204`; the list only offers choices.
+ */
+val DelayTestUrlPresets = listOf(
+    "http://connectivitycheck.gstatic.com/generate_204",
+    "http://www.gstatic.com/generate_204",
+    "https://www.gstatic.com/generate_204",
+    "https://redirector.googlevideo.com/generate_204",
+    "http://cp.cloudflare.com",
+    "http://kernel.org",
+    "http://detectportal.firefox.com",
+    "http://captive.apple.com/hotspot-detect.html",
+    "https://1.1.1.1",
+    "http://1.1.1.1",
+)
 
 object SpeedTestServers {
     const val CLOUDFLARE = "cloudflare"

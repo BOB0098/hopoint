@@ -4,14 +4,21 @@ import com.mallocgfw.app.model.AppStateStore
 import com.mallocgfw.app.model.ImportParser
 import com.mallocgfw.app.model.ImportPreview
 import com.mallocgfw.app.model.ManualNodeFactory
+import com.mallocgfw.app.model.NodeQualityHistory
 import com.mallocgfw.app.model.PersistedAppState
 import com.mallocgfw.app.model.ProxyMode
+import com.mallocgfw.app.model.RuleSourceItem
+import com.mallocgfw.app.model.RuleSourceManager
+import com.mallocgfw.app.model.RuleSourceStatus
+import com.mallocgfw.app.model.RuleSourceType
+import com.mallocgfw.app.model.RuleTargetPolicy
 import com.mallocgfw.app.model.ServerGroup
 import com.mallocgfw.app.model.ServerGroupType
 import com.mallocgfw.app.model.ServerNode
 import com.mallocgfw.app.model.StreamingRouteSelection
 import com.mallocgfw.app.model.SubscriptionItem
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -204,6 +211,23 @@ class StateOpsTest {
         assertTrue(StateOps.removalEffect(apps, StateOps.removeNode(apps, "x")!!, "a") is StateOps.RemovalEffect.Reconnect)
         // A node nothing uses: the connection stays.
         assertEquals(StateOps.RemovalEffect.None, StateOps.removalEffect(apps, StateOps.removeNode(apps, "u")!!, "a"))
+    }
+
+    @Test
+    fun latencyResultsFeedTheLearnedHistory() {
+        val before = state(node("a", "g"))
+        val afterSuccess = StateOps.setNodeLatencies(before, mapOf("a" to 200), nowMs = 1_000L)
+        assertEquals(listOf(200), afterSuccess.servers.single().qualityHistory.samples.map { it.latencyMs })
+        assertEquals(200, afterSuccess.servers.single().latencyMs)
+        val afterFailure = StateOps.setNodeLatency(afterSuccess, "a", null, nowMs = 2_000L)
+        assertEquals(listOf(200, null), afterFailure.servers.single().qualityHistory.samples.map { it.latencyMs })
+        // A failure stamps the test time but leaves no latency, as before.
+        assertEquals(0, afterFailure.servers.single().latencyMs)
+        assertEquals(2_000L, afterFailure.servers.single().latencyTestedAtMs)
+        // Clearing saved results clears what auto-select learned, too.
+        val cleared = StateOps.clearTestResults(afterFailure)
+        assertEquals(NodeQualityHistory(), cleared.servers.single().qualityHistory)
+        assertEquals(0, cleared.servers.single().latencyMs)
     }
 
     @Test
@@ -617,6 +641,10 @@ class StateOpsTest {
         val oldEnglish = zh.copy(settings = zh.settings.copy(language = com.mallocgfw.app.model.AppLanguage.English, geoRoutingRegion = com.mallocgfw.app.model.AppGeoRoutingRegion.English))
         assertEquals(com.mallocgfw.app.model.AppGeoRoutingRegion.China, com.mallocgfw.app.model.AppStateStore.migrateEnglishRegion(oldEnglish).settings.geoRoutingRegion)
         assertEquals(custom, com.mallocgfw.app.model.AppStateStore.migrateEnglishRegion(custom))
+        // E2: a stored dailyAutoUpdate=false is moved to true once; true stays true.
+        val oldDailyOff = zh.copy(settings = zh.settings.copy(dailyAutoUpdate = false))
+        assertTrue(com.mallocgfw.app.model.AppStateStore.migrateDailyAutoUpdate(oldDailyOff).settings.dailyAutoUpdate)
+        assertEquals(zh, com.mallocgfw.app.model.AppStateStore.migrateDailyAutoUpdate(zh))
         assertEquals(5, StateOps.setHeartbeat(s, 7).settings.heartbeatIntervalMinutes)
     }
 
@@ -641,5 +669,138 @@ class StateOpsTest {
         assertEquals(listOf("192.168.10.0/24"), routes)
         val off = StateOps.setTailscaleEnabled(s, false).settings
         assertEquals("", off.tailscaleExitNodeId)
+    }
+
+    @Test
+    fun delayTestSettingsAcceptHttpUrlsAndClampTheTimeout() {
+        val s = state(node("a", "local"))
+        val ok = StateOps.setDelayTest(s, "https://www.google.com/generate_204", 8)
+        assertNotNull(ok)
+        assertEquals("https://www.google.com/generate_204", ok!!.settings.delayTestUrl)
+        assertEquals(8, ok.settings.delayTestTimeoutSeconds)
+        // A typo keeps the old values (fail-closed, like setDns).
+        assertNull(StateOps.setDelayTest(s, "not a url", 4))
+        assertNull(StateOps.setDelayTest(s, "ftp://example.com/x", 4))
+        assertNull(StateOps.setDelayTest(s, "", 4))
+        assertNull(StateOps.setDelayTest(s, "https://example.com/generate_204", 0))
+        assertNull(StateOps.setDelayTest(s, "https://example.com/generate_204", 16))
+        // Defaults are the old hardcoded probe values.
+        assertEquals("http://www.gstatic.com/generate_204", s.settings.delayTestUrl)
+        assertEquals(4, s.settings.delayTestTimeoutSeconds)
+    }
+
+    @Test
+    fun reorderSubscriptionsKeepsUnknownIdsAtTheEndInOrder() {
+        val s = state(node("a", "local")).copy(
+            subscriptions = listOf(
+                SubscriptionItem("s1", "One", "Subscription", 1, "刚刚", nextSync = "手动", status = "已同步", autoUpdate = true, sourceUrl = "https://one.example.com/x"),
+                SubscriptionItem("s2", "Two", "Subscription", 1, "刚刚", nextSync = "手动", status = "已同步", autoUpdate = true, sourceUrl = "https://two.example.com/x"),
+                SubscriptionItem("s3", "Three", "Subscription", 1, "刚刚", nextSync = "手动", status = "已同步", autoUpdate = true, sourceUrl = "https://three.example.com/x"),
+            ),
+        )
+        assertEquals(listOf("s3", "s1", "s2"), StateOps.reorderSubscriptions(s, listOf("s3", "s1", "s2")).subscriptions.map { it.id })
+        // Unknown ids are ignored; unlisted ones keep their relative order at the end.
+        assertEquals(listOf("s2", "s1", "s3"), StateOps.reorderSubscriptions(s, listOf("s2", "missing")).subscriptions.map { it.id })
+        assertEquals(listOf("s1", "s2", "s3"), StateOps.reorderSubscriptions(s, emptyList()).subscriptions.map { it.id })
+    }
+
+    @Test
+    fun developerModeDefaultsOffAndToggles() {
+        val s = state(node("a", "local"))
+        assertFalse(s.settings.developerMode)
+        assertTrue(StateOps.setDeveloperMode(s, true).settings.developerMode)
+        assertFalse(StateOps.setDeveloperMode(s, false).settings.developerMode)
+    }
+
+    @Test
+    fun resettingBuiltInRuleSourceRestoresFactoryDefaults() {
+        // T3-5 (2026-12-05): "restore default" on a built-in source must
+        // restore the factory definition. The old code forced enabled=true
+        // (the ad blocker ships OFF) and kept an edited name/URL. The
+        // sharpest case is the ad blocker: edited to ON with a custom URL,
+        // a reset must turn it back OFF with the factory name and URL and
+        // cleared stats — not leave it ON with the custom URL.
+        val editedAds = RuleSourceItem(
+            id = RuleSourceManager.ADS_RULE_ID,
+            name = "我的广告拦截",
+            url = "https://example.com/my-ads.list",
+            type = RuleSourceType.Surge,
+            policy = RuleTargetPolicy.Block,
+            enabled = true,
+            systemDefault = true,
+            updatedAt = "2026-12-01",
+            status = RuleSourceStatus.Ready,
+            totalRules = 1234,
+            convertedRules = 1200,
+            skippedRules = 34,
+        )
+        val s = state(node("a", "local")).copy(ruleSources = listOf(editedAds))
+        val next = StateOps.removeRuleSource(s, RuleSourceManager.ADS_RULE_ID)!!
+        val restored = next.ruleSources.single()
+        val factory = RuleSourceManager.defaultSources.first { it.id == RuleSourceManager.ADS_RULE_ID }
+        assertEquals(factory.enabled, restored.enabled)
+        assertFalse(restored.enabled)
+        assertEquals(factory.name, restored.name)
+        assertEquals(factory.url, restored.url)
+        assertEquals(factory.type, restored.type)
+        assertEquals(factory.policy, restored.policy)
+        assertEquals(0, restored.totalRules)
+        assertEquals(0, restored.convertedRules)
+        assertEquals(0, restored.skippedRules)
+        assertEquals(RuleSourceStatus.Idle, restored.status)
+        assertEquals("未更新", restored.updatedAt)
+    }
+
+    @Test
+    fun resettingEnabledBuiltInKeepsItEnabledWithFactoryUrl() {
+        // The other direction: the China-direct list ships ON. Edited to
+        // OFF with a custom URL, a reset must turn it back ON with the
+        // factory URL (and the caller re-fetches its rules, since it is
+        // enabled again).
+        val edited = RuleSourceItem(
+            id = RuleSourceManager.HOME_SITES_ID,
+            name = "我的直连",
+            url = "https://example.com/my-direct.list",
+            type = RuleSourceType.Shadowrocket,
+            policy = RuleTargetPolicy.Direct,
+            enabled = false,
+            systemDefault = true,
+            updatedAt = "2026-12-01",
+            status = RuleSourceStatus.Ready,
+            totalRules = 99,
+            convertedRules = 99,
+            skippedRules = 0,
+        )
+        val s = state(node("a", "local")).copy(ruleSources = listOf(edited))
+        val next = StateOps.removeRuleSource(s, RuleSourceManager.HOME_SITES_ID)!!
+        val restored = next.ruleSources.single()
+        val factory = RuleSourceManager.defaultSources.first { it.id == RuleSourceManager.HOME_SITES_ID }
+        assertTrue(restored.enabled)
+        assertEquals(factory.name, restored.name)
+        assertEquals(factory.url, restored.url)
+        assertEquals(0, restored.totalRules)
+    }
+
+    @Test
+    fun removingCustomRuleSourceStillDeletesIt() {
+        // A non-built-in source is still fully removed, not reset.
+        val custom = RuleSourceItem(
+            id = "rule_custom_1",
+            name = "Custom",
+            url = "https://example.com/custom.list",
+            type = RuleSourceType.Surge,
+            policy = RuleTargetPolicy.Block,
+            enabled = true,
+            systemDefault = false,
+            updatedAt = "2026-12-01",
+            status = RuleSourceStatus.Ready,
+            totalRules = 10,
+            convertedRules = 10,
+            skippedRules = 0,
+        )
+        val s = state(node("a", "local")).copy(ruleSources = listOf(custom))
+        val next = StateOps.removeRuleSource(s, "rule_custom_1")!!
+        assertTrue(next.ruleSources.isEmpty())
+        assertNull(StateOps.removeRuleSource(s, "missing"))
     }
 }

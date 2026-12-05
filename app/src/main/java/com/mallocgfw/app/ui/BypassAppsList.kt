@@ -2,19 +2,21 @@ package com.mallocgfw.app.ui
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -25,6 +27,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -80,16 +84,42 @@ internal fun LazyListScope.bypassAppItems(
             ),
             color = TextSecondary,
             fontWeight = FontWeight.SemiBold,
-            modifier = Modifier.padding(top = 4.dp),
+            modifier = Modifier.padding(top = Spacing.TightGap),
         )
     }
-    items(shown, key = { "bypass_${it.packageName}" }) { app ->
+    items(shown, key = { "bypass_${it.packageName}" }, contentType = { "bypass-app" }) { app ->
         val on = app.packageName in bypassed
-        SurfaceCard(modifier = Modifier.clickable { onToggle(app.packageName) }) {
+        // One switch control per row (2.35): the whole card is the
+        // toggleable (Role.Switch, label + state merged for TalkBack); the
+        // pill is a visual indicator only, so there is a single focusable
+        // control instead of a card-click plus a pill-click.
+        SurfaceCard(
+            // P3-B (FLIP): toggling re-sorts picked apps first — the
+            // placement spring glides the row to its new spot instead of
+            // teleporting it. Fade in/out cover search-filter changes
+            // (enter Card token, exit 60% of enter).
+            modifier = Modifier
+                .animateItem(
+                    placementSpec = motionSpring(),
+                    fadeInSpec = motionSpec(MotionDuration.Card),
+                    fadeOutSpec = motionSpec(
+                        MotionDuration.Card * MotionDuration.ExitRatioNumerator / MotionDuration.ExitRatioDenominator,
+                        MotionEasing.Exit,
+                    ),
+                )
+                .semantics(mergeDescendants = true) {}
+                .toggleable(
+                    value = on,
+                    role = Role.Switch,
+                    onValueChange = { onToggle(app.packageName) },
+                ),
+        ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = TouchTarget.Min),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.ContentPadding),
             ) {
                 PackageIcon(app.packageName)
                 Column(modifier = Modifier.weight(1f)) {
@@ -109,12 +139,20 @@ internal fun LazyListScope.bypassAppItems(
                         lineHeight = TypeScale.MetaLine,
                     )
                 }
-                TogglePill(checked = on, onClick = { onToggle(app.packageName) })
+                TogglePill(checked = on)
             }
         }
     }
     if (shown.isEmpty()) {
-        item(key = "bypass_empty") { NoteBox(text = "没有匹配到应用。") }
+        item(key = "bypass_empty") {
+            // P3-B: the empty-filter state fades in instead of popping.
+            AnimatedVisibility(
+                visible = true,
+                enter = fadeIn(animationSpec = motionSpec(MotionDuration.Card)),
+            ) {
+                NoteBox(text = "没有匹配到应用。")
+            }
+        }
     }
 }
 
@@ -132,7 +170,7 @@ internal fun PackageIcon(packageName: String?, size: androidx.compose.ui.unit.Dp
     Box(
         modifier = Modifier
             .size(size)
-            .clip(RoundedCornerShape(size * 0.27f))
+            .clip(Radius.MediumShape)
             .background(ControlSurfaceColor),
         contentAlignment = Alignment.Center,
     ) {

@@ -16,6 +16,7 @@ import com.mallocgfw.app.model.tr
 object SyncNotifications {
     private const val CHANNEL_ID = "mallocgfw_sync_updates"
     private const val NOTIFICATION_ID = 2202
+    private const val BACKUP_FAILED_NOTIFICATION_ID = 2203
 
     fun showSyncCompleted(
         context: Context,
@@ -40,6 +41,33 @@ object SyncNotifications {
             .build()
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         manager.notify(NOTIFICATION_ID, notification)
+    }
+
+    /** A failed automatic WebDAV backup: a notice, not a retry — the next day's run tries again. */
+    fun showBackupFailed(
+        context: Context,
+        detail: String,
+    ) {
+        if (!canPostNotifications(context)) return
+        ensureChannel(context)
+        val launchIntent = PendingIntent.getActivity(
+            context,
+            1,
+            Intent(context, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val summary = tr("WebDAV 自动备份失败", "WebDAV auto-backup failed", "Автобэкап WebDAV не удался") +
+            if (detail.isBlank()) "" else "：$detail"
+        val notification = Notification.Builder(context, CHANNEL_ID)
+            .setContentTitle("Hopoint")
+            .setContentText(summary)
+            .setStyle(Notification.BigTextStyle().bigText(summary))
+            .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
+            .setAutoCancel(true)
+            .setContentIntent(launchIntent)
+            .build()
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(BACKUP_FAILED_NOTIFICATION_ID, notification)
     }
 
     private fun canPostNotifications(context: Context): Boolean {

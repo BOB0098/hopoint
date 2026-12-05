@@ -1,6 +1,9 @@
 package com.mallocgfw.app.ui
 
 import android.graphics.drawable.Icon
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionScope
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -38,6 +42,7 @@ import com.mallocgfw.app.model.RuleSourceManager
 import com.mallocgfw.app.model.RuleTargetPolicy
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,11 +69,11 @@ internal fun RuleSourceSectionHeader(
     title: String,
     subtitle: String,
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
         Text(
             text = uiText(title),
-            fontSize = TypeScale.CardTitle,
-            lineHeight = TypeScale.CardTitleLine,
+            fontSize = TypeScale.SectionTitle,
+            lineHeight = TypeScale.SectionTitleLine,
             fontWeight = FontWeight.Bold,
             color = TextPrimary,
         )
@@ -83,6 +88,7 @@ internal fun RuleSourceSectionHeader(
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 internal fun RuleSourceCard(
     source: RuleSourceItem,
@@ -92,6 +98,12 @@ internal fun RuleSourceCard(
     onToggleEnabled: () -> Unit,
     onRefresh: () -> Unit,
     region: AppGeoRoutingRegion = AppGeoRoutingRegion.China,
+    // P3-A: shared-transition scopes + key prefix ("custom" / "default"),
+    // null from any other call site. See sharedElementOrSelf in
+    // MallocGfwApp.kt. The card has no icon; only the title is shared.
+    sharedTransitionScope: SharedTransitionScope? = null,
+    animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    sharedKeyPrefix: String? = null,
 ) {
     // Outside China the home-sites list is the bundled Geo data: nothing to download.
     val geoData = RuleSourceManager.usesGeoData(source, region)
@@ -101,30 +113,36 @@ internal fun RuleSourceCard(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .padding(start = 16.dp, end = 12.dp, top = 11.dp, bottom = 11.dp),
+            .heightIn(min = TouchTarget.Min)
+            .padding(start = Spacing.PageMargin, end = Spacing.Large, top = Spacing.XLarge, bottom = Spacing.XLarge),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = uiText(source.name),
                 color = TextPrimary,
-                fontSize = TypeScale.ListTitle,
-                lineHeight = TypeScale.ListTitleLine,
-                fontWeight = FontWeight.Medium,
+                fontSize = TypeScale.CardTitle,
+                lineHeight = TypeScale.CardTitleLine,
+                fontWeight = FontWeight.SemiBold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                // P3-A: shared with the detail header (key "rule-<prefix>-<id>").
+                modifier = Modifier.sharedElementOrSelf(
+                    key = sharedKeyPrefix?.let { "rule-$it-${source.id}" },
+                    sharedTransitionScope = sharedTransitionScope,
+                    animatedVisibilityScope = animatedVisibilityScope,
+                ),
             )
             if (source.systemDefault) {
                 RuleSourceManager.builtInHint(source.id, region)?.let { hint ->
                     Text(
                         text = uiText(hint.first, hint.second, hint.third),
                         color = TextSecondary,
-                        fontSize = TypeScale.Tiny,
-                        lineHeight = TypeScale.TinyLine,
+                        fontSize = TypeScale.Meta,
+                        lineHeight = TypeScale.MetaLine,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(top = 1.dp),
                     )
                 }
             }
@@ -158,11 +176,14 @@ internal fun RuleSourceCard(
                     }
                 }.joinToString(" · "),
                 color = TextSecondary,
-                fontSize = TypeScale.Tiny,
-                lineHeight = TypeScale.TinyLine,
-                maxLines = 1,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                // Two lines, not one: "走代理 · 123 条规则 · 刚刚" used to
+                // lose its tail at 360dp. Tabular digits so the rule count
+                // never jitter while a list updates.
+                style = TextStyle(fontFeatureSettings = "tnum"),
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(top = 1.dp),
             )
         }
         if ((updating || problem) && !geoData) {
@@ -177,6 +198,8 @@ internal fun RuleSourceCard(
             CompactIconAction(
                 icon = Icons.Rounded.Refresh,
                 tint = if (updating) Primary else TextSecondary,
+                // TalkBack name (was unnamed).
+                contentDescription = uiText("更新规则源", "Update rule source", "Обновить источник"),
                 onClick = onRefresh,
             )
         }
@@ -200,8 +223,11 @@ internal fun EmptyRulesCard() {
         Text(
             text = uiText("暂无自定义规则，点右下角 + 添加"),
             color = TextSecondary,
-            fontSize = TypeScale.Meta,
-            lineHeight = TypeScale.MetaLine,
+            fontSize = TypeScale.Body,
+            lineHeight = TypeScale.BodyLine,
+            fontWeight = FontWeight.Medium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }
@@ -214,9 +240,9 @@ internal fun AddRuleFab(
     androidx.compose.material3.Surface(
         shape = CircleShape,
         color = Primary,
-        shadowElevation = 6.dp,
+        shadowElevation = Elevation.Raised,
         modifier = modifier
-            .size(56.dp)
+            .size(ButtonHeight.Large)
             .clip(CircleShape)
             .clickable(onClick = onClick),
     ) {

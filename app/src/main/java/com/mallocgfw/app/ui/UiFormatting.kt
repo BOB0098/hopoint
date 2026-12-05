@@ -1,5 +1,6 @@
 package com.mallocgfw.app.ui
 
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
 import com.mallocgfw.app.model.ConnectionStatus
 import com.mallocgfw.app.model.DiagnosticStep
@@ -169,5 +170,28 @@ internal fun RuleSourceStatus.accent(): Color = when (this) {
     RuleSourceStatus.Updating -> Primary
     RuleSourceStatus.Idle, RuleSourceStatus.Disabled -> TextSecondary
     RuleSourceStatus.FetchFailed, RuleSourceStatus.ParseFailed -> Error
+}
+
+/**
+ * F3: a failed latency test in human words. The stored probe message is
+ * already localised (thrown through `tr`), so the match runs over the
+ * Chinese / English / Russian wordings the probes actually produce:
+ * Go's `dial tcp …: connect: connection refused`, `lookup …: no such
+ * host`, `context deadline exceeded`, and the localised timeout / DNS
+ * messages. Anything unrecognised falls back to plain "failed" and the
+ * detail page shows the raw message underneath.
+ */
+@Composable
+internal fun latencyFailureShortLabel(error: String?): String {
+    val text = error?.lowercase().orEmpty()
+    return when {
+        listOf("dns", "lookup", "no such host", "unknown host", "resolve host", "无法解析", "разрешить", "неизвестный хост")
+            .any { it in text } -> uiText("DNS 失败", "DNS failed", "Ошибка DNS")
+        listOf("timeout", "timed out", "deadline exceeded", "没有响应", "не ответил", "истек")
+            .any { it in text } -> uiText("超时", "Timed out", "Тайм-аут")
+        listOf("refused", "reset", "handshake", "tls", "ssl", "certificate", "被拒绝", "握手", "证书", "отклон")
+            .any { it in text } -> uiText("握手被拒", "Refused", "Отклонено")
+        else -> uiText("失败", "Failed", "Ошибка")
+    }
 }
 

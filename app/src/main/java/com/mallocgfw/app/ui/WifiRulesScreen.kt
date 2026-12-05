@@ -15,6 +15,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,9 +25,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,16 +37,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import com.mallocgfw.app.ui.theme.Error
-import com.mallocgfw.app.ui.theme.Primary
-import com.mallocgfw.app.ui.theme.SurfaceLow
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
 import com.mallocgfw.app.wifi.WifiAccess
@@ -84,7 +86,7 @@ internal fun WifiRulesScreen(
     var config by remember { mutableStateOf(WifiRules.load(context)) }
     // Bumped on resume (back from system settings) and every few seconds: permissions and the Wi-Fi change outside the app.
     var tick by remember { mutableIntStateOf(0) }
-    var showManualDialog by remember { mutableStateOf(false) }
+    var showManualDialog by rememberSaveable { mutableStateOf(false) }
 
     LifecycleResumeEffect(Unit) {
         tick++
@@ -131,7 +133,7 @@ internal fun WifiRulesScreen(
             .fillMaxSize()
             .padding(padding),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
         item {
             AppTopBar(title = uiText("按 Wi-Fi 自动切换", "Auto by Wi-Fi", "Авто по Wi-Fi"), onBack = onBack)
@@ -146,7 +148,7 @@ internal fun WifiRulesScreen(
                 color = TextSecondary,
                 fontSize = TypeScale.Body,
                 lineHeight = TypeScale.BodyLine,
-                modifier = Modifier.padding(horizontal = 4.dp),
+                modifier = Modifier.padding(horizontal = Spacing.XSmall),
             )
         }
         item {
@@ -158,7 +160,7 @@ internal fun WifiRulesScreen(
                     onToggle = { if (config.enabled) change { it.copy(enabled = false) } else turnOn() },
                 )
                 status.lastEvent?.takeIf { config.enabled }?.let { event ->
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(Spacing.Large))
                     Text(
                         uiText("最近：$event", "Last: $event", "Последнее: $event"),
                         color = TextSecondary,
@@ -181,7 +183,7 @@ internal fun WifiRulesScreen(
                     )
                 }
                 config.homeNetworks.forEachIndexed { index, name ->
-                    if (index > 0) Spacer(Modifier.height(12.dp))
+                    if (index > 0) Spacer(Modifier.height(Spacing.Large))
                     SettingActionRow(
                         title = name,
                         subtitle = if (name == currentWifi) {
@@ -193,8 +195,8 @@ internal fun WifiRulesScreen(
                         onAction = { change { config -> config.copy(homeNetworks = config.homeNetworks - name) } },
                     )
                 }
-                Spacer(Modifier.height(14.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Spacer(Modifier.height(Spacing.Large))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium), verticalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
                     val canAddCurrent = currentWifi != null && currentWifi !in config.homeNetworks &&
                         config.homeNetworks.size < WifiRules.MAX_NETWORKS
                     if (canAddCurrent) {
@@ -209,7 +211,7 @@ internal fun WifiRulesScreen(
                     ModeChip(text = uiText("手动输入", "Type a name", "Ввести имя"), selected = false) { showManualDialog = true }
                 }
                 if (currentWifi == null && !access.location) {
-                    Spacer(Modifier.height(10.dp))
+                    Spacer(Modifier.height(Spacing.Large))
                     Text(
                         uiText(
                             "读不到当前 Wi-Fi 名称：Android 只把 Wi-Fi 名称告诉有位置权限的应用。",
@@ -237,7 +239,7 @@ internal fun WifiRulesScreen(
                     onAction = { requestLocation(locationLauncher) },
                 )
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(Spacing.Large))
                     SettingActionRow(
                         title = uiText("后台读取（始终允许）", "In the background (Allow all the time)", "В фоне («Разрешить всегда»)"),
                         subtitle = if (access.background) {
@@ -250,7 +252,7 @@ internal fun WifiRulesScreen(
                         onAction = { backgroundLauncher.launch(Manifest.permission.ACCESS_BACKGROUND_LOCATION) },
                     )
                 }
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 SettingActionRow(
                     title = uiText("系统定位", "Location", "Геолокация"),
                     subtitle = if (access.locationOn) {
@@ -262,7 +264,7 @@ internal fun WifiRulesScreen(
                     actionEnabled = !access.locationOn,
                     onAction = { openSettings(context, Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS)) },
                 )
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 SettingActionRow(
                     title = uiText("电池优化（不受限制）", "Battery (Unrestricted)", "Батарея (без ограничений)"),
                     subtitle = if (access.battery) {
@@ -360,7 +362,7 @@ private fun ManualWifiDialog(
     onDismiss: () -> Unit,
     onAdd: (String) -> Unit,
 ) {
-    var name by remember { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf("") }
     val cleaned = WifiRules.cleanSsid(name)
     ChoiceDialogFrame(
         icon = Icons.Rounded.Wifi,
@@ -386,21 +388,17 @@ private fun ManualWifiDialog(
                 label = { CompactInputLabel(uiText("Wi-Fi 名称", "Wi-Fi name", "Имя сети")) },
                 isError = cleaned != null && cleaned in existing,
                 shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = SurfaceLow,
-                    unfocusedContainerColor = SurfaceLow,
-                    errorContainerColor = SurfaceLow,
-                    focusedBorderColor = Primary.copy(alpha = 0.4f),
-                    unfocusedBorderColor = Color.Transparent,
-                    errorBorderColor = Error.copy(alpha = 0.6f),
-                    cursorColor = Primary,
-                    focusedTextColor = TextPrimary,
-                    unfocusedTextColor = TextPrimary,
-                ),
+                colors = ruleFieldColors(),
             )
             if (cleaned != null && cleaned in existing) {
-                Spacer(Modifier.height(6.dp))
-                Text(uiText("已经在列表里了。", "Already in the list.", "Уже в списке."), color = Error, fontSize = TypeScale.Meta)
+                Spacer(Modifier.height(Spacing.Small))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.XSmall),
+                ) {
+                    Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = Error, modifier = Modifier.size(IconSize.Small))
+                    Text(uiText("已经在列表里了。", "Already in the list.", "Уже в списке."), color = Error, fontSize = TypeScale.Meta)
+                }
             }
         }
     }

@@ -76,6 +76,16 @@ object LocalProxyRuntime {
         current = null
     }
 
+    /**
+     * Makes [allocation] the active one again (same ports and credentials).
+     * A failed start clears the allocation; a fallback retry with the same
+     * allocation must re-register it, or the running core's local proxy
+     * would be invisible to ResourceFetchClient and the latency probes.
+     */
+    fun restore(allocation: LocalProxyAllocation) {
+        current = allocation
+    }
+
     internal fun newAllocation(portPicker: (count: Int, excluded: List<Int>) -> List<Int>): LocalProxyAllocation {
         val count = 2
         val ports = portPicker(count, RESERVED_PORTS)

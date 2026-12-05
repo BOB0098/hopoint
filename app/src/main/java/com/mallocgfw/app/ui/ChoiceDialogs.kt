@@ -1,8 +1,10 @@
 package com.mallocgfw.app.ui
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,8 +24,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
-import com.mallocgfw.app.model.normalizedAppVpnMtu
-import com.mallocgfw.app.model.AppVpnMtuOptions
+import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Wifi
@@ -36,35 +37,49 @@ import com.mallocgfw.app.R
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.rounded.ToggleOn
-import com.mallocgfw.app.model.AppLogLevel
 import com.mallocgfw.app.model.AppLanguage
+import com.mallocgfw.app.model.DelayTestTimeoutOptionsSeconds
+import com.mallocgfw.app.model.DelayTestUrlPresets
+import com.mallocgfw.app.model.SpeedTestServers
 import androidx.compose.material.icons.rounded.Translate
-import androidx.compose.material.icons.rounded.BugReport
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuBox
+import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import com.mallocgfw.app.sync.isValidWebDavServerUrl
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -74,10 +89,13 @@ import com.mallocgfw.app.model.DnsInput
 import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.IsLightTheme
 import com.mallocgfw.app.ui.theme.Primary
+import com.mallocgfw.app.ui.theme.PrimaryStrong
 import com.mallocgfw.app.ui.theme.SurfaceHigh
 import com.mallocgfw.app.ui.theme.SurfaceLow
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /** Frame shared by the settings choice dialogs: icon header, content, note, Cancel / Save. */
 @Composable
@@ -92,27 +110,109 @@ internal fun ChoiceDialogFrame(
     saveText: String? = null,
     /** Null: a single full-width primary button. */
     dismissText: String? = "",
+    /** Fill of the save button: [PrimaryStrong] normally, [Error] for destructive saves. */
+    saveContainerColor: Color = PrimaryStrong,
+    /**
+     * What the Cancel button does, when it must differ from [onDismiss]
+     * (e.g. the MCP approval dialog, where backing out of the dialog is not
+     * the same as denying). Defaults to [onDismiss].
+     */
+    onDismissButton: (() -> Unit)? = null,
+    /**
+     * F7 (Hiddify HISTORY.md v5.9.9): long-press the header title to open
+     * the related settings. Null = no long-press (every existing caller).
+     * The header row merges its title + subtitle into one TalkBack node
+     * when this is set, so the long-press is announced on the title.
+     */
+    onTitleLongClick: (() -> Unit)? = null,
+    titleLongClickLabel: String? = null,
     content: @Composable () -> Unit,
 ) {
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+    // P3-C: one motion language for every dialog built on this frame
+    // (all ChoiceDialogs, ConfirmDeleteDialog and
+    // the AutoSelect pickers). Enter: fade + scale 0.97 -> 1 over
+    // MotionDuration.Sheet with MotionEasing.Enter; exit: the same path
+    // back over ~60% of the enter with MotionEasing.Exit. Both specs go
+    // through motionSpec, so reduced motion collapses them to instant.
+    // The exit runs before the callback fires — the frame stays mounted
+    // for the ~210ms exit, mirroring OptionSheet's hide-then-report
+    // close() — so a dismiss/save tapped twice, or back pressed
+    // mid-exit, only ever fires its callback once. If the host removes
+    // the dialog from outside (not through these callbacks) there is no
+    // exit animation: the Dialog is unmounted, not dismissed.
+    // Back and outside-tap already dismiss through Dialog's
+    // onDismissRequest (DialogProperties defaults); focus return is the
+    // platform Dialog window's own restoration, no manual plumbing.
+    val reducedMotion = isReducedMotion()
+    val dialogExitMs =
+        MotionDuration.Sheet * MotionDuration.ExitRatioNumerator / MotionDuration.ExitRatioDenominator
+    val dialogEnterSpec = motionSpec<Float>(MotionDuration.Sheet, MotionEasing.Enter)
+    val dialogExitSpec = motionSpec<Float>(dialogExitMs, MotionEasing.Exit)
+    var dialogVisible by remember { mutableStateOf(false) }
+    var dialogExiting by remember { mutableStateOf(false) }
+    val dialogScope = rememberCoroutineScope()
+    val dialogAlpha by animateFloatAsState(
+        targetValue = if (dialogVisible) 1f else 0f,
+        animationSpec = if (dialogVisible) dialogEnterSpec else dialogExitSpec,
+        label = "dialog-alpha",
+    )
+    val dialogScale by animateFloatAsState(
+        targetValue = if (dialogVisible) 1f else 0.97f,
+        animationSpec = if (dialogVisible) dialogEnterSpec else dialogExitSpec,
+        label = "dialog-scale",
+    )
+    LaunchedEffect(Unit) { dialogVisible = true }
+    fun exitThen(action: () -> Unit) {
+        if (dialogExiting) return
+        dialogExiting = true
+        dialogVisible = false
+        if (reducedMotion) {
+            action()
+        } else {
+            dialogScope.launch {
+                delay(dialogExitMs.toLong())
+                action()
+            }
+        }
+    }
+    Dialog(onDismissRequest = { exitThen(onDismiss) }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .imePadding(),
-            shape = RoundedCornerShape(28.dp),
+                .padding(horizontal = Spacing.XXLarge)
+                .imePadding()
+                .graphicsLayer {
+                    alpha = dialogAlpha
+                    scaleX = dialogScale
+                    scaleY = dialogScale
+                },
+            shape = Radius.XXLargeShape,
             color = SurfaceHigh,
         ) {
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
-                    .padding(start = 20.dp, end = 20.dp, top = 22.dp, bottom = 18.dp),
+                    .padding(start = Spacing.XXLarge, end = Spacing.XXLarge, top = Spacing.XLarge, bottom = Spacing.XXLarge),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = if (onTitleLongClick != null) {
+                        Modifier
+                            .semantics(mergeDescendants = true) {}
+                            .combinedClickable(
+                                onClick = {},
+                                onLongClick = onTitleLongClick,
+                                onLongClickLabel = titleLongClickLabel,
+                            )
+                    } else {
+                        Modifier
+                    },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
+                ) {
                     Box(
                         modifier = Modifier
                             .size(44.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(Radius.MediumShape)
                             .background(Primary.copy(alpha = if (IsLightTheme) 0.12f else 0.20f)),
                         contentAlignment = Alignment.Center,
                     ) {
@@ -127,25 +227,28 @@ internal fun ChoiceDialogFrame(
                 content()
                 if (note != null) {
                     Spacer(modifier = Modifier.height(14.dp))
-                    Text(note, color = TextSecondary, fontSize = TypeScale.Tiny, lineHeight = TypeScale.TinyLine, modifier = Modifier.padding(start = 4.dp))
+                    Text(note, color = TextSecondary, fontSize = TypeScale.Tiny, lineHeight = TypeScale.TinyLine, modifier = Modifier.padding(start = Spacing.XSmall))
                 }
                 Spacer(modifier = Modifier.height(14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                     if (dismissText != null) {
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(46.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                // (a11y) min-height, not fixed height: at
+                                // large system font scale the label grows
+                                // past 48dp and a fixed height clips it.
+                                .heightIn(min = ButtonHeight.Medium)
+                                .clip(Radius.MediumShape)
                                 .background(SurfaceLow)
-                                .clickable(onClick = onDismiss),
+                                .clickable(onClick = { exitThen(onDismissButton ?: onDismiss) }),
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(dismissText.ifEmpty { uiText("取消") }, color = TextPrimary, fontSize = TypeScale.Body, fontWeight = FontWeight.SemiBold)
                         }
                     }
                     Box(modifier = Modifier.weight(1f)) {
-                        CompactPrimaryActionButton(text = saveText ?: uiText("保存"), enabled = canSave, onClick = onSave, modifier = Modifier.fillMaxWidth())
+                        CompactPrimaryActionButton(text = saveText ?: uiText("保存"), enabled = canSave, onClick = { exitThen(onSave) }, modifier = Modifier.fillMaxWidth(), containerColor = saveContainerColor)
                     }
                 }
             }
@@ -162,8 +265,10 @@ internal fun DnsSettingsDialog(
     onDismiss: () -> Unit,
     onConfirm: (AppDnsMode, String) -> Unit,
 ) {
-    var mode by remember(initialMode) { mutableStateOf(initialMode) }
-    var custom by remember(initialCustomDns) { mutableStateOf(initialCustomDns) }
+    var modeName by rememberSaveable(initialMode) { mutableStateOf(initialMode.name) }
+    // Enums are not Bundle-saveable by default; the name is, and restores the value.
+    val mode = runCatching { AppDnsMode.valueOf(modeName) }.getOrElse { AppDnsMode.System }
+    var custom by rememberSaveable(initialCustomDns) { mutableStateOf(initialCustomDns) }
     val customValid = DnsInput.isValid(custom)
     val canSave = mode != AppDnsMode.Custom || customValid
 
@@ -183,14 +288,14 @@ internal fun DnsSettingsDialog(
                         badge = uiText("推荐", "Recommended", "Рекомендуется"),
                         subtitle = uiText("跟随手机当前 Wi-Fi 或移动网络的 DNS。", "Uses the DNS of the current Wi-Fi or mobile network.", "DNS текущей сети Wi-Fi или мобильной сети."),
                         selected = mode == AppDnsMode.System,
-                        onClick = { mode = AppDnsMode.System },
+                        onClick = { modeName = AppDnsMode.System.name },
                     )
                     ChoiceOptionCard(
                         icon = Icons.Rounded.Public,
                         title = "Cloudflare 1.1.1.1",
                         subtitle = uiText("经代理查询，避开本地网络的 DNS 污染。", "Queried through the proxy, away from local DNS tampering.", "Запросы через прокси, без подмены DNS в локальной сети."),
                         selected = mode == AppDnsMode.Remote,
-                        onClick = { mode = AppDnsMode.Remote },
+                        onClick = { modeName = AppDnsMode.Remote.name },
                     )
                     ChoiceOptionCard(
                         icon = Icons.Rounded.Edit,
@@ -201,7 +306,7 @@ internal fun DnsSettingsDialog(
                             uiText("上次填写：$custom", "Last used: $custom", "Ранее: $custom")
                         },
                         selected = mode == AppDnsMode.Custom,
-                        onClick = { mode = AppDnsMode.Custom },
+                        onClick = { modeName = AppDnsMode.Custom.name },
                     )
                 }
 
@@ -270,7 +375,7 @@ internal fun DnsSettingsDialog(
                         color = if ((custom.isNotBlank() && !customValid) || unreachableDoq) Error else TextSecondary,
                         fontSize = TypeScale.Meta,
                         lineHeight = TypeScale.MetaLine,
-                        modifier = Modifier.padding(top = 6.dp, start = 4.dp),
+                        modifier = Modifier.padding(top = Spacing.Small, start = Spacing.XSmall),
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     DnsPresetRow(DnsInput.presets, custom) { custom = it }
@@ -279,11 +384,171 @@ internal fun DnsSettingsDialog(
                         color = TextSecondary,
                         fontSize = TypeScale.Meta,
                         lineHeight = TypeScale.MetaLine,
-                        modifier = Modifier.padding(top = 10.dp, bottom = 8.dp, start = 4.dp),
+                        modifier = Modifier.padding(top = 10.dp, bottom = Spacing.Medium, start = Spacing.XSmall),
                     )
                     DnsPresetRow(DnsInput.encryptedPresets, custom) { custom = it }
                 }
 
+    }
+}
+
+/** G2: sentinel for the "Custom…" item in the delay-test URL preset dropdown (not a URL). */
+private const val DELAY_TEST_URL_CUSTOM = "__custom__"
+
+/** Delay (latency) test settings (a8, FlClash general delayTestTimeout + per-group testUrl): probe address + per-request timeout. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun DelayTestSettingsDialog(
+    initialUrl: String,
+    initialTimeoutSeconds: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (String, Int) -> Unit,
+) {
+    var url by rememberSaveable(initialUrl) { mutableStateOf(initialUrl) }
+    var timeoutSeconds by rememberSaveable(initialTimeoutSeconds) { mutableStateOf(initialTimeoutSeconds) }
+    // G2 (Hiddify connection-test-url): a preset dropdown + a Custom item
+    // instead of a bare text field. The saved URL decides the initial
+    // pick: a preset URL selects itself, anything else opens on Custom
+    // with the text field showing the saved value.
+    var preset by rememberSaveable(initialUrl) {
+        mutableStateOf(initialUrl.trim().let { if (it in DelayTestUrlPresets) it else DELAY_TEST_URL_CUSTOM })
+    }
+    var presetMenuExpanded by rememberSaveable { mutableStateOf(false) }
+    val urlValid = SpeedTestServers.isValidCustomUrl(url)
+    val canSave = urlValid
+
+    ChoiceDialogFrame(
+        icon = Icons.Rounded.Speed,
+        title = uiText("延迟测速", "Latency test", "Проверка задержки"),
+        subtitle = uiText("测节点延迟用的地址与超时。", "The address and timeout used to test node latency.", "Адрес и тайм-аут для проверки задержки узлов."),
+        note = uiText("地址要是能返回 204 的轻量地址；超时越短测得越快，但慢节点更容易被判失败。", "The address should be a light one that answers 204; a shorter timeout tests faster, but slow nodes fail more often.", "Адрес должен быть лёгким и отвечать 204; чем короче тайм-аут, тем быстрее проверка, но медленные узлы чаще признаются недоступными."),
+        canSave = canSave,
+        onDismiss = onDismiss,
+        onSave = { onConfirm(url.trim(), timeoutSeconds) },
+    ) {
+        ExposedDropdownMenuBox(
+            expanded = presetMenuExpanded,
+            onExpandedChange = { presetMenuExpanded = it },
+        ) {
+            OutlinedTextField(
+                value = if (preset == DELAY_TEST_URL_CUSTOM) {
+                    uiText("自定义地址", "Custom URL", "Свой адрес")
+                } else {
+                    preset
+                },
+                onValueChange = {},
+                readOnly = true,
+                modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
+                singleLine = true,
+                textStyle = compactInputTextStyle(),
+                label = { CompactInputLabel(uiText("测速地址", "Test URL", "Адрес проверки")) },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = presetMenuExpanded) },
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = SurfaceLow,
+                    unfocusedContainerColor = SurfaceLow,
+                    errorContainerColor = SurfaceLow,
+                    focusedBorderColor = Primary.copy(alpha = 0.4f),
+                    unfocusedBorderColor = Color.Transparent,
+                    errorBorderColor = Error.copy(alpha = 0.6f),
+                    cursorColor = Primary,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                ),
+            )
+            DropdownMenu(
+                expanded = presetMenuExpanded,
+                onDismissRequest = { presetMenuExpanded = false },
+            ) {
+                DelayTestUrlPresets.forEach { presetUrl ->
+                    DropdownMenuItem(
+                        text = {
+                            Text(
+                                text = presetUrl,
+                                color = TextPrimary,
+                                fontSize = TypeScale.Meta,
+                                lineHeight = TypeScale.MetaLine,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        },
+                        onClick = {
+                            preset = presetUrl
+                            url = presetUrl
+                            presetMenuExpanded = false
+                        },
+                    )
+                }
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = uiText("自定义…", "Custom…", "Свой…"),
+                            color = TextPrimary,
+                            fontSize = TypeScale.Meta,
+                            lineHeight = TypeScale.MetaLine,
+                        )
+                    },
+                    onClick = {
+                        preset = DELAY_TEST_URL_CUSTOM
+                        presetMenuExpanded = false
+                    },
+                )
+            }
+        }
+        if (preset == DELAY_TEST_URL_CUSTOM) {
+            Spacer(modifier = Modifier.height(14.dp))
+            OutlinedTextField(
+                value = url,
+                onValueChange = { url = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                textStyle = compactInputTextStyle(),
+                label = { CompactInputLabel(uiText("自定义测速地址", "Custom test URL", "Свой адрес проверки")) },
+                placeholder = { CompactInputPlaceholder("http://www.gstatic.com/generate_204") },
+                isError = url.isNotBlank() && !urlValid,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                shape = RoundedCornerShape(14.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = SurfaceLow,
+                    unfocusedContainerColor = SurfaceLow,
+                    errorContainerColor = SurfaceLow,
+                    focusedBorderColor = Primary.copy(alpha = 0.4f),
+                    unfocusedBorderColor = Color.Transparent,
+                    errorBorderColor = Error.copy(alpha = 0.6f),
+                    cursorColor = Primary,
+                    focusedTextColor = TextPrimary,
+                    unfocusedTextColor = TextPrimary,
+                ),
+            )
+            if (url.isNotBlank() && !urlValid) {
+                Text(
+                    text = uiText("请输入 http:// 或 https:// 开头的地址。", "Enter an address starting with http:// or https://.", "Введите адрес, начинающийся с http:// или https://."),
+                    color = Error,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                    modifier = Modifier.padding(top = Spacing.Small, start = Spacing.XSmall),
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+            text = uiText("超时", "Timeout", "Тайм-аут"),
+            color = TextSecondary,
+            fontSize = TypeScale.Meta,
+            lineHeight = TypeScale.MetaLine,
+            modifier = Modifier.padding(bottom = Spacing.Medium, start = Spacing.XSmall),
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
+            verticalArrangement = Arrangement.spacedBy(Spacing.Medium),
+        ) {
+            DelayTestTimeoutOptionsSeconds.forEach { seconds ->
+                ModeChip(
+                    text = uiText("$seconds 秒", "$seconds s", "$seconds с"),
+                    selected = timeoutSeconds == seconds,
+                ) { timeoutSeconds = seconds }
+            }
+        }
     }
 }
 
@@ -301,17 +566,19 @@ private const val ADDRESS_ONLY_DNS_NOTE_RU =
 private fun DnsPresetRow(presets: List<DnsInput.Preset>, current: String, onPick: (String) -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
     ) {
         presets.forEach { preset ->
             val selected = current.trim() == preset.address
             Column(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(Radius.MediumShape)
                     .background(if (selected) Primary.copy(alpha = 0.18f) else SurfaceLow)
-                    .border(1.dp, if (selected) Primary.copy(alpha = 0.6f) else Color.Transparent, RoundedCornerShape(14.dp))
+                    .border(1.dp, if (selected) Primary.copy(alpha = 0.6f) else Color.Transparent, Radius.MediumShape)
+                    .heightIn(min = TouchTarget.Min)
                     .clickable { onPick(preset.address) }
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = Spacing.Large, vertical = Spacing.Medium),
+                verticalArrangement = Arrangement.Center,
             ) {
                 Text(uiText(preset.name), color = if (selected) Primary else TextPrimary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine, fontWeight = FontWeight.SemiBold)
                 Text(preset.address.removePrefix("https://").removeSuffix("/dns-query"), color = TextSecondary, fontSize = TypeScale.Tiny, lineHeight = TypeScale.TinyLine)
@@ -327,7 +594,8 @@ internal fun LanguageDialog(
     onDismiss: () -> Unit,
     onConfirm: (AppLanguage) -> Unit,
 ) {
-    var pending by remember(selected) { mutableStateOf(selected) }
+    var pendingName by rememberSaveable(selected) { mutableStateOf(selected.name) }
+    val pending = runCatching { AppLanguage.valueOf(pendingName) }.getOrElse { selected }
     ChoiceDialogFrame(
         icon = Icons.Rounded.Translate,
         title = uiText("界面语言", "Display language", "Язык интерфейса"),
@@ -349,7 +617,7 @@ internal fun LanguageDialog(
                         AppLanguage.Russian -> uiText("俄语", "Russian", "Русский")
                     },
                     selected = pending == language,
-                    onClick = { pending = language },
+                    onClick = { pendingName = language.name },
                 )
             }
         }
@@ -363,63 +631,6 @@ internal fun languageNativeName(language: AppLanguage): String = when (language)
     AppLanguage.Chinese -> "中文"
     AppLanguage.English -> "English"
     AppLanguage.Russian -> "Русский"
-}
-
-@Composable
-internal fun LogLevelDialog(
-    selected: AppLogLevel,
-    onDismiss: () -> Unit,
-    onConfirm: (AppLogLevel) -> Unit,
-) {
-    var pending by remember(selected) { mutableStateOf(selected) }
-    ChoiceDialogFrame(
-        icon = Icons.Rounded.Description,
-        title = uiText("日志级别", "Log level", "Уровень журналов"),
-        subtitle = uiText("决定内核日志记多详细。平时用“警告”就够了。", "How much detail the core logs. Warning is enough for everyday use.", "Насколько подробно ядро ведёт журнал. Для обычного использования хватит «Предупреждений»."),
-        note = uiText(
-            "下次连接时生效。日志只保存在本机，可在“查看”里浏览。访问日志（连接过的网站）只在“信息”和“调试”级别记录，调回“警告”或“错误”后会在下次连接时清除。",
-            "Applies from the next connection. Logs stay on this phone; open them with View. The access log (sites connected to) is only kept at Info and Debug, and is cleared on the next connection after switching back to Warning or Error.",
-            "Применится при следующем подключении. Журналы хранятся только на телефоне, откройте их через «Просмотр». Журнал доступа (посещённые сайты) ведётся только на уровнях «Информация» и «Отладка» и очищается при следующем подключении после возврата к «Предупреждениям» или «Ошибкам».",
-        ),
-        canSave = true,
-        onDismiss = onDismiss,
-        onSave = { onConfirm(pending) },
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            AppLogLevel.entries.forEach { level ->
-                val (icon, title, hint) = when (level) {
-                    AppLogLevel.Error -> Triple(
-                        Icons.Rounded.ErrorOutline,
-                        uiText("错误", "Error", "Ошибки"),
-                        uiText("只记录出错信息，日志最少。", "Only errors; the smallest log.", "Только ошибки, самый короткий журнал."),
-                    )
-                    AppLogLevel.Warning -> Triple(
-                        Icons.Rounded.WarningAmber,
-                        uiText("警告", "Warning", "Предупреждения"),
-                        uiText("错误加上值得注意的情况，日常使用推荐。", "Errors plus things worth noticing; best for everyday use.", "Ошибки и важные события; для повседневного использования."),
-                    )
-                    AppLogLevel.Info -> Triple(
-                        Icons.Rounded.Info,
-                        uiText("信息", "Info", "Информация"),
-                        uiText("记录更多运行过程，排查连不上、分流不对时用。", "More about what the core does; for connection or routing problems.", "Больше подробностей о работе ядра; для поиска проблем с подключением или маршрутизацией."),
-                    )
-                    AppLogLevel.Debug -> Triple(
-                        Icons.Rounded.BugReport,
-                        uiText("调试", "Debug", "Отладка"),
-                        uiText("记录全部细节，日志增长很快，查完问题记得调回来。", "Every detail; the log grows fast, so switch back when done.", "Все подробности; журнал растёт быстро, верните уровень после проверки."),
-                    )
-                }
-                ChoiceOptionCard(
-                    icon = icon,
-                    title = "$title · ${level.wireValue}",
-                    badge = if (level == AppLogLevel.Warning) uiText("推荐", "Recommended", "Рекомендуется") else null,
-                    subtitle = hint,
-                    selected = pending == level,
-                    onClick = { pending = level },
-                )
-            }
-        }
-    }
 }
 
 /**
@@ -485,18 +696,18 @@ internal fun QuickTileDialog(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(20.dp))
+                .clip(Radius.XLargeShape)
                 .background(SurfaceLow)
                 .padding(vertical = 18.dp),
             contentAlignment = Alignment.Center,
         ) {
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(50))
+                    .clip(CircleShape)
                     .background(Primary)
-                    .padding(start = 16.dp, end = 26.dp, top = 12.dp, bottom = 12.dp),
+                    .padding(start = Spacing.XLarge, end = 26.dp, top = Spacing.Large, bottom = Spacing.Large),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
             ) {
                 Icon(painterResource(R.drawable.ic_vpn_tile), contentDescription = null, tint = AccentContentColor, modifier = Modifier.size(26.dp))
                 Column {
@@ -537,123 +748,6 @@ internal fun QuickTileDialog(
     }
 }
 
-/** Fallback check interval: three explained cards. */
-@Composable
-internal fun HeartbeatIntervalDialog(
-    selectedMinutes: Int,
-    onDismiss: () -> Unit,
-    onConfirm: (Int) -> Unit,
-) {
-    var pending by remember(selectedMinutes) {
-        mutableStateOf(selectedMinutes.takeIf { it in HeartbeatIntervalOptionsMinutes } ?: 5)
-    }
-    ChoiceDialogFrame(
-        icon = Icons.Rounded.MonitorHeart,
-        title = uiText("备用节点心跳", "Fallback check", "Проверка резервного узла"),
-        subtitle = uiText(
-            "连接后定时检测当前节点，连续 3 次失败就自动换到它的备用节点。",
-            "While connected, the node is checked regularly; after 3 failures in a row the app switches to its fallback.",
-            "Во время подключения узел регулярно проверяется; после 3 неудач подряд приложение переключается на резервный.",
-        ),
-        note = uiText(
-            "只对设置了备用节点的线路生效（在节点详情里设置）。下一次检测起生效，不用重连。",
-            "Only for nodes with a fallback (set in node details). Applies from the next check; no reconnect needed.",
-            "Только для узлов с резервным (задаётся в деталях узла). Применится со следующей проверки, переподключение не нужно.",
-        ),
-        canSave = true,
-        onDismiss = onDismiss,
-        onSave = { onConfirm(pending) },
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            HeartbeatIntervalOptionsMinutes.forEach { minutes ->
-                val (icon, hint) = when (minutes) {
-                    2 -> Icons.Rounded.Bolt to uiText(
-                        "发现断线最快，最多约 6 分钟切换；检测更频繁，稍费电。",
-                        "Spots outages fastest (switches within about 6 min); checks more often, uses a bit more battery.",
-                        "Быстрее всего замечает сбои (переключение примерно за 6 мин); чаще проверяет, чуть больше расход батареи.",
-                    )
-                    5 -> Icons.Rounded.Schedule to uiText(
-                        "兼顾速度和耗电，最多约 15 分钟切换。",
-                        "Balances speed and battery; switches within about 15 min.",
-                        "Баланс скорости и батареи; переключение примерно за 15 мин.",
-                    )
-                    else -> Icons.Rounded.BatterySaver to uiText(
-                        "最省电，但最多约 30 分钟才会切换。",
-                        "Easiest on the battery, but switching can take about 30 min.",
-                        "Экономнее всего, но переключение может занять около 30 мин.",
-                    )
-                }
-                ChoiceOptionCard(
-                    icon = icon,
-                    title = uiText("每 $minutes 分钟", "Every $minutes min", "Каждые $minutes мин"),
-                    badge = if (minutes == 5) uiText("推荐", "Recommended", "Рекомендуется") else null,
-                    subtitle = hint,
-                    selected = pending == minutes,
-                    onClick = { pending = minutes },
-                )
-            }
-        }
-    }
-}
-
-/** VPN MTU: four explained cards. */
-@Composable
-internal fun VpnMtuDialog(
-    selectedMtu: Int,
-    onDismiss: () -> Unit,
-    onConfirm: (Int) -> Unit,
-) {
-    var pending by remember(selectedMtu) { mutableStateOf(normalizedAppVpnMtu(selectedMtu)) }
-    ChoiceDialogFrame(
-        icon = Icons.Rounded.SettingsEthernet,
-        title = "VPN MTU",
-        subtitle = uiText(
-            "每个数据包的最大大小。不清楚就选 1400；网页加载到一半卡住、下载停住时可以调低。",
-            "The largest packet size. Keep 1400 if unsure; lower it if pages stall half-loaded or downloads stop.",
-            "Максимальный размер пакета. Если не уверены, оставьте 1400; уменьшите, если страницы зависают на полпути или загрузки останавливаются.",
-        ),
-        note = uiText("连接中保存会自动重连 VPN 生效。", "Saving while connected reconnects the VPN to apply it.", "При сохранении во время подключения VPN переподключится."),
-        canSave = true,
-        onDismiss = onDismiss,
-        onSave = { onConfirm(pending) },
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            AppVpnMtuOptions.forEach { mtu ->
-                val (icon, title, hint) = when (mtu) {
-                    1400 -> Triple(
-                        Icons.Rounded.Smartphone,
-                        uiText("1400 · 最稳", "1400 · Steadiest", "1400 · Надёжнее всего"),
-                        uiText("移动网络、PPPoE 宽带、Hysteria2 / QUIC 节点，或不确定时用。", "Mobile data, PPPoE broadband, Hysteria2 / QUIC nodes, or when unsure.", "Мобильная сеть, PPPoE, узлы Hysteria2 / QUIC или если не уверены."),
-                    )
-                    1420 -> Triple(
-                        Icons.Rounded.Wifi,
-                        uiText("1420 · 稳妥", "1420 · Safe", "1420 · Безопасно"),
-                        uiText("普通宽带，偶尔出现网页加载一半或下载停住时用。", "Regular broadband that sometimes leaves pages half-loaded or downloads stuck.", "Обычный интернет, когда иногда зависают страницы или загрузки."),
-                    )
-                    1460 -> Triple(
-                        Icons.Rounded.Speed,
-                        uiText("1460 · 偏性能", "1460 · Faster", "1460 · Быстрее"),
-                        uiText("网络稳定、没有卡顿时，可以稍微提升吞吐。", "Stable networks with no stalls; slightly better throughput.", "Стабильная сеть без зависаний; немного выше скорость."),
-                    )
-                    else -> Triple(
-                        Icons.Rounded.Lan,
-                        uiText("1500 · 最大", "1500 · Maximum", "1500 · Максимум"),
-                        uiText("只建议在直连宽带、局域网，或确认线路支持 1500 时用。", "Only for direct broadband, LAN, or links known to carry 1500.", "Только для прямого подключения, локальной сети или линий с поддержкой 1500."),
-                    )
-                }
-                ChoiceOptionCard(
-                    icon = icon,
-                    title = title,
-                    badge = if (mtu == 1400) uiText("推荐", "Recommended", "Рекомендуется") else null,
-                    subtitle = hint,
-                    selected = pending == mtu,
-                    onClick = { pending = mtu },
-                )
-            }
-        }
-    }
-}
-
 @Composable
 internal fun ChoiceOptionCard(
     icon: ImageVector,
@@ -663,17 +757,21 @@ internal fun ChoiceOptionCard(
     onClick: () -> Unit,
     badge: String? = null,
 ) {
-    val shape = RoundedCornerShape(18.dp)
+    val shape = Radius.LargeShape
+    // `selected` here must target the semantics receiver's property, not the
+    // `selected` function parameter above — hence the `this.` qualifier.
+    val isSelected = selected
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .semantics { this.selected = isSelected }
             .clip(shape)
             .background(if (selected) Primary.copy(alpha = if (IsLightTheme) 0.10f else 0.16f) else SurfaceLow)
             .border(1.5.dp, if (selected) Primary.copy(alpha = 0.7f) else Color.Transparent, shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .clickable(role = Role.RadioButton, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = Spacing.Large),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
         Box(
             modifier = Modifier
@@ -688,7 +786,7 @@ internal fun ChoiceOptionCard(
             // Wraps: a long title (or a long badge, "Рекомендуется") puts the
             // badge on the next line whole rather than breaking it mid-word.
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Small),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
                 itemVerticalAlignment = Alignment.CenterVertically,
             ) {
@@ -703,9 +801,9 @@ internal fun ChoiceOptionCard(
                         maxLines = 1,
                         softWrap = false,
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(Radius.SmallShape)
                             .background(Primary.copy(alpha = 0.14f))
-                            .padding(horizontal = 6.dp, vertical = 1.dp),
+                            .padding(horizontal = Spacing.Small, vertical = 1.dp),
                     )
                 }
             }
@@ -713,13 +811,110 @@ internal fun ChoiceOptionCard(
         }
         Box(
             modifier = Modifier
-                .size(22.dp)
+                .size(24.dp)
                 .clip(CircleShape)
                 .background(if (selected) Primary else Color.Transparent)
                 .border(1.5.dp, if (selected) Primary else TextSecondary.copy(alpha = 0.5f), CircleShape),
             contentAlignment = Alignment.Center,
         ) {
-            if (selected) Icon(Icons.Rounded.Check, contentDescription = null, tint = AccentContentColor, modifier = Modifier.size(15.dp))
+            if (selected) Icon(Icons.Rounded.Check, contentDescription = null, tint = AccentContentColor, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+/** WebDAV server setup: address, account, password. Same backup as the file export, synced to your own server. */
+@Composable
+internal fun WebDavSettingsDialog(
+    initialServerUrl: String,
+    initialUsername: String,
+    initialPassword: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String, String, String) -> Unit,
+) {
+    var serverUrl by rememberSaveable(initialServerUrl) { mutableStateOf(initialServerUrl) }
+    var username by rememberSaveable(initialUsername) { mutableStateOf(initialUsername) }
+    var password by rememberSaveable(initialPassword) { mutableStateOf(initialPassword) }
+    val trimmedUrl = serverUrl.trim()
+    val urlValid = trimmedUrl.isNotEmpty() && isValidWebDavServerUrl(trimmedUrl)
+    val userValid = username.isNotBlank()
+    val passwordValid = password.isNotEmpty()
+    val canSave = urlValid && userValid && passwordValid
+    val fieldColors = OutlinedTextFieldDefaults.colors(
+        focusedContainerColor = SurfaceLow,
+        unfocusedContainerColor = SurfaceLow,
+        errorContainerColor = SurfaceLow,
+        focusedBorderColor = Primary.copy(alpha = 0.4f),
+        unfocusedBorderColor = Color.Transparent,
+        errorBorderColor = Error.copy(alpha = 0.6f),
+        cursorColor = Primary,
+        focusedTextColor = TextPrimary,
+        unfocusedTextColor = TextPrimary,
+    )
+
+    ChoiceDialogFrame(
+        icon = Icons.Rounded.CloudUpload,
+        title = uiText("WebDAV 同步", "WebDAV sync", "Синхронизация WebDAV"),
+        subtitle = uiText("把备份同步到你自己的 WebDAV 服务器，换手机直接恢复。", "Sync backups to your own WebDAV server and restore them on a new phone.", "Синхронизация копий с вашим сервером WebDAV для восстановления на новом телефоне."),
+        note = uiText(
+            "备份文件没有加密，里面有节点密码和订阅链接。请只用你信任的服务器；建议用 https，局域网内的 http 服务器也可以用，但账号密码会明文传输。",
+            "The backup file isn't encrypted and holds node passwords and subscription links. Use only a server you trust; https is recommended — a plain-http server on your LAN also works, but the username and password travel in clear text.",
+            "Файл копии не зашифрован и содержит пароли узлов и ссылки подписок. Используйте только сервер, которому доверяете; рекомендуется https — http-сервер в локальной сети тоже подойдёт, но имя и пароль пойдут открытым текстом.",
+        ),
+        canSave = canSave,
+        onDismiss = onDismiss,
+        onSave = { onConfirm(trimmedUrl, username.trim(), password) },
+        saveText = uiText("保存", "Save", "Сохранить"),
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
+            OutlinedTextField(
+                value = serverUrl,
+                onValueChange = { serverUrl = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                textStyle = compactInputTextStyle(),
+                label = { CompactInputLabel(uiText("服务器地址", "Server address", "Адрес сервера")) },
+                placeholder = { CompactInputPlaceholder("https://dav.example.com/backups") },
+                isError = serverUrl.isNotBlank() && !urlValid,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors,
+            )
+            OutlinedTextField(
+                value = username,
+                onValueChange = { username = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                textStyle = compactInputTextStyle(),
+                label = { CompactInputLabel(uiText("账号", "Username", "Имя пользователя")) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors,
+            )
+            OutlinedTextField(
+                value = password,
+                onValueChange = { password = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                textStyle = compactInputTextStyle(),
+                label = { CompactInputLabel(uiText("密码", "Password", "Пароль")) },
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                shape = RoundedCornerShape(14.dp),
+                colors = fieldColors,
+            )
+            if (!canSave) {
+                Text(
+                    text = when {
+                        trimmedUrl.isEmpty() -> uiText("请填写服务器地址，例如 https://dav.example.com/backups。", "Enter the server address, e.g. https://dav.example.com/backups.", "Введите адрес сервера, например https://dav.example.com/backups.")
+                        !urlValid -> uiText("服务器地址不对：请填 http(s) 开头的地址，不要在地址里带账号密码。", "That server address is wrong: use an http(s) address, and don't put the username or password in it.", "Неверный адрес сервера: используйте адрес http(s) без имени и пароля в нём.")
+                        !userValid -> uiText("请填写账号。", "Enter the username.", "Введите имя пользователя.")
+                        else -> uiText("请填写密码。", "Enter the password.", "Введите пароль.")
+                    },
+                    color = Error,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                )
+            }
         }
     }
 }

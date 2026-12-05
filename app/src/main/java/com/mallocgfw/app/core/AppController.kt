@@ -48,13 +48,20 @@ object AppController {
     /** What the open UI offers the controller. All calls run on the main thread. */
     interface UiHost {
         fun showMessage(message: String)
-        fun connect(server: ServerNode)
+        /**
+         * [automatic]: not started by the user tapping something (a Wi-Fi
+         * rule, a settings-change reconnect). Automatic connects stand down
+         * at the service when another app's VPN owns the slot; manual ones
+         * always go through.
+         */
+        fun connect(server: ServerNode, automatic: Boolean = false)
         /**
          * [internal]: the app's own disconnect (the node it ran on was removed
          * and none is left), allowed in lockdown mode; else the user's.
          */
         fun disconnect(internal: Boolean = false)
-        fun reconnect(server: ServerNode, message: String)
+        /** [automatic]: a settings-change / removal reconnect, not a tap. Defaults to true — every caller here is automatic. */
+        fun reconnect(server: ServerNode, message: String, automatic: Boolean = true)
         fun restartTailscale(settings: AppSettings, message: String)
     }
 
@@ -218,9 +225,9 @@ object AppController {
                 is StateOps.RemovalEffect.Reconnect -> {
                     AppLogManager.append(appContext, "NODES", effect.message)
                     if (host != null) {
-                        withContext(Dispatchers.Main) { (uiHost ?: host).reconnect(effect.server, effect.message) }
+                        withContext(Dispatchers.Main) { (uiHost ?: host).reconnect(effect.server, effect.message, automatic = true) }
                     } else {
-                        VpnServiceController.start(appContext, effect.server)
+                        VpnServiceController.start(appContext, effect.server, automatic = true)
                     }
                 }
                 is StateOps.RemovalEffect.Disconnect -> {
@@ -314,8 +321,8 @@ object AppController {
 
     fun vpnPermissionGranted(): Boolean = VpnService.prepare(appContext) == null
 
-    /** Selects [serverId] and connects to it (or reconnects when already running). */
-    suspend fun connect(serverId: String): Result<ServerNode> {
+    /** Selects [serverId] and connects to it (or reconnects when already running). [automatic]: a rule / boot restore, not a tap. */
+    suspend fun connect(serverId: String, automatic: Boolean = false): Result<ServerNode> {
         val server = current().servers.firstOrNull { it.id == serverId }
             ?: return Result.failure(IllegalArgumentException(nodeNotFound(serverId)))
         if (!vpnPermissionGranted()) {
@@ -332,10 +339,10 @@ object AppController {
         update { it.copy(selectedServerId = server.id) }
         val host = uiHost
         if (host != null) {
-            withContext(Dispatchers.Main) { (uiHost ?: host).connect(server) }
+            withContext(Dispatchers.Main) { (uiHost ?: host).connect(server, automatic) }
         } else {
             AppLogManager.append(appContext, "MCP", "连接节点：${server.name}")
-            VpnServiceController.start(appContext, server)
+            VpnServiceController.start(appContext, server, automatic)
         }
         return Result.success(server)
     }
@@ -371,11 +378,11 @@ object AppController {
             ?: return false
         val host = uiHost
         if (host != null) {
-            withContext(Dispatchers.Main) { (uiHost ?: host).reconnect(server, message) }
+            withContext(Dispatchers.Main) { (uiHost ?: host).reconnect(server, message, automatic = true) }
         } else {
             AppLogManager.append(appContext, "MCP", "设置已变更，重新连接：${server.name}")
             // ACTION_CONNECT on a running service stops the old core first.
-            VpnServiceController.start(appContext, server)
+            VpnServiceController.start(appContext, server, automatic = true)
         }
         return true
     }

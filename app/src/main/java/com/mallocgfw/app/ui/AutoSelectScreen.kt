@@ -1,5 +1,11 @@
 package com.mallocgfw.app.ui
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -12,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -26,6 +33,7 @@ import androidx.compose.material.icons.rounded.DataUsage
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FilterAlt
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LockClock
 import androidx.compose.material.icons.rounded.NotificationsActive
@@ -39,6 +47,7 @@ import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -50,11 +59,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -103,6 +115,16 @@ internal fun regionSummary(settings: AutoSelectSettings): String = when (setting
         ?.let { uiText("保持在 ${it.flag} ${it.displayName()}", "Stay in ${it.flag} ${it.displayName()}", "Оставаться: ${it.flag} ${it.displayName()}") }
         ?: uiText("保持当前节点的地区", "Stay in the current node's country", "Страна текущего узла")
 }
+
+/**
+ * T2-7: max download-test traffic per auto-select round. The runner tests
+ * the top-N candidates PLUS the node in use when it is not already among
+ * them (AutoSelectRunner.runDownloadTests), so a round can use (N+1) x
+ * size — the footnote used to say N x size (default 25 MB stated vs
+ * 30 MB actual with 5 candidates at 5 MB).
+ */
+internal fun maxAutoSelectRoundTrafficMb(speedCandidates: Int, sizeMb: Int): Int =
+    (speedCandidates + 1) * sizeMb
 
 /** "On · Japan · lowest latency", for the Nodes card. */
 @Composable
@@ -159,16 +181,7 @@ internal fun AutoSelectScreen(
 ) {
     val settings = appSettings.autoSelect
     val status by AutoSelectRunner.status.collectAsState()
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(30_000)
-            now = System.currentTimeMillis()
-        }
-    }
-    LaunchedEffect(status.lastCheckAtMs) { now = System.currentTimeMillis() }
-
-    var dialog by remember { mutableStateOf<String?>(null) }
+    var dialog by rememberSaveable { mutableStateOf<String?>(null) }
     val runnable: (ServerNode) -> Boolean = remember { { node: ServerNode -> ManualNodeFactory.isRunnable(node) } }
     val pool = remember(servers, settings) { AutoSelectEngine.pool(servers, settings, runnable) }
     val visibleNodes = remember(servers) { servers.filterNot { it.hiddenUnsupported } }
@@ -193,20 +206,20 @@ internal fun AutoSelectScreen(
             .fillMaxSize()
             .padding(padding),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
         item { AppTopBar(title = uiText("自动选择节点", "Auto-select node", "Автовыбор узла"), onBack = onBack) }
         item {
             Text(
                 uiText(
-                    "按你定的范围和规则自动挑选节点，节点变慢或失效时自动换。只在 VPN 连接时运行；开启后手动点选节点会关闭它。",
-                    "Picks a node within the range and by the rules you set, and moves on when it slows down or fails. Runs while the VPN is connected; choosing a node by hand turns it off.",
-                    "Выбирает узел в заданных рамках и по вашим правилам, меняет его при замедлении или сбое. Работает при подключённом VPN; ручной выбор узла выключает автовыбор.",
+                    "按你定的范围和规则自动挑选节点，节点变慢或失效时自动换。只在 VPN 连接时运行；手动点选节点后，只暂停自动换到更好的节点，当前节点失效时仍会自动切换；关闭再打开可恢复。",
+                    "Picks a node within the range and by the rules you set, and moves on when it slows down or fails. Runs while the VPN is connected; picking a node by hand only pauses switching to a better one — it still switches when the current node fails. Turn it off and on again to resume.",
+                    "Выбирает узел в заданных рамках и по вашим правилам, меняет его при замедлении или сбое. Работает при подключённом VPN; ручной выбор узла только приостанавливает переход на лучший — при сбое текущего узла переключение продолжается. Выключите и снова включите, чтобы возобновить.",
                 ),
                 color = TextSecondary,
                 fontSize = TypeScale.Body,
                 lineHeight = TypeScale.BodyLine,
-                modifier = Modifier.padding(horizontal = 4.dp),
+                modifier = Modifier.padding(horizontal = Spacing.XSmall),
             )
         }
         item {
@@ -223,13 +236,23 @@ internal fun AutoSelectScreen(
                 )
             }
         }
+        if (settings.enabled && settings.manualPaused) {
+            item {
+                NoteBox(
+                    text = uiText(
+                        "手动选择已暂停自动切最优：当前节点失效时仍会自动切换；关闭再打开“自动选最快”可恢复。",
+                        "Manual choice paused switching to the best: it still switches when the current node fails. Turn auto-select off and on again to resume.",
+                        "Ручной выбор приостановил переход на лучший узел: при сбое текущего узла переключение продолжится. Выключите и снова включите автовыбор, чтобы возобновить.",
+                    ),
+                )
+            }
+        }
         if (settings.enabled) {
             item {
                 AutoSelectStatusCard(
                     status = status,
                     currentNode = currentNode,
                     connected = connectionStatus == ConnectionStatus.Connected,
-                    now = now,
                     onCheckNow = onCheckNow,
                 )
             }
@@ -304,7 +327,7 @@ internal fun AutoSelectScreen(
                 color = TextSecondary,
                 fontSize = TypeScale.Meta,
                 lineHeight = TypeScale.MetaLine,
-                modifier = Modifier.padding(horizontal = 6.dp),
+                modifier = Modifier.padding(horizontal = Spacing.Small),
             )
         }
 
@@ -393,14 +416,14 @@ internal fun AutoSelectScreen(
                 Spacer(Modifier.height(6.dp))
                 Text(
                     uiText(
-                        "每轮最多用约 ${settings.speedCandidates * appSettings.speedTestSizeMb} MB 流量（${settings.speedCandidates} 个 × ${appSettings.speedTestSizeMb} MB），${settings.speedRetestHours} 小时内不重复测。当前版本不支持的协议不能测下载速度，只按延迟排在后面。",
-                        "Each round uses up to about ${settings.speedCandidates * appSettings.speedTestSizeMb} MB (${settings.speedCandidates} × ${appSettings.speedTestSizeMb} MB), at most once in ${settings.speedRetestHours} h. Nodes run by the compatibility core can't be download-tested and rank after, by latency.",
-                        "За раунд до ~${settings.speedCandidates * appSettings.speedTestSizeMb} МБ (${settings.speedCandidates} × ${appSettings.speedTestSizeMb} МБ), не чаще раза в ${settings.speedRetestHours} ч. Узлы ядра совместимости не проверяются загрузкой и идут после, по задержке.",
+                        "每轮最多用约 ${maxAutoSelectRoundTrafficMb(settings.speedCandidates, appSettings.speedTestSizeMb)} MB 流量（最多 ${settings.speedCandidates} 个候选 + 当前在用节点，各 ${appSettings.speedTestSizeMb} MB），${settings.speedRetestHours} 小时内不重复测。当前版本不支持的协议不能测下载速度，只按延迟排在后面。",
+                        "Each round uses up to about ${maxAutoSelectRoundTrafficMb(settings.speedCandidates, appSettings.speedTestSizeMb)} MB (up to ${settings.speedCandidates} candidates + the node in use, ${appSettings.speedTestSizeMb} MB each), at most once in ${settings.speedRetestHours} h. Nodes run by the compatibility core can't be download-tested and rank after, by latency.",
+                        "За раунд до ~${maxAutoSelectRoundTrafficMb(settings.speedCandidates, appSettings.speedTestSizeMb)} МБ (до ${settings.speedCandidates} кандидатов + используемый узел, по ${appSettings.speedTestSizeMb} МБ), не чаще раза в ${settings.speedRetestHours} ч. Узлы ядра совместимости не проверяются загрузкой и идут после, по задержке.",
                     ),
                     color = TextSecondary,
                     fontSize = TypeScale.Meta,
                     lineHeight = TypeScale.MetaLine,
-                    modifier = Modifier.padding(horizontal = 6.dp),
+                    modifier = Modifier.padding(horizontal = Spacing.Small),
                 )
             }
         }
@@ -518,7 +541,7 @@ internal fun AutoSelectScreen(
                 Option(minutes, minutesLabel(minutes), "", Icons.Rounded.Schedule)
             },
             selected = settings.checkIntervalMinutes,
-            recommended = 10,
+            recommended = 5,
             onDismiss = { dialog = null },
         ) { value ->
             dialog = null
@@ -573,7 +596,7 @@ private fun thresholdLabel(settings: AutoSelectSettings): String = if (settings.
 
 @Composable
 private fun SettingsSection(title: String, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
         SectionLabel(title)
         GroupedCard(content = content)
     }
@@ -595,59 +618,144 @@ private fun AutoSelectStatusCard(
     status: AutoSelectRunner.Status,
     currentNode: ServerNode?,
     connected: Boolean,
-    now: Long,
     onCheckNow: () -> Unit,
 ) {
-    SurfaceCard {
-        Eyebrow(uiText("状态", "Status", "Состояние"))
-        Spacer(Modifier.height(6.dp))
-        Text(
-            currentNode?.name ?: uiText("还没有选中节点", "No node selected", "Узел не выбран"),
-            color = TextPrimary,
-            fontSize = TypeScale.ListTitle,
-            lineHeight = TypeScale.ListTitleLine,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            buildString {
-                append(if (connected) uiText("正在使用", "In use", "Используется") else uiText("VPN 未连接，连接后开始自动选择", "VPN off: auto-select starts once connected", "VPN выключен: автовыбор начнётся после подключения"))
-                append(" · ")
-                append(uiText("上次检测：", "Last check: ", "Проверка: "))
-                append(agoText(status.lastCheckAtMs, now))
-                if (status.lastCheckAtMs > 0) append(uiText("（${status.working}/${status.checked} 个可用）", " (${status.working}/${status.checked} working)", " (рабочих ${status.working}/${status.checked})"))
-            },
-            color = TextSecondary,
-            fontSize = TypeScale.Meta,
-            lineHeight = TypeScale.MetaLine,
-            modifier = Modifier.padding(top = 2.dp),
-        )
-        (if (status.checking) status.progress else status.lastMessage)?.let { line ->
-            Text(line, color = if (status.checking) Primary else TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine, modifier = Modifier.padding(top = 4.dp))
+    // The "x minutes ago" labels tick every 30s; the ticker lives here
+    // because this card is the only consumer of `now` (4.38).
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000)
+            now = System.currentTimeMillis()
         }
-        status.lastSwitch?.let { line ->
-            Text(
-                uiText("最近切换（${agoText(status.lastSwitchAtMs, now)}）：$line", "Last switch (${agoText(status.lastSwitchAtMs, now)}): $line", "Последняя смена (${agoText(status.lastSwitchAtMs, now)}): $line"),
-                color = TextSecondary,
-                fontSize = TypeScale.Meta,
-                lineHeight = TypeScale.MetaLine,
-                modifier = Modifier.padding(top = 4.dp),
+    }
+    LaunchedEffect(status.lastCheckAtMs) { now = System.currentTimeMillis() }
+    // P3-C mini-bar (guidelines §02 2.3): the header below — icon, node
+    // name, status line and the live progress row — is the compact bar
+    // and stays composed in both states; tapping it expands the same
+    // card into the full detail (last switch, ranking, Check now) and
+    // back. `expanded` is local UI state only: the runner keeps running
+    // (status is a flow from AutoSelectRunner), expand/collapse never
+    // restarts or resets the test, and the 30s ticker above is outside
+    // the AnimatedVisibility so it is not restarted either. Resting
+    // state is the compact bar; the live spinner + progress line stay
+    // visible in it while a test runs. Detail enter is Card/Enter +
+    // expandVertically; exit is ~60% with Exit easings — all through
+    // motionSpec, so reduced motion makes the size change instant.
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val detailExitMs =
+        MotionDuration.Card * MotionDuration.ExitRatioNumerator / MotionDuration.ExitRatioDenominator
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = motionSpec<Float>(MotionDuration.Icon, MotionEasing.InOut),
+        label = "status-chevron",
+    )
+    SurfaceCard {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(Radius.MediumShape)
+                .clickable(
+                    onClickLabel = if (expanded) {
+                        uiText("收起详情", "Collapse details", "Свернуть")
+                    } else {
+                        uiText("展开详情", "Expand details", "Развернуть")
+                    },
+                    role = Role.Button,
+                    onClick = { expanded = !expanded },
+                ),
+            verticalAlignment = Alignment.Top,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Eyebrow(uiText("状态", "Status", "Состояние"))
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    currentNode?.name ?: uiText("还没有选中节点", "No node selected", "Узел не выбран"),
+                    color = TextPrimary,
+                    fontSize = TypeScale.ListTitle,
+                    lineHeight = TypeScale.ListTitleLine,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    buildString {
+                        append(if (connected) uiText("正在使用", "In use", "Используется") else uiText("VPN 未连接，连接后开始自动选择", "VPN off: auto-select starts once connected", "VPN выключен: автовыбор начнётся после подключения"))
+                        append(" · ")
+                        append(uiText("上次检测：", "Last check: ", "Проверка: "))
+                        append(agoText(status.lastCheckAtMs, now))
+                        if (status.lastCheckAtMs > 0) append(uiText("（${status.working}/${status.checked} 个可用）", " (${status.working}/${status.checked} working)", " (рабочих ${status.working}/${status.checked})"))
+                    },
+                    color = TextSecondary,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                    modifier = Modifier.padding(top = Spacing.XSmall),
+                )
+                (if (status.checking) status.progress else status.lastMessage)?.let { line ->
+                    // While a real test is running, the spinner sits next to the
+                    // runner's own progress line (4.35): it never shows a percentage,
+                    // because the runner does not report one.
+                    Row(
+                        modifier = Modifier.padding(top = Spacing.XSmall),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (status.checking) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                color = Primary,
+                                strokeWidth = 2.dp,
+                            )
+                        }
+                        Text(line, color = if (status.checking) Primary else TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine)
+                    }
+                }
+            }
+            Icon(
+                Icons.Rounded.KeyboardArrowDown,
+                // Decorative: the row itself is the button and already
+                // carries the "展开详情/收起详情" onClickLabel — naming
+                // the chevron too made TalkBack stop twice for one action.
+                contentDescription = null,
+                tint = TextSecondary,
+                modifier = Modifier
+                    .padding(top = Spacing.XSmall)
+                    .size(24.dp)
+                    .graphicsLayer { rotationZ = chevronRotation },
             )
         }
-        if (status.ranking.isNotEmpty()) {
-            Spacer(Modifier.height(12.dp))
-            status.ranking.forEachIndexed { index, entry ->
-                RankingRow(index + 1, entry, entry.nodeId == currentNode?.id)
+        AnimatedVisibility(
+            visible = expanded,
+            enter = fadeIn(animationSpec = motionSpec<Float>(MotionDuration.Card, MotionEasing.Enter)) +
+                expandVertically(animationSpec = motionSpec(MotionDuration.Card, MotionEasing.InOut)),
+            exit = fadeOut(animationSpec = motionSpec<Float>(detailExitMs, MotionEasing.Exit)) +
+                shrinkVertically(animationSpec = motionSpec(detailExitMs, MotionEasing.Exit)),
+        ) {
+            Column {
+                status.lastSwitch?.let { line ->
+                    Text(
+                        uiText("最近切换（${agoText(status.lastSwitchAtMs, now)}）：$line", "Last switch (${agoText(status.lastSwitchAtMs, now)}): $line", "Последняя смена (${agoText(status.lastSwitchAtMs, now)}): $line"),
+                        color = TextSecondary,
+                        fontSize = TypeScale.Meta,
+                        lineHeight = TypeScale.MetaLine,
+                        modifier = Modifier.padding(top = Spacing.XSmall),
+                    )
+                }
+                if (status.ranking.isNotEmpty()) {
+                    Spacer(Modifier.height(12.dp))
+                    status.ranking.forEachIndexed { index, entry ->
+                        RankingRow(index + 1, entry, entry.nodeId == currentNode?.id)
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                CompactPrimaryActionButton(
+                    text = if (status.checking) uiText("检测中…", "Checking…", "Проверка…") else uiText("立即检测", "Check now", "Проверить сейчас"),
+                    enabled = !status.checking,
+                    onClick = onCheckNow,
+                    modifier = Modifier.fillMaxWidth(),
+                )
             }
         }
-        Spacer(Modifier.height(12.dp))
-        CompactPrimaryActionButton(
-            text = if (status.checking) uiText("检测中…", "Checking…", "Проверка…") else uiText("立即检测", "Check now", "Проверить сейчас"),
-            enabled = !status.checking,
-            onClick = onCheckNow,
-            modifier = Modifier.fillMaxWidth(),
-        )
     }
 }
 
@@ -656,9 +764,9 @@ private fun RankingRow(rank: Int, entry: AutoSelectRunner.Entry, current: Boolea
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(vertical = Spacing.XSmall),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
     ) {
         Box(
             modifier = Modifier
@@ -731,7 +839,8 @@ private fun GroupPickerDialog(
     onDismiss: () -> Unit,
     onPick: (List<String>) -> Unit,
 ) {
-    var pending by remember(selected) { mutableStateOf(selected.filter { id -> groups.any { it.id == id } }) }
+    // List<String> is Bundle-saveable, so the draft survives rotation.
+    var pending by rememberSaveable(selected) { mutableStateOf(selected.filter { id -> groups.any { it.id == id } }) }
     ChoiceDialogFrame(
         icon = Icons.Rounded.Layers,
         title = uiText("节点分组", "Groups", "Группы"),
@@ -771,9 +880,11 @@ private fun RegionDialog(
     onDismiss: () -> Unit,
     onPick: (AutoRegionMode, List<String>, String) -> Unit,
 ) {
-    var mode by remember { mutableStateOf(settings.regionMode) }
-    var regions by remember { mutableStateOf(settings.regions) }
-    var showAllRegions by remember { mutableStateOf(false) }
+    // Enums are not Bundle-saveable: the draft keeps the enum's name.
+    var modeName by rememberSaveable { mutableStateOf(settings.regionMode.name) }
+    val mode = runCatching { AutoRegionMode.valueOf(modeName) }.getOrElse { settings.regionMode }
+    var regions by rememberSaveable { mutableStateOf(settings.regions) }
+    var showAllRegions by rememberSaveable { mutableStateOf(false) }
     val currentRegion = currentNode?.let(AutoSelectEngine::regionOf)
     ChoiceDialogFrame(
         icon = Icons.Rounded.Public,
@@ -796,7 +907,7 @@ private fun RegionDialog(
                 title = uiText("不限地区", "Any country", "Любая страна"),
                 subtitle = uiText("在所有候选节点里挑最好的。", "The best of all candidates.", "Лучший из всех кандидатов."),
                 selected = mode == AutoRegionMode.Any,
-                onClick = { mode = AutoRegionMode.Any },
+                onClick = { modeName = AutoRegionMode.Any.name },
             )
             ChoiceOptionCard(
                 icon = Icons.Rounded.Shield,
@@ -805,14 +916,14 @@ private fun RegionDialog(
                     uiText("现在是 ${it.flag} ${it.displayName()}，只在这个地区里换。", "Now ${it.flag} ${it.displayName()}: switches only within it.", "Сейчас ${it.flag} ${it.displayName()}: смена только внутри неё.")
                 } ?: uiText("当前节点认不出地区，会锁定在第一次选中的节点所在地区。", "The current node's country is unknown: locks onto the country of the first pick.", "Страна текущего узла неизвестна: зафиксируется по первому выбору."),
                 selected = mode == AutoRegionMode.KeepCurrent,
-                onClick = { mode = AutoRegionMode.KeepCurrent },
+                onClick = { modeName = AutoRegionMode.KeepCurrent.name },
             )
             ChoiceOptionCard(
                 icon = Icons.Rounded.Star,
                 title = uiText("指定地区（按顺序优先）", "Chosen countries, in order", "Выбранные страны по порядку"),
                 subtitle = uiText("排在前面的地区有能用的节点时，不会用后面的。", "A later country is used only when no node of an earlier one works.", "Следующая страна — только если в предыдущей нет рабочих узлов."),
                 selected = mode == AutoRegionMode.Preferred,
-                onClick = { mode = AutoRegionMode.Preferred },
+                onClick = { modeName = AutoRegionMode.Preferred.name },
             )
             if (mode == AutoRegionMode.Preferred) {
                 Text(
@@ -820,7 +931,7 @@ private fun RegionDialog(
                     color = TextSecondary,
                     fontSize = TypeScale.Meta,
                     lineHeight = TypeScale.MetaLine,
-                    modifier = Modifier.padding(top = 4.dp, start = 4.dp),
+                    modifier = Modifier.padding(top = Spacing.XSmall, start = Spacing.XSmall),
                 )
                 val found = (regions + allRegionCounts.entries.sortedByDescending { it.value }.map { it.key }).distinct()
                 val others = NodeRegions.all.map { it.code }.filter { it !in found }
@@ -843,9 +954,10 @@ private fun RegionDialog(
                             fontSize = TypeScale.Meta,
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(Radius.MediumShape)
                                 .clickable { showAllRegions = true }
-                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                                .heightIn(min = TouchTarget.Min)
+                                .padding(horizontal = Spacing.XSmall, vertical = Spacing.Small),
                         )
                     }
                 }
@@ -854,7 +966,7 @@ private fun RegionDialog(
                     color = TextSecondary,
                     fontSize = TypeScale.Tiny,
                     lineHeight = TypeScale.MetaLine,
-                    modifier = Modifier.padding(start = 4.dp),
+                    modifier = Modifier.padding(start = Spacing.XSmall),
                 )
             }
         }
@@ -863,7 +975,7 @@ private fun RegionDialog(
 
 @Composable
 private fun RegionChips(codes: List<String>, chosen: List<String>, inRange: Map<String, Int>, onTap: (String) -> Unit) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium), verticalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
         codes.forEach { code ->
             val region = NodeRegions.region(code) ?: return@forEach
             val order = chosen.indexOf(code)
@@ -871,9 +983,10 @@ private fun RegionChips(codes: List<String>, chosen: List<String>, inRange: Map<
             val count = inRange[code] ?: 0
             Row(
                 modifier = Modifier
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(Radius.MediumShape)
                     .background(if (selected) Primary.copy(alpha = 0.16f) else SurfaceLow)
                     .clickable { onTap(code) }
+                    .heightIn(min = TouchTarget.Min)
                     .padding(horizontal = 10.dp, vertical = 7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -934,7 +1047,7 @@ private fun KeywordDialog(
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
 ) {
-    var text by remember { mutableStateOf(initial) }
+    var text by rememberSaveable { mutableStateOf(initial) }
     ChoiceDialogFrame(
         icon = Icons.Rounded.TextFields,
         title = title,
@@ -967,17 +1080,17 @@ internal fun SpeedTestOptionsDialog(
     onDismiss: () -> Unit,
     onSave: (Int, String) -> Unit,
 ) {
-    var pendingSize by remember { mutableStateOf(sizeMb) }
-    var pendingServer by remember { mutableStateOf(if (com.mallocgfw.app.model.SpeedTestServers.isPreset(server)) server else "custom") }
-    var custom by remember { mutableStateOf(if (com.mallocgfw.app.model.SpeedTestServers.isPreset(server)) "" else server) }
+    var pendingSize by rememberSaveable { mutableStateOf(sizeMb) }
+    var pendingServer by rememberSaveable { mutableStateOf(if (com.mallocgfw.app.model.SpeedTestServers.isPreset(server)) server else "custom") }
+    var custom by rememberSaveable { mutableStateOf(if (com.mallocgfw.app.model.SpeedTestServers.isPreset(server)) "" else server) }
     val customValid = com.mallocgfw.app.model.SpeedTestServers.isValidCustomUrl(custom)
     ChoiceDialogFrame(
         icon = Icons.Rounded.Download,
         title = uiText("下载测速", "Download test", "Проверка загрузки"),
         subtitle = uiText(
-            "每个节点最多下载这么多，最长 ${NodeSpeedTester.DURATION_MS / 1000} 秒。文件越大结果越准，也越费流量。",
-            "Each node downloads at most this much, for at most ${NodeSpeedTester.DURATION_MS / 1000} s. Bigger is more accurate and uses more data.",
-            "Каждый узел качает не больше этого объёма, до ${NodeSpeedTester.DURATION_MS / 1000} с. Больше — точнее, но дороже по трафику.",
+            "每个节点最多下载这么多，最长 ${NodeSpeedTester.MAX_SECONDS_PER_NODE} 秒。文件越大结果越准，也越费流量。",
+            "Each node downloads at most this much, for at most ${NodeSpeedTester.MAX_SECONDS_PER_NODE} s. Bigger is more accurate and uses more data.",
+            "Каждый узел качает не больше этого объёма, до ${NodeSpeedTester.MAX_SECONDS_PER_NODE} с. Больше — точнее, но дороже по трафику.",
         ),
         note = null,
         canSave = pendingServer != "custom" || customValid,
@@ -985,7 +1098,7 @@ internal fun SpeedTestOptionsDialog(
         onSave = { onSave(pendingSize, if (pendingServer == "custom") custom.trim() else pendingServer) },
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(Spacing.Medium), verticalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
                 com.mallocgfw.app.model.SpeedTestSizeOptionsMb.forEach { mb ->
                     ChoiceChip(text = uiText("$mb MB", "$mb MB", "$mb МБ"), selected = pendingSize == mb, onClick = { pendingSize = mb })
                 }

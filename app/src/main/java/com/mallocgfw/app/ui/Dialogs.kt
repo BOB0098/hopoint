@@ -1,35 +1,17 @@
 package com.mallocgfw.app.ui
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
-import com.mallocgfw.app.model.AppDnsMode
-import com.mallocgfw.app.model.AppLogLevel
-import com.mallocgfw.app.model.AppVpnMtuOptions
-import com.mallocgfw.app.model.normalizedAppVpnMtu
 import com.mallocgfw.app.ui.theme.Error
-import com.mallocgfw.app.ui.theme.Primary
-import com.mallocgfw.app.ui.theme.SurfaceHigh
-import com.mallocgfw.app.ui.theme.SurfaceLow
-import com.mallocgfw.app.ui.theme.TextPrimary
-import com.mallocgfw.app.ui.theme.TextSecondary
 
+/**
+ * The single delete-confirm entry point (P0 L5 / M6). The file stays because
+ * callers outside the dialog files (MainScreens, RuleScreens) use it;
+ * the implementation delegates to [ChoiceDialogFrame] so the shape (28.dp),
+ * button row (48.dp), container colour and motion match every other dialog.
+ * The confirm button keeps the [Error] fill: deleting is destructive.
+ */
 @Composable
 internal fun ConfirmDeleteDialog(
     title: String,
@@ -38,27 +20,17 @@ internal fun ConfirmDeleteDialog(
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = {
-            Text(uiText(title), fontWeight = FontWeight.ExtraBold)
-        },
-        text = {
-            Text(uiText(message), color = TextSecondary)
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm) {
-                Text(uiText(confirmText), color = Error, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text(uiText("取消"))
-            }
-        },
-        containerColor = SurfaceHigh,
-        titleContentColor = TextPrimary,
-        textContentColor = TextSecondary,
-    )
+    ChoiceDialogFrame(
+        icon = Icons.Rounded.Delete,
+        title = uiText(title),
+        subtitle = uiText(message),
+        note = null,
+        canSave = true,
+        onDismiss = onDismiss,
+        onSave = onConfirm,
+        saveText = uiText(confirmText),
+        saveContainerColor = Error,
+    ) {
+        // No extra content: title + message carry the whole question.
+    }
 }
-

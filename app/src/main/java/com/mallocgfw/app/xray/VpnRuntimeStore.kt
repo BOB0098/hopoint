@@ -46,7 +46,9 @@ object VpnRuntimeStore {
         val reconciled = reconcileWithSystemState(context, persisted)
         _snapshot.value = reconciled
         if (reconciled != persisted) {
-            prefs.edit().putString(STATE_KEY, serializeSnapshot(reconciled).toString()).apply()
+            val editor = prefs.edit()
+            editor.putString(STATE_KEY, serializeSnapshot(reconciled).toString())
+            editor.apply()
         }
     }
 
@@ -154,10 +156,9 @@ object VpnRuntimeStore {
     ) {
         _snapshot.value = next
         if (!persist) return
-        prefs(context)
-            .edit()
-            .putString(STATE_KEY, serializeSnapshot(next).toString())
-            .apply()
+        val editor = prefs(context).edit()
+        editor.putString(STATE_KEY, serializeSnapshot(next).toString())
+        editor.apply()
     }
 
     private fun parseSnapshot(raw: String): VpnRuntimeSnapshot {

@@ -1,14 +1,17 @@
 package com.mallocgfw.app.core
 
+import com.mallocgfw.app.model.AppStateStore
 import com.mallocgfw.app.model.AppDnsMode
 import com.mallocgfw.app.model.RuleSourceManager
 import com.mallocgfw.app.model.StreamingMediaManager
 import com.mallocgfw.app.model.AppGeoRoutingRegion
 import com.mallocgfw.app.model.AppLanguage
+import com.mallocgfw.app.model.AppLogLevel
 import com.mallocgfw.app.model.ImportParser
 import com.mallocgfw.app.model.subscriptionMergeKey
 import com.mallocgfw.app.model.ImportPreview
 import com.mallocgfw.app.model.ManualNodeFactory
+import com.mallocgfw.app.model.NodeQualityHistory
 import com.mallocgfw.app.model.PersistedAppState
 import com.mallocgfw.app.model.ProtectedApp
 import com.mallocgfw.app.model.ProxyMode
@@ -19,6 +22,9 @@ import com.mallocgfw.app.model.ServerGroupType
 import com.mallocgfw.app.model.ServerNode
 import com.mallocgfw.app.model.withMeasurementsOf
 import com.mallocgfw.app.model.SubscriptionItem
+import com.mallocgfw.app.model.DEFAULT_SPEED_TEST_SIZE_MB
+import com.mallocgfw.app.model.SpeedTestServers
+import com.mallocgfw.app.model.SpeedTestSizeOptionsMb
 import com.mallocgfw.app.model.StreamingRouteSelection
 import com.mallocgfw.app.model.isSameImportedNode
 import com.mallocgfw.app.model.mergedSubscriptionGroupNodes
@@ -224,6 +230,11 @@ object StateOps {
                 // to clients they know) keeps what was last reported.
                 usage = subscription.usage ?: subscriptions.firstOrNull { it.id == targetGroupId }?.usage,
                 webPageUrl = subscription.webPageUrl ?: subscriptions.firstOrNull { it.id == targetGroupId }?.webPageUrl,
+                // A refresh rebuilds the subscription item from the fetched
+                // link: the user's per-subscription override (a3) is not in
+                // the fetch, so it is kept — otherwise every refresh would
+                // silently drop it.
+                configOverrideJson = subscriptions.firstOrNull { it.id == targetGroupId }?.configOverrideJson.orEmpty(),
                 id = targetGroupId,
                 name = targetGroup.name,
                 nodes = mergedNodeCount,
@@ -840,18 +851,33 @@ object StateOps {
         return state.copy(servers = servers, selectedServerId = existing?.id ?: node.id)
     }
 
-    /** Records a latency result; null means the test failed. */
-    fun setNodeLatency(state: PersistedAppState, nodeId: String, latencyMs: Int?, nowMs: Long = System.currentTimeMillis()): PersistedAppState =
-        setNodeLatencies(state, mapOf(nodeId to latencyMs), nowMs)
+    /**
+     * Records a latency result; null means the test failed. [error] is the
+     * probe's own failure message (F3): stored with the failure so the UI
+     * can say why, in human words, instead of just "failed". A success
+     * clears it; a failure without a message keeps the last known reason.
+     */
+    fun setNodeLatency(state: PersistedAppState, nodeId: String, latencyMs: Int?, error: String? = null, nowMs: Long = System.currentTimeMillis()): PersistedAppState =
+        setNodeLatencies(state, mapOf(nodeId to latencyMs), errors = if (error != null) mapOf(nodeId to error) else emptyMap(), nowMs = nowMs)
 
-    /** Several latency results at once (null: the test failed). */
-    fun setNodeLatencies(state: PersistedAppState, results: Map<String, Int?>, nowMs: Long = System.currentTimeMillis()): PersistedAppState {
+    /** Several latency results at once (null: the test failed). [errors] carries a failure message per failed node id; ids absent from it keep their last reason. Each result is also appended to the node's learned quality history (see NodeQualityHistory). */
+    fun setNodeLatencies(state: PersistedAppState, results: Map<String, Int?>, errors: Map<String, String?> = emptyMap(), nowMs: Long = System.currentTimeMillis()): PersistedAppState {
         if (results.isEmpty()) return state
         return state.copy(
             servers = state.servers.map { node ->
                 if (node.id !in results) return@map node
                 val latency = results[node.id]
-                node.copy(latencyMs = latency ?: 0, stable = latency != null, latencyTestedAtMs = nowMs)
+                node.copy(
+                    latencyMs = latency ?: 0,
+                    stable = latency != null,
+                    latencyTestedAtMs = nowMs,
+                    latencyError = when {
+                        latency != null -> null
+                        node.id in errors -> errors[node.id]?.take(200)
+                        else -> node.latencyError
+                    },
+                    qualityHistory = node.qualityHistory.record(latency, nowMs),
+                )
             },
         )
     }
@@ -864,11 +890,50 @@ object StateOps {
             },
         )
 
+    /**
+     * Clears every saved test result (latency + download) for all servers,
+     * backing the speed-test dialog's red "清除已保存的结果" action
+     * (Hiddify pattern 2). Only the measurement fields reset — the stored
+     * failure reason goes with them;
+     * favorite, stable, groups and everything else are untouched. The
+     * learned quality history is cleared with them, so clearing results
+     * also resets what auto-select learned.
+     */
+    fun clearTestResults(state: PersistedAppState): PersistedAppState =
+        state.copy(
+            servers = state.servers.map {
+                it.copy(latencyMs = 0, latencyTestedAtMs = 0, latencyError = null, downloadBps = 0, downloadTestedAtMs = 0, qualityHistory = NodeQualityHistory())
+            },
+        )
+
     fun setAutoSelect(state: PersistedAppState, settings: com.mallocgfw.app.model.AutoSelectSettings): PersistedAppState =
         state.copy(settings = state.settings.copy(autoSelect = settings.normalized()))
 
+    // E10: clamp like the load-time correction in AppStateStore (and like
+    // setAutoSelect's .normalized() above): an out-of-set size or an
+    // unknown server must never sit in memory, even though today's three
+    // callers only pass option values or validated custom values.
     fun setSpeedTestOptions(state: PersistedAppState, sizeMb: Int, server: String): PersistedAppState =
-        state.copy(settings = state.settings.copy(speedTestSizeMb = sizeMb, speedTestServer = server))
+        state.copy(
+            settings = state.settings.copy(
+                speedTestSizeMb = sizeMb.takeIf { it in SpeedTestSizeOptionsMb } ?: DEFAULT_SPEED_TEST_SIZE_MB,
+                speedTestServer = server.takeIf { SpeedTestServers.isPreset(it) || SpeedTestServers.isValidCustomUrl(it) } ?: SpeedTestServers.CLOUDFLARE,
+            ),
+        )
+
+    /**
+     * b2: persist a manual subscription order (drag reorder on the Config
+     * tab). Ids not in [ids] keep their relative order at the end (a
+     * subscription added mid-drag, or one the caller didn't list);
+     * unknown ids are ignored. The stored list order is the order —
+     * subscriptions are serialized as a JSON array in order.
+     */
+    fun reorderSubscriptions(state: PersistedAppState, ids: List<String>): PersistedAppState {
+        val byId = state.subscriptions.associateBy { it.id }
+        val ordered = ids.mapNotNull { byId[it] }
+        val rest = state.subscriptions.filter { it.id !in ids.toSet() }
+        return state.copy(subscriptions = ordered + rest)
+    }
 
     fun toggleFavorite(state: PersistedAppState, nodeId: String): PersistedAppState =
         state.copy(servers = state.servers.map { if (it.id == nodeId) it.copy(favorite = !it.favorite) else it })
@@ -888,6 +953,23 @@ object StateOps {
     private fun SubscriptionItem.withAutoUpdate(enabled: Boolean): SubscriptionItem {
         val on = enabled && !sourceUrl.isNullOrBlank()
         return copy(autoUpdate = on, nextSync = if (on) "手动" else "快照")
+    }
+
+    /**
+     * Stores a validated config-override fragment on one subscription
+     * (a3, ConfigOverride): [fragment] is the normalized JSON from
+     * ConfigOverride.validate (blank clears the override). The fragment
+     * is stored verbatim — it is validated again at merge time, so a
+     * stored value can never break a connection. Null when the
+     * subscription is gone.
+     */
+    fun setSubscriptionConfigOverride(state: PersistedAppState, id: String, fragment: String): PersistedAppState? {
+        if (state.subscriptions.none { it.id == id }) return null
+        return state.copy(
+            subscriptions = state.subscriptions.map {
+                if (it.id == id) it.copy(configOverrideJson = fragment) else it
+            },
+        )
     }
 
     fun setSubscriptionStatus(state: PersistedAppState, id: String, status: String, syncedAtMs: Long? = null): PersistedAppState =
@@ -964,18 +1046,23 @@ object StateOps {
     fun removeRuleSource(state: PersistedAppState, id: String): PersistedAppState? {
         val source = state.ruleSources.firstOrNull { it.id == id } ?: return null
         return if (source.systemDefault) {
-            upsertRuleSource(
-                state,
-                source.copy(
-                    enabled = true,
-                    updatedAt = "未更新",
-                    status = RuleSourceStatus.Idle,
-                    totalRules = 0,
-                    convertedRules = 0,
-                    skippedRules = 0,
-                    lastError = null,
-                ),
+            // T3-5: "restore default" must restore the factory definition.
+            // The old code forced enabled=true (the ad blocker ships OFF)
+            // and kept an edited name/URL. The factory item already carries
+            // cleared stats, so it replaces the edited source wholesale. A
+            // missing factory entry (should not happen for a built-in) falls
+            // back to the old reset.
+            val factory = RuleSourceManager.defaultSources.firstOrNull { it.id == id }
+            val restored = factory ?: source.copy(
+                enabled = true,
+                updatedAt = "未更新",
+                status = RuleSourceStatus.Idle,
+                totalRules = 0,
+                convertedRules = 0,
+                skippedRules = 0,
+                lastError = null,
             )
+            upsertRuleSource(state, restored)
         } else {
             state.copy(ruleSources = state.ruleSources.filterNot { it.id == id })
         }
@@ -993,14 +1080,82 @@ object StateOps {
         return state.copy(settings = state.settings.copy(dnsMode = mode, customDnsValue = if (mode == AppDnsMode.Custom) custom else state.settings.customDnsValue))
     }
 
+    fun setDelayTest(state: PersistedAppState, url: String, timeoutSeconds: Int): PersistedAppState? {
+        // Fail-closed like setDns: a bad URL or timeout keeps the old
+        // values, so a typo can never leave the tester with an address
+        // it cannot fetch. The URL validator is the download test's
+        // (SpeedTestServers.isValidCustomUrl): http(s) with a host.
+        val trimmed = url.trim()
+        if (!SpeedTestServers.isValidCustomUrl(trimmed)) return null
+        if (timeoutSeconds !in 1..15) return null
+        return state.copy(settings = state.settings.copy(delayTestUrl = trimmed, delayTestTimeoutSeconds = timeoutSeconds))
+    }
+
     fun setMtu(state: PersistedAppState, mtu: Int): PersistedAppState =
         state.copy(settings = state.settings.copy(vpnMtu = normalizedAppVpnMtu(mtu)))
 
     fun setProxyQuic(state: PersistedAppState, enabled: Boolean): PersistedAppState =
         state.copy(settings = state.settings.copy(proxyQuicEnabled = enabled))
 
+    /** KeepTop (F2): only the fastest N nodes stay in the running config. */
+    fun setKeepTopEnabled(state: PersistedAppState, enabled: Boolean): PersistedAppState =
+        state.copy(settings = state.settings.copy(keepTopEnabled = enabled))
+
+    /** Hide timed-out proxies (FlClash parity): display filter only, the nodes stay stored. */
+    fun setHideTimeoutProxies(state: PersistedAppState, hide: Boolean): PersistedAppState =
+        state.copy(settings = state.settings.copy(hideTimeoutProxies = hide))
+
     fun setFallbackDirect(state: PersistedAppState, direct: Boolean): PersistedAppState =
         state.copy(settings = state.settings.copy(fallbackDirect = direct))
+
+    /**
+     * Settings reorg (Hiddify batch): the two auto-connect switches lived
+     * only in the Home quick-settings sheet; their canonical home is now
+     * Settings → 通用 → 连接, the sheet keeps them as shortcuts (same
+     * value, two entries — the a1 request-log precedent).
+     */
+    fun setAutoReconnect(state: PersistedAppState, enabled: Boolean): PersistedAppState =
+        state.copy(settings = state.settings.copy(autoReconnect = enabled))
+
+    fun setAutoConnectOnLaunch(state: PersistedAppState, enabled: Boolean): PersistedAppState =
+        state.copy(settings = state.settings.copy(autoConnectOnLaunch = enabled))
+
+    /**
+     * G5: background monitoring interval (1–60 min, default 10). Fail-closed
+     * like setDelayTest: out-of-range values keep the old interval. The
+     * slider is D track's UI; the scheduler reading it is E track's.
+     */
+    fun setMonitorInterval(state: PersistedAppState, minutes: Int): PersistedAppState? {
+        if (minutes !in 1..60) return null
+        return state.copy(settings = state.settings.copy(monitorIntervalMinutes = minutes))
+    }
+
+    /**
+     * G3: settings reset — defaults only. Subscriptions, nodes, rules and
+     * per-app lists stay exactly as they are. Onboarding is not a setting:
+     * resetting must not throw the user back into first-run, so the current
+     * onboarding flag is kept. (The caller guards a running VPN the way
+     * applyRestoredState does; see the wiring note in
+     * HIDDIFY-SETTINGS-LOG.md.)
+     */
+    fun resetSettings(state: PersistedAppState): PersistedAppState =
+        state.copy(settings = AppStateStore.defaultSettings().copy(onboardingCompleted = state.settings.onboardingCompleted))
+
+    /** Request Log screen's recording switch: Info writes the Xray access log, Warning turns it off. */
+    fun setLogLevel(state: PersistedAppState, level: AppLogLevel): PersistedAppState =
+        state.copy(settings = state.settings.copy(logLevel = level))
+
+    /** b4: developer mode on/off (About hero 5 taps to enable, Developer screen switch to disable). */
+    fun setDeveloperMode(state: PersistedAppState, enabled: Boolean): PersistedAppState =
+        state.copy(settings = state.settings.copy(developerMode = enabled))
+
+    /**
+     * Hand-written config (a4). Stores exactly what the user typed; whether
+     * it may run is decided by CustomConfig.validate at the call site (the
+     * editor refuses to enable invalid text) and again at apply time.
+     */
+    fun setCustomConfig(state: PersistedAppState, enabled: Boolean, text: String): PersistedAppState =
+        state.copy(settings = state.settings.copy(customConfigEnabled = enabled, customConfigText = text))
 
     fun setHeartbeat(state: PersistedAppState, minutes: Int): PersistedAppState =
         state.copy(settings = state.settings.copy(heartbeatIntervalMinutes = minutes.takeIf { it in HeartbeatOptionsMinutes } ?: 5))

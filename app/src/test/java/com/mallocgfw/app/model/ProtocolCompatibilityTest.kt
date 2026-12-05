@@ -148,6 +148,25 @@ class ProtocolCompatibilityTest {
         assertEquals(listOf("one", "two", "three"), preview.nodes.map { it.name })
     }
 
+    @Test
+    fun singleHttpNodeLinkIsNotFetchedAsSubscription() {
+        // C1/C2 follow-up: pure fetch-first (27a5c89) fetched a bare
+        // http://user:pass@host:port#name node link as a subscription, hung
+        // on the read timeout and failed the preview. Shape routing keeps
+        // it a node; subscription URLs (with a path) still fetch first.
+        val preview = kotlinx.coroutines.runBlocking {
+            ImportParser.buildPreview("http://u:p@example.com:8080#three")
+        }
+        assertEquals(ServerGroupType.Local, preview.group.type)
+        assertEquals(listOf("three"), preview.nodes.map { it.name })
+        assertTrue(ImportParser.looksLikeHttpProxyShareLink("http://u:p@example.com:8080#three"))
+        assertTrue(ImportParser.looksLikeHttpProxyShareLink("http://example.com:8080#name"))
+        assertTrue(!ImportParser.looksLikeHttpProxyShareLink("https://user:pass@sub.example.com/api"))
+        assertTrue(!ImportParser.looksLikeHttpProxyShareLink("https://sub.example.com/api#frag"))
+        assertTrue(!ImportParser.looksLikeHttpProxyShareLink("https://user:pass@sub.example.com"))
+        assertTrue(!ImportParser.looksLikeHttpProxyShareLink("https://sub.example.com:8443"))
+    }
+
     private fun <T> assertNotNullAnd(value: T?): T {
         assertNotNull(value)
         return value!!

@@ -11,14 +11,18 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.URL
-import javax.net.ssl.HttpsURLConnection
+import java.net.HttpURLConnection
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
@@ -39,18 +43,22 @@ object NodeLatencyTester {
     private const val PROBE_TIMEOUT_SECONDS = 4
 
     /**
-     * A probe request never waits forever: the worker could die between the
-     * queue and the answer (a process that didn't start, an aborted batch),
-     * and a caller blocked on [CompletableDeferred.await] would then keep the
-     * UI's "testing" state for the rest of the session.
+     * S1: a probe that burned its whole timeout without answering. Typed
+     * (not a message string) so the batch path can tell "timed out, worth
+     * one retry with a longer timeout" apart from "failed fast" — a
+     * refused connection or DNS failure fails in milliseconds no matter
+     * how long the timeout is, so retesting those only burns time.
      */
-    private const val PROBE_WAIT_TIMEOUT_MS = (PROBE_TIMEOUT_SECONDS + 12) * 1_000L
+    class ProbeTimeoutException(message: String) : IllegalStateException(message)
+
+    /** S1: timeouts are the only failures a longer second pass can rescue. */
+    fun isTimeoutFailure(error: Throwable?): Boolean =
+        error is ProbeTimeoutException || error is TimeoutCancellationException
 
     /** See [probeFailureStreak]. */
     private const val PROBE_COOLDOWN_MS = 30_000L
     private const val PROBE_COALESCE_MS = 40L
     private const val DIRECT_NETWORK_WAIT_MS = 1_500L
-    private const val PROXY_PROBE_URL = "https://www.gstatic.com/generate_204"
     private const val TAG = "NodeLatencyTester"
     private val processBindingLock = Any()
 
@@ -66,6 +74,40 @@ object NodeLatencyTester {
 
     /** Direct TCP probes at once; a whole group no longer opens hundreds of connections together. */
     private val directProbePermits = Semaphore(MAX_PARALLEL_DIRECT_PROBES)
+
+    /**
+     * S7: one DNS answer per hostname per batch round. A subscription
+     * full of dead domains used to re-resolve the same hostname for every
+     * node and every attempt; inside a round the first lookup answers
+     * every repeat. Keyed by hostname + whether the direct network does
+     * the resolving (the two paths can answer differently). Only
+     * successful lookups are cached, and the cache never outlives the
+     * round — [beginDnsRound]/[endDnsRound] bracket one group test — so
+     * no stale answer can leak into a later test. Single tests and the
+     * heartbeat never open a round and resolve fresh, as before.
+     */
+    private data class DnsCacheKey(val host: String, val direct: Boolean)
+    private val dnsRoundCache = mutableMapOf<DnsCacheKey, List<InetAddress>>()
+    private var dnsRoundActive = false
+
+    /** S7: opens one batch round for [resolveTargets]. */
+    fun beginDnsRound() {
+        synchronized(dnsRoundCache) {
+            dnsRoundCache.clear()
+            dnsRoundActive = true
+        }
+    }
+
+    /** S7: closes the round opened by [beginDnsRound]. */
+    fun endDnsRound() {
+        synchronized(dnsRoundCache) {
+            dnsRoundCache.clear()
+            dnsRoundActive = false
+        }
+    }
+
+    /** S3: a probe that hasn't answered after this long is "no result yet", not silent. */
+    private const val PROVISIONAL_AFTER_MS = 1_000L
 
     /**
      * A user-started test.
@@ -89,11 +131,14 @@ object NodeLatencyTester {
         context: Context,
         node: ServerNode,
         allowTemporaryCore: Boolean = true,
+        /** a8: the probe address + per-request timeout, from settings (defaults = the old constants). */
+        testUrl: String = PROBE_URL,
+        timeoutSeconds: Int = PROBE_TIMEOUT_SECONDS,
     ): Int = withContext(Dispatchers.IO) {
         if (!probePipeCoolingDown()) {
             probeConfig(context, node)?.let { config ->
                 try {
-                    val latency = realProbe(context, config)
+                    val latency = realProbe(context, config, testUrl, timeoutSeconds)
                     probeFailureStreak = 0
                     return@withContext latency
                 } catch (error: LatencyProbeClient.ProbeUnavailable) {
@@ -108,10 +153,37 @@ object NodeLatencyTester {
                     tr("临时内核探测已跳过（批量测速）", "The temporary-core probe was skipped (batch test)", "Проверка временным ядром пропущена (пакетная проверка)"),
                 )
             }
-            temporaryCoreMutex.withLock { withTimeout(TOTAL_TIMEOUT_MS) { measureViaTemporaryXray(context, node) } }
+            // The outer bound follows the timeout (+12s slack, same rule as
+            // the real probe's wait), never below the old 10s.
+            val totalTimeoutMs = maxOf(TOTAL_TIMEOUT_MS, (timeoutSeconds + 12) * 1_000L)
+            temporaryCoreMutex.withLock { withTimeout(totalTimeoutMs) { measureViaTemporaryXray(context, node, testUrl, timeoutSeconds) } }
         } else {
             directProbePermits.withPermit { withTimeout(TOTAL_TIMEOUT_MS) { measureViaDirectPort(context, node) } }
         }
+    }
+
+    /**
+     * S3: staged reporting (Hiddify `on_demand_timeouts` 1s/3s/10s, product
+     * shape only — the probe itself is unchanged). Runs the same real probe
+     * as [measure]; if it hasn't answered after [provisionalAfterMs],
+     * [onProvisional] fires once so the UI can show a "no result yet"
+     * placeholder instead of leaving the row on its pre-test state, and
+     * the real result (or failure) still comes through the return value /
+     * exception. A probe that answers fast never fires the callback.
+     */
+    suspend fun measureStaged(
+        context: Context,
+        node: ServerNode,
+        allowTemporaryCore: Boolean = true,
+        testUrl: String = PROBE_URL,
+        timeoutSeconds: Int = PROBE_TIMEOUT_SECONDS,
+        provisionalAfterMs: Long = PROVISIONAL_AFTER_MS,
+        onProvisional: () -> Unit = {},
+    ): Int = coroutineScope {
+        val deferred = async { measure(context, node, allowTemporaryCore, testUrl, timeoutSeconds) }
+        val answeredQuickly = withTimeoutOrNull(provisionalAfterMs) { deferred.join() } != null
+        if (!answeredQuickly) onProvisional()
+        deferred.await()
     }
 
     /**
@@ -161,18 +233,27 @@ object NodeLatencyTester {
 
     // ---- real probe: requests coalesced into batches of LatencyProbeClient.MAX_BATCH ----
 
-    private class ProbeRequest(val config: String, val result: CompletableDeferred<Int>)
+    // The URL + timeout ride with the request: a batch is coalesced from
+    // one test run (one settings value), and the batch uses the first
+    // request's values for the whole pingBatch call.
+    private class ProbeRequest(val config: String, val result: CompletableDeferred<Int>, val testUrl: String, val timeoutSeconds: Int)
 
     private val probeQueue = Channel<ProbeRequest>(Channel.UNLIMITED)
     private val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val probeWorkerStarted = AtomicBoolean(false)
 
-    private suspend fun realProbe(context: Context, config: String): Int {
-        val request = ProbeRequest(config, CompletableDeferred())
+    private suspend fun realProbe(context: Context, config: String, testUrl: String, timeoutSeconds: Int): Int {
+        val request = ProbeRequest(config, CompletableDeferred(), testUrl, timeoutSeconds)
         startProbeWorker(context.applicationContext)
         probeQueue.send(request)
         return try {
-            withTimeout(PROBE_WAIT_TIMEOUT_MS) { request.result.await() }
+            // A probe request never waits forever: the worker could die
+            // between the queue and the answer (a process that didn't
+            // start, an aborted batch), and a caller blocked on
+            // [CompletableDeferred.await] would then keep the UI's
+            // "testing" state for the rest of the session. The +12s is
+            // the worker's own start-up slack on top of the probe timeout.
+            withTimeout((timeoutSeconds + 12) * 1_000L) { request.result.await() }
         } catch (error: kotlinx.coroutines.TimeoutCancellationException) {
             throw LatencyProbeClient.ProbeUnavailable("the probe didn't answer in time", error)
         }
@@ -200,12 +281,14 @@ object NodeLatencyTester {
     }
 
     private suspend fun answerBatch(context: Context, batch: List<ProbeRequest>) {
+        val testUrl = batch.first().testUrl
+        val timeoutSeconds = batch.first().timeoutSeconds
         val results = runCatching {
             LatencyProbeClient.pingBatch(
                 context,
                 batch.map { LatencyProbeClient.Item(it.config) },
-                PROBE_TIMEOUT_SECONDS,
-                PROBE_URL,
+                timeoutSeconds,
+                testUrl,
             )
         }
         batch.forEachIndexed { index, request ->
@@ -219,7 +302,7 @@ object NodeLatencyTester {
                     )
                     result.delayMs != null -> request.result.complete(result.delayMs)
                     result.timedOut -> request.result.completeExceptionally(
-                        IllegalStateException(tr("节点在 $PROBE_TIMEOUT_SECONDS 秒内没有响应。", "The node didn't answer within $PROBE_TIMEOUT_SECONDS s.", "Узел не ответил за $PROBE_TIMEOUT_SECONDS с.")),
+                        ProbeTimeoutException(tr("节点在 $timeoutSeconds 秒内没有响应。", "The node didn't answer within $timeoutSeconds s.", "Узел не ответил за $timeoutSeconds с.")),
                     )
                     // The outbound couldn't even be built in the probe core:
                     // not a verdict on the node, so the fallback test decides.
@@ -275,7 +358,7 @@ object NodeLatencyTester {
             "QUIC" in transport
     }
 
-    private suspend fun measureViaTemporaryXray(context: Context, node: ServerNode): Int {
+    private suspend fun measureViaTemporaryXray(context: Context, node: ServerNode, testUrl: String = PROBE_URL, timeoutSeconds: Int = PROBE_TIMEOUT_SECONDS): Int {
         if (VpnServiceController.isActuallyRunning(context)) {
             error(tr("当前已连接 VPN，这类节点请先断开当前连接后再检测。", "VPN is connected. Disconnect first to test this kind of node.", "VPN подключён. Чтобы проверить такой узел, сначала отключитесь."))
         }
@@ -284,12 +367,14 @@ object NodeLatencyTester {
         return try {
             // Authenticated SOCKS inbound of the temporary core; the JDK SOCKS
             // client gets credentials from LocalProxyRuntime's scoped Authenticator.
+            // HttpURLConnection (not Https): the configured probe URL may be
+            // plain http (the default is), and https URLs are HttpURLConnections too.
             val proxy = LocalProxyRuntime.current()?.socks?.socksProxy()
                 ?: error(tr("临时 Xray 的本地代理未就绪。", "The temporary Xray local proxy isn't ready.", "Локальный прокси временного Xray не готов."))
-            val connection = (URL(PROXY_PROBE_URL).openConnection(proxy) as HttpsURLConnection).apply {
+            val connection = (URL(testUrl).openConnection(proxy) as HttpURLConnection).apply {
                 requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = CONNECT_TIMEOUT_MS
+                connectTimeout = timeoutSeconds * 1_000
+                readTimeout = timeoutSeconds * 1_000
                 instanceFollowRedirects = true
             }
             try {
@@ -367,6 +452,12 @@ object NodeLatencyTester {
         if (vpnRunning && directNetwork == null) {
             error(tr("当前未找到可用于直连的底层网络，无法在 VPN 开启时直连解析节点域名。", "No underlying network for direct connections, so the node domain can't be resolved while VPN is on.", "Нет базовой сети для прямого подключения: при включённом VPN домен узла разрешить нельзя."))
         }
+        // S7: inside a batch round, a hostname resolved once answers
+        // every repeat from the cache.
+        val dnsKey = DnsCacheKey(address, directNetwork != null)
+        synchronized(dnsRoundCache) {
+            if (dnsRoundActive) dnsRoundCache[dnsKey]?.let { return it }
+        }
         val resolved = runCatching {
             (directNetwork?.getAllByName(address) ?: InetAddress.getAllByName(address)).toList()
         }.recoverCatching { error ->
@@ -375,7 +466,11 @@ object NodeLatencyTester {
             resolveByTemporarilyBindingProcess(context, directNetwork, address)
         }.getOrThrow()
         if (resolved.isEmpty()) error(tr("无法解析节点域名。", "Couldn't resolve the node domain.", "Не удалось разрешить домен узла."))
-        return resolved.sortedByDescending { it is Inet4Address }
+        return resolved.sortedByDescending { it is Inet4Address }.also { sorted ->
+            synchronized(dnsRoundCache) {
+                if (dnsRoundActive) dnsRoundCache[dnsKey] = sorted
+            }
+        }
     }
 
     private fun resolveByTemporarilyBindingProcess(

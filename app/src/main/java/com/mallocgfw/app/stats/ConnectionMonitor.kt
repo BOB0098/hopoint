@@ -47,6 +47,31 @@ data class ConnectionView(
 )
 
 /**
+ * Live per-connection up/down rates (bytes/s) from two consecutive
+ * snapshots: the monitor publishes cumulative bytes, so the rate is
+ * (now - before) / elapsed. A connection seen the first time, or with a
+ * gap outside 0.3–10s (the idle 30s poll, a clock jump), gets no rate —
+ * the UI shows "—" until the next 1s poll fills it. Counters that went
+ * backwards (core restarted) clamp to zero, never negative.
+ */
+fun liveConnectionRates(
+    previous: Map<Long, Triple<Long, Long, Long>>,
+    active: List<TrackedConnection>,
+    nowMs: Long,
+): Map<Long, Pair<Long, Long>> {
+    val rates = mutableMapOf<Long, Pair<Long, Long>>()
+    for (connection in active) {
+        val prev = previous[connection.id] ?: continue
+        val seconds = (nowMs - prev.third) / 1000.0
+        if (seconds < 0.3 || seconds > 10.0) continue
+        val up = ((connection.up - prev.first).coerceAtLeast(0) / seconds).toLong()
+        val down = ((connection.down - prev.second).coerceAtLeast(0) / seconds).toLong()
+        rates[connection.id] = up to down
+    }
+    return rates
+}
+
+/**
  * Reads the core's connection tracker while the VPN runs: publishes the
  * connection list ([view]) and adds the bytes moved to [TrafficStatsStore].
  * Looks every [IDLE_INTERVAL_MS] in the background and every second while

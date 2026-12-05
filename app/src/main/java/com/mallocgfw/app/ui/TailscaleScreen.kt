@@ -3,19 +3,21 @@ package com.mallocgfw.app.ui
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -23,6 +25,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -53,15 +58,27 @@ internal fun TailscaleScreen(
     onLogout: () -> Unit,
 ) {
     val authKey = settings.tailscaleAuthKey
+    // D5: logging out removes the device server-side and clears the saved
+    // key — a destructive, one-tap action until now. Confirm first, like
+    // the delete-source / restore-backup / reset-settings dialogs do.
+    var showLogoutConfirm by rememberSaveable { mutableStateOf(false) }
     // Not keyed on the saved value: every keystroke is saved, and a blank value
     // is stored as the official URL, so keying would refill the field with it
     // as soon as the user clears it to type their own server.
     var controlUrl by rememberSaveable {
         mutableStateOf(settings.tailscaleControlUrl.ifBlank { DEFAULT_TAILSCALE_CONTROL_URL })
     }
+    // The auth key must not survive rotation revealed: revealAuthKey stays a
+    // plain remember on purpose (4.1).
     var revealAuthKey by remember { mutableStateOf(false) }
-    var subnetInput by remember { mutableStateOf("") }
-    var subnetInputError by remember { mutableStateOf<String?>(null) }
+    // Label computed here: semantics {} is not a @Composable scope.
+    val authKeyStateLabel = uiText(
+        if (revealAuthKey) "已显示" else "已隐藏",
+        if (revealAuthKey) "Shown" else "Hidden",
+        if (revealAuthKey) "Показан" else "Скрыт",
+    )
+    var subnetInput by rememberSaveable { mutableStateOf("") }
+    var subnetInputError by rememberSaveable { mutableStateOf<String?>(null) }
     val selectedSubnetRoutes = settings.tailscaleSubnetRoutes
         .mapNotNull(::normalizePrivateTailscaleSubnet)
         .distinct()
@@ -83,20 +100,19 @@ internal fun TailscaleScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
         item {
             AppTopBar(title = "Tailscale", subtitle = "Tailnet 分流", onBack = onBack)
         }
         item {
-            SettingsGroup(title = "全局模块") {
+            SettingsGroup(title = "全局模块", contentArrangement = Arrangement.spacedBy(Spacing.Large)) {
                 SettingToggleRow(
                     title = "启用 Tailscale",
                     subtitle = "只接管 Tailnet 流量；设置变更会重载模块。",
                     checked = settings.tailscaleEnabled,
                     onToggle = { onEnabledChange(!settings.tailscaleEnabled) },
                 )
-                Spacer(Modifier.height(12.dp))
                 Text(
                     text = when (snapshot.status) {
                         TailscaleRuntimeStatus.Connected -> uiText("已连接", "Connected") + snapshot.ipv4?.let { " · $it" }.orEmpty()
@@ -108,12 +124,12 @@ internal fun TailscaleScreen(
                     fontWeight = FontWeight.Bold,
                 )
                 snapshot.tailnet?.let { tailnet ->
-                    Text("Tailnet · $tailnet", color = TextSecondary, modifier = Modifier.padding(top = 4.dp))
+                    Text("Tailnet · $tailnet", color = TextSecondary)
                 }
             }
         }
         item {
-            SettingsGroup(title = "认证与控制面") {
+            SettingsGroup(title = "认证与控制面", contentArrangement = Arrangement.spacedBy(Spacing.Large)) {
                 OutlinedTextField(
                     value = authKey,
                     onValueChange = onAuthKeyChange,
@@ -123,21 +139,26 @@ internal fun TailscaleScreen(
                     singleLine = true,
                     visualTransformation = if (revealAuthKey) VisualTransformation.None else PasswordVisualTransformation(),
                     trailingIcon = {
-                        Text(
-                            text = uiText(if (revealAuthKey) "隐藏" else "显示"),
+                        // 48dp hit area around the small "显示/隐藏" label.
+                        Box(
                             modifier = Modifier
-                                .padding(end = 12.dp)
+                                .heightIn(min = TouchTarget.Min)
+                                .semantics { stateDescription = authKeyStateLabel }
                                 .clickable { revealAuthKey = !revealAuthKey },
-                            color = TextSecondary,
-                        )
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = uiText(if (revealAuthKey) "隐藏" else "显示"),
+                                modifier = Modifier.padding(end = Spacing.Large),
+                                color = TextSecondary,
+                            )
+                        }
                     },
                 )
                 Text(
                     uiText("保存在本机应用私有设置中；显示密钥时请注意周围环境。"),
                     color = TextSecondary,
-                    modifier = Modifier.padding(top = 6.dp),
                 )
-                Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = controlUrl,
                     onValueChange = { value ->
@@ -150,7 +171,6 @@ internal fun TailscaleScreen(
                     singleLine = true,
                 )
                 if (settings.tailscaleEnabled) {
-                    Spacer(Modifier.height(12.dp))
                     ButtonRow(
                         primaryText = "应用设置并重新连接",
                         onPrimary = {
@@ -164,20 +184,18 @@ internal fun TailscaleScreen(
                     Text(
                         uiText("填写认证信息后，打开上方“启用 Tailscale”开关即可连接。"),
                         color = TextSecondary,
-                        modifier = Modifier.padding(top = 12.dp),
                     )
                 }
             }
         }
         item {
-            SettingsGroup(title = "连接行为") {
+            SettingsGroup(title = "连接行为", contentArrangement = Arrangement.spacedBy(Spacing.Large)) {
                 SettingToggleRow(
                     title = "始终使用 DERP",
                     subtitle = "禁用直连 UDP，所有 Tailnet 通信通过 DERP 中继。",
                     checked = settings.tailscaleAlwaysUseDerp,
                     onToggle = { onAlwaysDerpChange(!settings.tailscaleAlwaysUseDerp) },
                 )
-                Spacer(Modifier.height(12.dp))
                 SettingInfoRow(
                     title = "MagicDNS",
                     subtitle = uiText("Tailnet 设备名称（如 nas.xxx.ts.net）在 VPN 内可直接访问；其他域名的 DNS 保持原有设置。") +
@@ -186,7 +204,7 @@ internal fun TailscaleScreen(
             }
         }
         item {
-            SettingsGroup(title = "子网访问") {
+            SettingsGroup(title = "子网访问", contentArrangement = Arrangement.spacedBy(Spacing.Large)) {
                 Text(
                     uiText("仅启用你选择的私有子网。未设置时不会接管任何局域网地址。"),
                     color = TextSecondary,
@@ -195,11 +213,9 @@ internal fun TailscaleScreen(
                     Text(
                         uiText("当前没有检测到已批准的 Tailscale 子网路由。"),
                         color = TextSecondary,
-                        modifier = Modifier.padding(top = 10.dp),
                     )
                 }
                 advertisedSubnetOwners.toSortedMap().forEach { (route, owners) ->
-                    Spacer(Modifier.height(10.dp))
                     SettingToggleRow(
                         title = route,
                         subtitle = uiText("由 ${owners.joinToString()} 公布", "Advertised by ${owners.joinToString()}", "Объявлено: ${owners.joinToString()}"),
@@ -216,7 +232,6 @@ internal fun TailscaleScreen(
                     )
                 }
                 unavailableSelectedRoutes.forEach { route ->
-                    Spacer(Modifier.height(10.dp))
                     SettingToggleRow(
                         title = route,
                         subtitle = "当前未由 Tailnet 公布，不会激活",
@@ -224,7 +239,6 @@ internal fun TailscaleScreen(
                         onToggle = { onSubnetRoutesChange(selectedSubnetRoutes - route) },
                     )
                 }
-                Spacer(Modifier.height(12.dp))
                 OutlinedTextField(
                     value = subnetInput,
                     onValueChange = {
@@ -241,10 +255,8 @@ internal fun TailscaleScreen(
                     Text(
                         uiText(message),
                         color = Error,
-                        modifier = Modifier.padding(top = 6.dp),
                     )
                 }
-                Spacer(Modifier.height(10.dp))
                 OutlinedActionButton(
                     text = "添加子网",
                     onClick = {
@@ -263,16 +275,18 @@ internal fun TailscaleScreen(
             }
         }
         item {
-            SettingsGroup(title = "出口节点") {
+            SettingsGroup(title = "出口节点", contentArrangement = Arrangement.spacedBy(Spacing.Large)) {
                 Text(
                     uiText("选择后，当前 VPN 的默认流量将优先通过该 Tailscale 出口节点。留空则仅处理 Tailnet 流量。"),
                     color = TextSecondary,
                 )
-                Spacer(Modifier.height(12.dp))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
+                    // No end fade here: the DstIn fade draws a black bar
+                    // on light theme on a real phone (2026-12-04); the
+                    // cut-off chips still hint that the row scrolls.
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     ModeChip("不使用", settings.tailscaleExitNodeId.isBlank()) { onExitNodeChange("") }
@@ -295,7 +309,7 @@ internal fun TailscaleScreen(
                 SectionLabel("设备")
             }
         }
-        items(snapshot.peers, key = { it.id.ifBlank { it.dnsName } }) { peer ->
+        items(snapshot.peers, key = { it.id.ifBlank { it.dnsName } }, contentType = { "peer" }) { peer ->
             val noMagicDnsName = uiText("无 MagicDNS 名称")
             val onlineLabel = uiText("在线")
             val offlineLabel = uiText("离线")
@@ -313,7 +327,7 @@ internal fun TailscaleScreen(
                         if (peer.canExit) append(" · $exitNodeLabel")
                     },
                     color = TextSecondary,
-                    modifier = Modifier.padding(top = 4.dp),
+                    modifier = Modifier.padding(top = Spacing.Small),
                 )
                 val tailscaleAddresses = listOfNotNull(peer.ipv4, peer.ipv6)
                 Text(
@@ -323,15 +337,40 @@ internal fun TailscaleScreen(
                         uiText("Tailscale IP：", "Tailscale IP: ") + tailscaleAddresses.joinToString(" · ")
                     },
                     color = TextSecondary,
-                    modifier = Modifier.padding(top = 4.dp),
+                    modifier = Modifier.padding(top = Spacing.Small),
                 )
                 if (peer.routes.isNotEmpty()) {
-                    Text(uiText("子网路由：", "Subnet routes: ", "Маршруты подсетей: ") + peer.routes.joinToString(), color = TextSecondary, modifier = Modifier.padding(top = 4.dp))
+                    Text(uiText("子网路由：", "Subnet routes: ", "Маршруты подсетей: ") + peer.routes.joinToString(), color = TextSecondary, modifier = Modifier.padding(top = Spacing.Small))
                 }
             }
         }
         item {
-            OutlinedActionButton(text = "退出并移除此设备", onClick = onLogout)
+            OutlinedActionButton(text = "退出并移除此设备", onClick = { showLogoutConfirm = true })
         }
+    }
+    if (showLogoutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showLogoutConfirm = false },
+            title = { Text(uiText("退出 Tailscale 并移除此设备？", "Log out of Tailscale and remove this device?", "Выйти из Tailscale и удалить это устройство?")) },
+            text = {
+                Text(
+                    uiText(
+                        "设备将从 Tailnet 移除，须用新的密钥重新登录才能再用 Tailscale。已存的密钥也会一并清除。",
+                        "This device will be removed from the tailnet; you'll need a new key to sign in again. The saved key is cleared too.",
+                        "Устройство будет удалено из tailnet; для повторного входа понадобится новый ключ. Сохранённый ключ тоже будет удалён.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { showLogoutConfirm = false; onLogout() }) {
+                    Text(uiText("退出并移除", "Log out & remove", "Выйти и удалить"), color = Error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutConfirm = false }) {
+                    Text(uiText("取消", "Cancel", "Отмена"))
+                }
+            },
+        )
     }
 }

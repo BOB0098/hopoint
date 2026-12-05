@@ -50,6 +50,25 @@ class ConfigBackupTest {
     }
 
     @Test
+    fun webDavSettingsSurviveExportAndRestore() {
+        val original = state().copy(
+            settings = AppStateStore.defaultSettings().copy(
+                webDavServerUrl = "https://dav.example.com/dav",
+                webDavUsername = "alice",
+                webDavPassword = "secret",
+                webDavAutoBackup = true,
+                webDavLastBackupMs = 1_700_000_000_000L,
+            ),
+        )
+        val restored = ConfigBackup.parse(ConfigBackup.export(original, "1.0.1", nowMs = 1_800_000_000_000L))
+        assertEquals("https://dav.example.com/dav", restored.settings.webDavServerUrl)
+        assertEquals("alice", restored.settings.webDavUsername)
+        assertEquals("secret", restored.settings.webDavPassword)
+        assertTrue(restored.settings.webDavAutoBackup)
+        assertEquals(1_700_000_000_000L, restored.settings.webDavLastBackupMs)
+    }
+
+    @Test
     fun otherFilesAreRefusedWithAReason() {
         listOf("", "not json", "{}", """{"app":"Other","format":1,"state":{}}""", """{"app":"PurpleBear","format":1}""").forEach { text ->
             try {

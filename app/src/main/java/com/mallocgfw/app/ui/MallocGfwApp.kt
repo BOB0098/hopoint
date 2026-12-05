@@ -4,6 +4,7 @@ import com.mallocgfw.app.core.AppController
 import com.mallocgfw.app.core.api.CoreApiProvider
 import com.mallocgfw.app.core.api.androidCoreConfig
 import com.mallocgfw.app.core.StateOps
+import com.mallocgfw.app.mcp.McpRuntime
 import android.Manifest
 import android.app.Activity
 import android.app.StatusBarManager
@@ -13,8 +14,20 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import android.net.VpnService
 import android.os.Build
-import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedContentTransitionScope
+import androidx.compose.animation.AnimatedVisibilityScope
+import androidx.compose.animation.ExperimentalSharedTransitionApi
+import androidx.compose.animation.SharedTransitionLayout
+import androidx.compose.animation.SharedTransitionScope
+import androidx.compose.animation.ContentTransform
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -26,6 +39,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,6 +48,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Icon
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
@@ -52,12 +67,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -68,12 +85,14 @@ import com.mallocgfw.app.MainActivity
 import com.mallocgfw.app.R
 import com.mallocgfw.app.model.AppScreen
 import com.mallocgfw.app.model.AppDnsMode
+import com.mallocgfw.app.model.CustomConfig
 import com.mallocgfw.app.model.AppGeoRoutingRegion
 import com.mallocgfw.app.model.ConnectionStatus
 import com.mallocgfw.app.model.ImportLinks
 import com.mallocgfw.app.model.ImportParser
 import com.mallocgfw.app.model.ImportPreview
 import com.mallocgfw.app.model.AppLanguage
+import com.mallocgfw.app.model.AppLogLevel
 import com.mallocgfw.app.model.LocalNodeDraft
 import com.mallocgfw.app.model.MainTab
 import com.mallocgfw.app.model.ManualNodeFactory
@@ -96,7 +115,7 @@ import com.mallocgfw.app.model.tr
 import com.mallocgfw.app.core.RuleAnalysisCollector
 import com.mallocgfw.app.core.RuleAnalysisReport
 import com.mallocgfw.app.model.mergedSubscriptionGroupNodes
-import com.mallocgfw.app.model.normalizedAppVpnMtu
+import com.mallocgfw.app.model.KeepTopPool
 import com.mallocgfw.app.model.RuleTargetPolicy
 import com.mallocgfw.app.model.StreamingMediaManager
 import com.mallocgfw.app.model.subscriptionMergeKey
@@ -111,6 +130,9 @@ import com.mallocgfw.app.update.AppUpdateStatus
 import com.mallocgfw.app.update.AppUpdateUiState
 import com.mallocgfw.app.sync.BackgroundSyncManager
 import com.mallocgfw.app.sync.DailySyncScheduler
+import com.mallocgfw.app.sync.MonitorScheduler
+import com.mallocgfw.app.sync.WebDavBackup
+import com.mallocgfw.app.sync.WebDavBackupScheduler
 import com.mallocgfw.app.sync.SubscriptionReminders
 import com.mallocgfw.app.sync.SyncNotifications
 import com.mallocgfw.app.quicksettings.VpnQuickSettingsTileService
@@ -120,6 +142,7 @@ import com.mallocgfw.app.xray.GeoDataManager
 import com.mallocgfw.app.xray.GeoDataSnapshot
 import com.mallocgfw.app.xray.GeoDataStatus
 import com.mallocgfw.app.xray.NodeLatencyTester
+import com.mallocgfw.app.xray.NodeMonitor
 import com.mallocgfw.app.xray.NodeSpeedTester
 import com.mallocgfw.app.xray.AutoSelectRunner
 import com.mallocgfw.app.xray.TailscaleRuntimeManager
@@ -132,9 +155,45 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Collections
 
+/**
+ * P3-A: shared-element helper. Applies [SharedTransitionScope.sharedElement]
+ * for [key] only when both scopes are present; otherwise returns the
+ * receiver unchanged, so screens keep working from call sites that do not
+ * pass scopes (and so a mismatched/missing key degrades to the plain page
+ * transition instead of crashing). The scopes never flip null<->non-null
+ * for a given screen instance: MallocGfwApp always passes both, other
+ * call sites always pass neither.
+ *
+ * Keys carry a source prefix ("home" / "servers" / "custom" / "default") so
+ * two lists that can show the same node/rule id never share a key while
+ * both are mounted — e.g. tabbing Home -> Servers must not fling the node
+ * name from the Home card into the Servers row. The detail side takes its
+ * prefix from the screen it was opened from (screenHistory.lastOrNull());
+ * a prefix mismatch simply means no shared element runs.
+ */
+@OptIn(ExperimentalSharedTransitionApi::class)
+@Composable
+internal fun Modifier.sharedElementOrSelf(
+    key: String?,
+    sharedTransitionScope: SharedTransitionScope?,
+    animatedVisibilityScope: AnimatedVisibilityScope?,
+): Modifier {
+    val scope = sharedTransitionScope
+    val visibilityScope = animatedVisibilityScope
+    if (key == null || scope == null || visibilityScope == null) return this
+    val state = scope.rememberSharedContentState(key = key)
+    return with(scope) {
+        sharedElement(sharedContentState = state, animatedVisibilityScope = visibilityScope)
+    }
+}
+
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 fun MallocGfwApp(
     launchRequest: MainActivity.LaunchRequest? = null,
@@ -149,10 +208,21 @@ fun MallocGfwApp(
     val initialState = initialLoad.state
     val xraySnapshot by XrayCoreManager.snapshot.collectAsState()
     val tailscaleSnapshot by TailscaleRuntimeManager.snapshot.collectAsState()
+    val mcpStatus by McpRuntime.status.collectAsState()
     val vpnSnapshot by VpnRuntimeStore.snapshot.collectAsState()
     val unappliedStreamingServices by StreamingMediaManager.unappliedServices.collectAsState()
     var screen by rememberSaveable { mutableStateOf(AppScreen.Launch) }
     var screenHistory by rememberSaveable { mutableStateOf(listOf<AppScreen>()) }
+    // P3-A: direction of the last navigation, read by pageTransitionSpec.
+    // True only for a back navigation (onBack); every forward step
+    // (goToMain / navigateSecondary) clears it. Set after the navigation
+    // itself inside onBack, because onBack routes through goToMain.
+    // P3-A: shared-element key prefix for the detail page, captured when
+    // the detail is opened (not derived from screenHistory, which onBack
+    // has already popped by the time the return transition runs).
+    var nodeDetailSharedPrefix by rememberSaveable { mutableStateOf<String?>(null) }
+    var ruleDetailSharedPrefix by rememberSaveable { mutableStateOf<String?>(null) }
+    var isBackNavigation by remember { mutableStateOf(false) }
     var previousMainTab by rememberSaveable { mutableStateOf(MainTab.Home) }
     // Where "Add nodes" was opened from (Nodes "+", or Home with no nodes yet).
     var importReturnTab by rememberSaveable { mutableStateOf(MainTab.Servers) }
@@ -166,40 +236,56 @@ fun MallocGfwApp(
     var selectedServerId: String by AppStateField(
         { s -> s.selectedServerId.ifBlank { s.servers.firstOrNull { !it.hiddenUnsupported }?.id.orEmpty() } },
     ) { s, v -> s.copy(selectedServerId = v) }
+    // Nodes page current group (FlClash proxies tab): the chip bar shows
+    // this group; "" means "the group holding the selected node, else
+    // the first" (currentServerSection).
+    var currentServerGroupId: String by AppStateField({ it.currentServerGroupId }) { s, v -> s.copy(currentServerGroupId = v) }
+    // Last "全部同步" batch completion (b7): null until the first full
+    // update has run; shown on the 配置 tab.
+    var lastRefreshAllAtMs: Long? by AppStateField({ it.lastRefreshAllAtMs }) { s, v -> s.copy(lastRefreshAllAtMs = v) }
     var selectedRuleSourceId by rememberSaveable {
         mutableStateOf(initialState.ruleSources.firstOrNull()?.id.orEmpty())
     }
+    /** The subscription whose override editor is open (a3); "" when none. */
+    var selectedOverrideSubscriptionId by rememberSaveable { mutableStateOf("") }
     var ruleEditorSourceId by rememberSaveable { mutableStateOf<String?>(null) }
     var ruleEditorKind by rememberSaveable { mutableStateOf(RuleSourceKind.RemoteUrl) }
     var preProxyPickerOwnerNodeId by rememberSaveable { mutableStateOf<String?>(null) }
     var nodeLinkPickerMode by rememberSaveable { mutableStateOf(NodeLinkPickerMode.PreProxy) }
-    var serverFilter by rememberSaveable { mutableStateOf("all") }
     var showSpeedTestOptions by remember { mutableStateOf(false) }
-    var serverSearch by rememberSaveable { mutableStateOf("") }
+    // G1: the Settings → General → Speed test row opens the same dialog
+    // in settings mode (size default only, no test runs).
+    var showSettingsSpeedTestDialog by rememberSaveable { mutableStateOf(false) }
+    // F7 anchor: long-press on the Nodes page jumps to General scrolled
+    // to the Speed test group; consumed by GeneralSettingsScreen.
+    var settingsGeneralScrollTarget by remember { mutableStateOf<String?>(null) }
     var importInput by rememberSaveable { mutableStateOf("") }
     val servers: List<ServerNode> by AppStateView { it.servers }
+    // F2 KeepTop pool preview for the nodes-page footer: the members the
+    // next connect would balance across, from the same saved measurements
+    // the connect path reads (no new probes here). Recomputed when the
+    // nodes or the settings change — the same moments the pool itself
+    // would change.
+    // A9: the same membership test evaluate() uses, so the preview counts
+    // the pool the next connect would really run. usable() reads whether
+    // the VPN is running, so connectionStatus is a remember key.
+    val keepTopPoolSize = remember(servers, selectedServerId, appSettings, connectionStatus) {
+        KeepTopPool.select(
+            selected = servers.firstOrNull { it.id == selectedServerId },
+            servers = servers,
+            settings = appSettings,
+            usable = AutoSelectRunner.usable(context),
+        )?.members?.size ?: 0
+    }
     val serverGroups: List<ServerGroup> by AppStateView { it.serverGroups }
     val subscriptions: List<SubscriptionItem> by AppStateView { it.subscriptions }
     val ruleSources: List<RuleSourceItem> by AppStateView { it.ruleSources }
     val recentImports: List<String> by AppStateView { it.recentImports }
     val protectedApps: List<ProtectedApp> by AppStateView { it.protectedApps }
-    // Nodes tab: only the group holding the node in use starts expanded (Local
-    // when nothing is in use yet, so its "add a node" hint shows). Fixed at
-    // launch, so picking a node never folds a group under the finger; groups
-    // the user opens or closes keep that.
-    val initialExpandedGroupId = remember(initialState) {
-        val inUseId = initialState.selectedServerId.ifBlank {
-            initialState.servers.firstOrNull { !it.hiddenUnsupported }?.id.orEmpty()
-        }
-        initialState.servers.firstOrNull { it.id == inUseId }?.groupId ?: ImportParser.LOCAL_GROUP_ID
-    }
-    val expandedGroups = remember {
-        mutableStateMapOf<String, Boolean>().apply {
-            initialState.serverGroups.forEach { group ->
-                put(group.id, group.id == initialExpandedGroupId)
-            }
-        }
-    }
+    // Nodes tab: the chip bar shows one group at a time (FlClash proxies
+    // tab); the group is remembered in [currentServerGroupId]. There are
+    // no collapsible sections anymore, so there is no per-group expanded
+    // map to keep.
     var diagnostics by remember { mutableStateOf(buildDiagnostics()) }
     var diagnosticRunId by remember { mutableIntStateOf(0) }
     var pendingImport by remember { mutableStateOf<ImportPreview?>(null) }
@@ -211,10 +297,37 @@ fun MallocGfwApp(
         mutableIntStateOf(initialLoad.newlyHiddenUnsupportedNodeCount)
     }
     var runtimeMessage by remember { mutableStateOf<String?>(null) }
+    // T3-2: a failed camera scan must unlock the camera and show the error
+    // on the scan page. importScannedCode bumps this on failure; the scan
+    // screen resets its lock and shows the message when it changes.
+    var qrScanFailureNonce by remember { mutableIntStateOf(0) }
+    var qrScanFailureMessage by remember { mutableStateOf<String?>(null) }
     var ruleMessage by remember { mutableStateOf<String?>(null) }
     /** "Geo data updated", shown for a moment in the Geo line at the bottom of Rules. */
     var geoDataUpdatedNotice by remember { mutableStateOf(false) }
-    var subscriptionMessage by remember { mutableStateOf<String?>(null) }
+    // C7: survives rotation — a plain remember dropped the banner and
+    // its per-item failure list before the user had read them.
+    var subscriptionMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    // "全部同步" batch (FlClash profiles.dart _handleRefreshAll): the
+    // per-item failures of the last batch, shown when the user taps the
+    // "更新失败 N 项" banner. Cleared when a new batch starts and by any
+    // single refresh, so the banner never opens a stale list.
+    // C7: rememberSaveable too — Pair is not Parcelable, so the list is
+    // flattened to strings by an explicit saver instead of relying on
+    // the default saver.
+    var refreshFailures by rememberSaveable(
+        stateSaver = listSaver(
+            save = { failures -> failures.flatMap { (name, error) -> listOf(name, error) } },
+            restore = { flat ->
+                flat.filterIsInstance<String>().chunked(2).mapNotNull { part ->
+                    if (part.size == 2) part[0] to part[1] else null
+                }
+            },
+        ),
+    ) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    // Monotonic id so only the newest "全部同步" batch may write the
+    // final summary; an older batch finishing late must not overwrite it.
+    var refreshAllBatchId by remember { mutableIntStateOf(0) }
     var settingsMessage by remember { mutableStateOf<String?>(null) }
     var updateState by remember { mutableStateOf(AppUpdateUiState()) }
     // Red dots on Me, Settings, About and "Check for updates" while a newer
@@ -233,8 +346,12 @@ fun MallocGfwApp(
     var showUpdatePrompt by rememberSaveable { mutableStateOf(false) }
     var showLatestVersionDialog by rememberSaveable { mutableStateOf(false) }
     var pendingVpnServerId by rememberSaveable { mutableStateOf<String?>(null) }
+    /** Whether the pending permission-grant connect was automatic: carried to beginConnect's guard. */
+    var pendingVpnAutomatic by rememberSaveable { mutableStateOf(false) }
     var pendingReconnectServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingReconnectMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    /** Whether the queued blocking reconnect was automatic (not a tap): carried to beginConnect's guard. */
+    var pendingReconnectAutomatic by rememberSaveable { mutableStateOf(false) }
     var blockingReconnectInFlight by rememberSaveable { mutableStateOf(false) }
     var ruleAnalysisReport by remember { mutableStateOf<RuleAnalysisReport?>(null) }
     var ruleAnalysisInFlight by remember { mutableStateOf(false) }
@@ -246,14 +363,11 @@ fun MallocGfwApp(
     var pendingStreamingRoutingApply by rememberSaveable { mutableStateOf(false) }
     var disconnectInFlight by rememberSaveable { mutableStateOf(false) }
     var lastAutoLatencyProbeServerId by rememberSaveable { mutableStateOf<String?>(null) }
-    var pendingHomeSwitchPromptServerId by rememberSaveable { mutableStateOf<String?>(null) }
-    var homeSwitchFocusNonce by rememberSaveable { mutableIntStateOf(0) }
     var lastRequestedConnectionServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var lastFallbackTargetServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var defaultRulesBootstrapped by rememberSaveable { mutableStateOf(false) }
     /** Bumped to check again for rule lists to download (after a restore). */
     var ruleBootstrapNonce by remember { mutableIntStateOf(0) }
-    var autoConnectAttemptedServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var manualDisconnectRequested by rememberSaveable { mutableStateOf(false) }
     var perAppSearch by rememberSaveable { mutableStateOf("") }
     var selectedStreamingServiceId by rememberSaveable { mutableStateOf("") }
@@ -277,13 +391,20 @@ fun MallocGfwApp(
     var syncInFlight by remember { mutableStateOf(false) }
     var logViewerText by remember { mutableStateOf("") }
     val homeListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
-    val serversListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val rulesListState = rememberSaveable(saver = LazyListState.Saver) { LazyListState() }
     val latencyTestInFlight = remember { mutableStateMapOf<String, Boolean>() }
+    /** S3: nodes whose probe has run 1 s without answering yet — their rows
+     * show "暂无结果" instead of the pre-test state until the real result
+     * lands. Cleared with the in-flight mark in runLatencyTest. */
+    val latencyProvisionalIds = remember { mutableStateMapOf<String, Boolean>() }
     // A group test finishes hundreds of nodes; rebuilding every section for
-    // each of them is what made the list stop responding. Twice a second is
-    // plenty for numbers the user is only glancing at.
+    // each of them is what made the list stop responding. Five times a
+    // second is plenty for numbers the user is only glancing at.
     var lastLatencyWarmAtMs by remember { mutableStateOf(0L) }
+    // Same throttle for the download path: it used to rebuild the sections
+    // after every single node (one at a time, but a group test is still
+    // dozens of rebuilds); five times a second is plenty there too.
+    var lastDownloadWarmAtMs by remember { mutableStateOf(0L) }
     val downloadTestInFlight = remember { mutableStateMapOf<String, Boolean>() }
     var downloadGroupJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var downloadGroupId by remember { mutableStateOf<String?>(null) }
@@ -291,6 +412,10 @@ fun MallocGfwApp(
     val ruleUpdateInFlight = remember { mutableStateMapOf<String, Boolean>() }
     val subscriptionRefreshInFlight = remember { mutableStateMapOf<String, Boolean>() }
     var preloadedDefaultServerSections by remember { mutableStateOf<List<ServerSection>>(emptyList()) }
+    // Loading gate for the nodes screen: false until the first async warm
+    // lands, so the screen never flashes its empty state first. The screen
+    // agent reads this as serversLoading = !serverSectionsWarmed.
+    var serverSectionsWarmed by remember { mutableStateOf(false) }
     var serverPreloadRevision by remember { mutableIntStateOf(0) }
 
     fun warmServerSections() {
@@ -308,11 +433,24 @@ fun MallocGfwApp(
             }
             if (serverPreloadRevision == revision) {
                 preloadedDefaultServerSections = warmed
+                serverSectionsWarmed = true
             }
         }
     }
 
     fun currentPersistedState(): PersistedAppState = AppController.current()
+
+    /**
+     * Another app's VPN, confirmed twice 500 ms apart: right after our own
+     * tunnel goes down the system can still briefly report a VPN network,
+     * and that must not read as "another VPN". Only used by automatic
+     * connects/reconnects — a manual tap never calls this.
+     */
+    suspend fun anotherVpnActiveConfirmed(): Boolean {
+        if (!VpnServiceController.isAnotherVpnActive(context)) return false
+        delay(500)
+        return VpnServiceController.isAnotherVpnActive(context)
+    }
 
     fun applyPersistedState(nextState: PersistedAppState) {
         AppController.edit { nextState }
@@ -320,6 +458,7 @@ fun MallocGfwApp(
     }
 
     fun goToMain(tab: MainTab) {
+        isBackNavigation = false
         if (screen == AppScreen.Subscriptions && tab != MainTab.Import) {
             subscriptionMessage = null
         }
@@ -332,37 +471,25 @@ fun MallocGfwApp(
         screen = when (tab) {
             MainTab.Home -> AppScreen.Home
             MainTab.Servers -> AppScreen.Servers
-            MainTab.Rules -> AppScreen.Rules
+            MainTab.Subscriptions -> AppScreen.Subscriptions
+            MainTab.Settings -> AppScreen.Settings
             MainTab.Import -> AppScreen.Import
-            MainTab.Me -> AppScreen.Me
         }
     }
 
     fun syncMainTabWithScreen(target: AppScreen) {
-        mainTab = when (target) {
-            AppScreen.Home, AppScreen.QrScanner -> MainTab.Home
-            AppScreen.Servers, AppScreen.NodeDetail, AppScreen.LocalNodeBuilder, AppScreen.PreProxyNodePicker, AppScreen.AutoSelect -> MainTab.Servers
-            AppScreen.Rules, AppScreen.RuleSourceDetail, AppScreen.AddRuleSource,
-            AppScreen.CustomRules, AppScreen.DefaultRules,
-            AppScreen.PerApp, AppScreen.PerAppNodePicker, AppScreen.MediaRouting, AppScreen.MediaRoutingNodePicker -> MainTab.Rules
-            AppScreen.Import, AppScreen.ConfirmImport, AppScreen.Subscriptions -> MainTab.Import
-            AppScreen.Me, AppScreen.Diagnostics, AppScreen.Settings, AppScreen.Permission,
-            AppScreen.OpenSourceLicenses, AppScreen.About, AppScreen.Mcp, AppScreen.LogViewer,
-            AppScreen.Tailscale, AppScreen.Stats, AppScreen.WifiRules -> MainTab.Me
-            else -> mainTab
-        }
+        mainTab = target.toMainTab(fallback = mainTab)
     }
 
+    // Selection only — it must never connect by itself: opening a node's
+    // detail page or a pre-proxy/fallback picker selects the node to show
+    // it, and switching the live tunnel is a separate, explicit step
+    // (the Servers list's onSelectServer switches directly; the detail
+    // page has its own "连接" button). The staging assignment that lived
+    // here ("待切换节点" banner + a second tap) was removed 2026-12-04:
+    // tapping a node while connected switches at once.
     fun selectServerForUi(serverId: String) {
         selectedServerId = serverId
-        val activeServerId = vpnSnapshot.activeServerId
-        pendingHomeSwitchPromptServerId = when {
-            screen != AppScreen.Servers -> null
-            connectionStatus != ConnectionStatus.Connected -> null
-            activeServerId.isNullOrBlank() -> null
-            serverId == activeServerId -> null
-            else -> serverId
-        }
     }
 
     fun navigateSecondary(target: AppScreen) {
@@ -370,37 +497,28 @@ fun MallocGfwApp(
             subscriptionMessage = null
         }
         if (screen == target) return
-        previousMainTab = when (screen) {
-            AppScreen.Home, AppScreen.QrScanner -> MainTab.Home
-            AppScreen.Servers, AppScreen.NodeDetail, AppScreen.LocalNodeBuilder, AppScreen.AutoSelect -> MainTab.Servers
-            AppScreen.PreProxyNodePicker -> MainTab.Servers
-            AppScreen.Rules, AppScreen.RuleSourceDetail, AppScreen.AddRuleSource,
-            AppScreen.CustomRules, AppScreen.DefaultRules,
-            AppScreen.PerApp, AppScreen.PerAppNodePicker, AppScreen.MediaRouting, AppScreen.MediaRoutingNodePicker -> MainTab.Rules
-            AppScreen.Import, AppScreen.ConfirmImport, AppScreen.Subscriptions -> MainTab.Import
-            AppScreen.Me, AppScreen.Diagnostics, AppScreen.Settings, AppScreen.Permission,
-            AppScreen.OpenSourceLicenses, AppScreen.About, AppScreen.Mcp, AppScreen.LogViewer,
-            AppScreen.Tailscale, AppScreen.Stats, AppScreen.WifiRules -> MainTab.Me
-            else -> MainTab.Home
-        }
+        isBackNavigation = false
+        previousMainTab = screen.toMainTab(fallback = MainTab.Home)
         screenHistory = screenHistory + screen
         screen = target
     }
 
-    fun startVpnService(serverId: String) {
+    fun startVpnService(serverId: String, automatic: Boolean = false) {
         lastRequestedConnectionServerId = serverId
         val server = servers.firstOrNull { it.id == serverId }
             ?: error("未找到要连接的节点。")
-        VpnServiceController.start(context, server)
+        VpnServiceController.start(context, server, automatic = automatic)
     }
 
     fun scheduleBlockingReconnect(
         server: ServerNode,
         message: String,
         disconnectFirst: Boolean,
+        automatic: Boolean = true,
     ) {
         pendingReconnectServerId = server.id
         pendingReconnectMessage = message
+        pendingReconnectAutomatic = automatic
         blockingReconnectInFlight = true
         blockingReconnectMessage = message
         blockingReconnectSawDrop = !disconnectFirst
@@ -416,11 +534,18 @@ fun MallocGfwApp(
         }
     }
 
-    fun reconnectVpnForSettingsChange(server: ServerNode, message: String) {
+    /**
+     * [automatic]: a settings change / failover reconnect, not a tap.
+     * Defaults to true — every caller except the manual node switch in
+     * [connectOrSwitchServer] is automatic. Automatic reconnects stand
+     * down at the service when another app's VPN owns the slot.
+     */
+    fun reconnectVpnForSettingsChange(server: ServerNode, message: String, automatic: Boolean = true) {
         scheduleBlockingReconnect(
             server = server,
             message = message,
             disconnectFirst = true,
+            automatic = automatic,
         )
     }
 
@@ -482,6 +607,8 @@ fun MallocGfwApp(
     val vpnPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val serverId = pendingVpnServerId
         pendingVpnServerId = null
+        val automatic = pendingVpnAutomatic
+        pendingVpnAutomatic = false
         vpnPermissionGranted = VpnService.prepare(context) == null
         if (serverId == null) {
             // Asked from the permission page only: no connection to start.
@@ -491,7 +618,7 @@ fun MallocGfwApp(
             disconnectInFlight = false
             connectionStatus = ConnectionStatus.Connecting
             runtimeMessage = "VPN 权限已授予，正在启动连接…"
-            startVpnService(serverId)
+            startVpnService(serverId, automatic = automatic)
         } else {
             disconnectInFlight = false
             connectionStatus = ConnectionStatus.Disconnected
@@ -502,34 +629,9 @@ fun MallocGfwApp(
         }
     }
 
-    // Which switch asked for the notification permission.
-    var notificationPermissionForReminders by remember { mutableStateOf(false) }
-    val notificationPermissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        if (notificationPermissionForReminders) {
-            appSettings = appSettings.copy(subscriptionReminders = granted)
-            settingsMessage = if (granted) {
-                tr("订阅到期提醒已开启。", "Subscription reminders are on.", "Напоминания о подписке включены.")
-            } else {
-                tr("系统未授予通知权限，无法显示订阅提醒。", "Notifications aren't allowed, so subscription reminders can't show.", "Уведомления запрещены, напоминания о подписке не будут показаны.")
-            }
-            return@rememberLauncherForActivityResult
-        }
-        appSettings = appSettings.copy(showUpdateNotifications = granted)
-        settingsMessage = if (granted) {
-            "更新通知已开启。"
-        } else {
-            "系统未授予通知权限，无法显示更新通知。"
-        }
-    }
-
     // ---- settings backup (ConfigBackup) ----
     var pendingRestore by remember { mutableStateOf<PersistedAppState?>(null) }
-    // ---- migration from the pre-1.0 app (LegacyMigration) ----
-    var legacyApp by remember { mutableStateOf<com.mallocgfw.app.model.LegacyMigration.LegacyApp?>(null) }
-    var legacyPrompted by remember { mutableStateOf(true) }
-    var showLegacyDialog by remember { mutableStateOf(false) }
+    var pendingSettingsImport by remember { mutableStateOf<com.mallocgfw.app.model.AppSettings?>(null) }
     val backupExportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json"),
     ) { uri ->
@@ -586,6 +688,93 @@ fun MallocGfwApp(
         }
     }
 
+    // F6: anonymous settings export / import — settings only, no nodes,
+    // subscriptions, rules or secrets (ConfigBackup strips those keys).
+    val settingsExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    val text = com.mallocgfw.app.model.ConfigBackup.exportSettingsAnonymized(currentPersistedState(), APP_DISPLAY_VERSION, System.currentTimeMillis())
+                    val output = context.contentResolver.openOutputStream(uri, "wt") ?: error("openOutputStream returned null")
+                    output.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                }
+            }
+            settingsMessage = result.fold(
+                onSuccess = {
+                    tr(
+                        "设置已导出（不含节点、订阅与密钥）。",
+                        "Settings exported (no nodes, subscriptions or keys).",
+                        "Настройки экспортированы (без узлов, подписок и ключей).",
+                    )
+                },
+                onFailure = { error ->
+                    AppLogManager.append(context, "BACKUP", "设置导出失败", error)
+                    tr("导出失败：${error.message.orEmpty()}", "Export failed: ${error.message.orEmpty()}", "Не удалось экспортировать: ${error.message.orEmpty()}")
+                },
+            )
+        }
+    }
+    val settingsImportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val input = context.contentResolver.openInputStream(uri) ?: error("openInputStream returned null")
+                    val bytes = input.use { stream ->
+                        // A settings file is kilobytes; refuse anything absurd.
+                        val buffer = java.io.ByteArrayOutputStream()
+                        val chunk = ByteArray(64 * 1024)
+                        while (true) {
+                            val read = stream.read(chunk)
+                            if (read < 0) break
+                            buffer.write(chunk, 0, read)
+                            if (buffer.size() > 1024 * 1024) error(tr("文件太大，不是设置文件。", "The file is too large to be a settings file.", "Файл слишком большой для файла настроек."))
+                        }
+                        buffer.toByteArray()
+                    }
+                    com.mallocgfw.app.model.ConfigBackup.parseSettings(String(bytes, Charsets.UTF_8), currentPersistedState())
+                }
+            }.onSuccess { parsed ->
+                pendingSettingsImport = parsed
+            }.onFailure { error ->
+                AppLogManager.append(context, "BACKUP", "设置文件读取失败", error)
+                settingsMessage = error.message ?: tr("无法读取设置文件。", "Couldn't read the settings file.", "Не удалось прочитать файл настроек.")
+            }
+        }
+    }
+
+    /** Opens the settings file picker, refusing while a tunnel built from the old settings is up. */
+    fun pickSettingsImportFile() {
+        if (VpnServiceController.isRunning()) {
+            settingsMessage = tr("请先断开 VPN，再导入设置。", "Disconnect the VPN first, then import settings.", "Сначала отключите VPN, затем импортируйте настройки.")
+        } else {
+            runCatching { settingsImportLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
+                .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
+        }
+    }
+
+    /** Applies a confirmed settings import. Guarded like a restore: never swap the settings under a live tunnel. */
+    fun applySettingsImport(parsed: com.mallocgfw.app.model.AppSettings) {
+        if (VpnServiceController.isRunning()) {
+            settingsMessage = tr("请先断开 VPN，再导入设置。", "Disconnect the VPN first, then import settings.", "Сначала отключите VPN, затем импортируйте настройки.")
+            return
+        }
+        val oldLogLevel = appSettings.logLevel
+        AppController.edit { it.copy(settings = parsed) }
+        com.mallocgfw.app.model.AppTextLanguage.apply(parsed.language)
+        // The import only runs while disconnected (guard above), so a new
+        // log level follows updateLogLevel's disconnected rule: it takes
+        // effect on the next connection, and the message says so.
+        settingsMessage = if (parsed.logLevel != oldLogLevel) {
+            tr("设置已导入。日志级别将在下次连接时生效。", "Settings imported. The log level takes effect on the next connection.", "Настройки импортированы. Уровень журнала вступит в силу при следующем подключении.")
+        } else {
+            tr("设置已导入。", "Settings imported.", "Настройки импортированы.")
+        }
+    }
+
     /** Opens the file picker, refusing while a tunnel built from the old state is up. */
     fun pickBackupFile() {
         if (VpnServiceController.isRunning()) {
@@ -607,7 +796,6 @@ fun MallocGfwApp(
         // Downloaded rule lists aren't in a backup: fetch the ones that are on.
         defaultRulesBootstrapped = false
         ruleBootstrapNonce += 1
-        expandedGroups.clear()
         warmServerSections()
         AppLogManager.append(context, "BACKUP", "已从备份恢复配置：${restored.servers.size} 个节点，${restored.subscriptions.size} 个订阅")
         settingsMessage = tr(
@@ -615,6 +803,116 @@ fun MallocGfwApp(
             "Settings restored: ${restored.servers.size} nodes, ${restored.subscriptions.size} subscriptions.",
             "Настройки восстановлены: узлов ${restored.servers.size}, подписок ${restored.subscriptions.size}.",
         )
+    }
+
+    /** G3: settings reset — defaults only; subscriptions, nodes and rules stay. Guarded like a restore: never swap the settings under a live tunnel. */
+    fun resetAllSettings() {
+        if (VpnServiceController.isRunning()) {
+            settingsMessage = tr("请先断开 VPN，再重置设置。", "Disconnect the VPN first, then reset settings.", "Сначала отключите VPN, затем сбросьте настройки.")
+            return
+        }
+        AppController.edit { StateOps.resetSettings(it) }
+        com.mallocgfw.app.model.AppTextLanguage.apply(AppController.current().settings.language)
+        settingsMessage = tr(
+            "设置已恢复成默认值。订阅、节点和规则都不动。",
+            "Settings reset to defaults. Subscriptions, nodes and rules are untouched.",
+            "Настройки возвращены к значениям по умолчанию. Подписки, узлы и правила не тронуты.",
+        )
+    }
+
+    // ---- WebDAV backup sync (same payload as the file export) ----
+    fun saveWebDavConfig(serverUrl: String, username: String, password: String) {
+        val normalized = serverUrl.trim().trimEnd('/')
+        if (!com.mallocgfw.app.sync.isValidWebDavServerUrl(normalized)) {
+            settingsMessage = tr("服务器地址不对：请填 http(s) 开头的地址。", "That server address is wrong: use an http(s) address.", "Неверный адрес сервера: используйте адрес http(s).")
+            return
+        }
+        if (username.isBlank() || password.isEmpty()) {
+            settingsMessage = tr("请填写 WebDAV 账号和密码。", "Enter the WebDAV username and password.", "Введите имя и пароль WebDAV.")
+            return
+        }
+        AppController.edit {
+            it.copy(settings = it.settings.copy(webDavServerUrl = normalized, webDavUsername = username.trim(), webDavPassword = password))
+        }
+        settingsMessage = tr("WebDAV 服务器已保存，可以测试连接或备份一次。", "WebDAV server saved. Test the connection or back up once.", "Сервер WebDAV сохранён. Проверьте соединение или сделайте копию.")
+    }
+
+    fun clearWebDavConfig() {
+        AppController.edit {
+            it.copy(settings = it.settings.copy(webDavServerUrl = "", webDavUsername = "", webDavPassword = "", webDavAutoBackup = false, webDavLastBackupMs = 0L))
+        }
+        settingsMessage = tr("已断开 WebDAV，自动备份已关闭。", "WebDAV disconnected; auto-backup is off.", "WebDAV отключён, автобэкап выключен.")
+    }
+
+    fun setWebDavAutoBackup(enabled: Boolean) {
+        if (enabled && WebDavBackup.configOf(appSettings) == null) {
+            settingsMessage = tr("请先设置 WebDAV 服务器。", "Set up a WebDAV server first.", "Сначала настройте сервер WebDAV.")
+            return
+        }
+        AppController.edit { it.copy(settings = it.settings.copy(webDavAutoBackup = enabled)) }
+    }
+
+    fun testWebDavConnection() {
+        val config = WebDavBackup.configOf(appSettings)
+        if (config == null) {
+            settingsMessage = tr("请先设置 WebDAV 服务器。", "Set up a WebDAV server first.", "Сначала настройте сервер WebDAV.")
+            return
+        }
+        scope.launch {
+            val result = runCatching { withContext(Dispatchers.IO) { WebDavBackup.testConnection(config) } }
+            settingsMessage = result.fold(
+                onSuccess = { tr("WebDAV 连接正常，备份目录可读写。", "WebDAV connection works; the backup folder is readable.", "Соединение WebDAV работает, папка копий доступна.") },
+                onFailure = { error ->
+                    AppLogManager.append(context, "WEBDAV", "WebDAV 连接测试失败", error)
+                    tr("连接失败：${error.message.orEmpty()}", "Connection failed: ${error.message.orEmpty()}", "Не удалось подключиться: ${error.message.orEmpty()}")
+                },
+            )
+        }
+    }
+
+    fun backupToWebDav() {
+        val config = WebDavBackup.configOf(appSettings)
+        if (config == null) {
+            settingsMessage = tr("请先设置 WebDAV 服务器。", "Set up a WebDAV server first.", "Сначала настройте сервер WebDAV.")
+            return
+        }
+        scope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) { WebDavBackup.uploadNow(config, AppController.current(), APP_DISPLAY_VERSION) }
+            }
+            result.onSuccess { nowMs ->
+                WebDavBackup.markBackedUp(nowMs)
+                settingsMessage = tr("已备份到 WebDAV。", "Backed up to WebDAV.", "Сохранено в WebDAV.")
+            }.onFailure { error ->
+                AppLogManager.append(context, "WEBDAV", "备份到 WebDAV 失败", error)
+                settingsMessage = tr("备份失败：${error.message.orEmpty()}", "Backup failed: ${error.message.orEmpty()}", "Не удалось сохранить: ${error.message.orEmpty()}")
+            }
+        }
+    }
+
+    /** Downloads the backup and hands it to the existing restore confirmation flow (never overwrites silently). */
+    fun restoreFromWebDav() {
+        if (VpnServiceController.isRunning()) {
+            settingsMessage = tr("请先断开 VPN，再恢复配置。", "Disconnect the VPN first, then restore.", "Сначала отключите VPN, затем восстановите настройки.")
+            return
+        }
+        val config = WebDavBackup.configOf(appSettings)
+        if (config == null) {
+            settingsMessage = tr("请先设置 WebDAV 服务器。", "Set up a WebDAV server first.", "Сначала настройте сервер WebDAV.")
+            return
+        }
+        scope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) { WebDavBackup.downloadText(config) }
+            }.mapCatching { text ->
+                com.mallocgfw.app.model.ConfigBackup.parse(text)
+            }.onSuccess { restored ->
+                pendingRestore = restored
+            }.onFailure { error ->
+                AppLogManager.append(context, "BACKUP", "从 WebDAV 读取备份失败", error)
+                settingsMessage = error.message ?: tr("无法读取 WebDAV 上的备份。", "Couldn't read the backup on WebDAV.", "Не удалось прочитать копию из WebDAV.")
+            }
+        }
     }
 
     val cameraPermissionLauncher = rememberLauncherForActivityResult(
@@ -627,7 +925,7 @@ fun MallocGfwApp(
         }
     }
 
-    fun requestVpnConnection(server: ServerNode?, navigateHomeAfterStart: Boolean = false) {
+    fun requestVpnConnection(server: ServerNode?, navigateHomeAfterStart: Boolean = false, automatic: Boolean = false) {
         if (server == null) {
             runtimeMessage = "请先导入并选择一个节点。"
             goToMain(MainTab.Import)
@@ -639,13 +937,15 @@ fun MallocGfwApp(
         val prepareIntent = VpnService.prepare(context)
         if (prepareIntent != null) {
             pendingVpnServerId = server.id
+            pendingVpnAutomatic = automatic
             vpnPermissionLauncher.launch(prepareIntent)
         } else {
             pendingVpnServerId = null
+            pendingVpnAutomatic = false
             disconnectInFlight = false
             connectionStatus = ConnectionStatus.Connecting
             runtimeMessage = "正在申请系统 VPN 并启动连接…"
-            startVpnService(server.id)
+            startVpnService(server.id, automatic = automatic)
         }
     }
 
@@ -656,6 +956,7 @@ fun MallocGfwApp(
             return
         }
         pendingVpnServerId = null
+        pendingVpnAutomatic = false
         vpnPermissionLauncher.launch(prepareIntent)
     }
 
@@ -926,36 +1227,6 @@ fun MallocGfwApp(
         }
     }
 
-    fun setSubscriptionRemindersEnabled(enabled: Boolean) {
-        if (enabled && !SubscriptionReminders.canPostNotifications(context)) {
-            notificationPermissionForReminders = true
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            return
-        }
-        appSettings = appSettings.copy(subscriptionReminders = enabled)
-        settingsMessage = if (enabled) {
-            tr("订阅到期提醒已开启。", "Subscription reminders are on.", "Напоминания о подписке включены.")
-        } else {
-            tr("订阅到期提醒已关闭。", "Subscription reminders are off.", "Напоминания о подписке выключены.")
-        }
-    }
-
-    fun setUpdateNotificationsEnabled(enabled: Boolean) {
-        if (!enabled) {
-            appSettings = appSettings.copy(showUpdateNotifications = false)
-            settingsMessage = "更新通知已关闭。"
-            return
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED
-        ) {
-            notificationPermissionForReminders = false
-            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-            return
-        }
-        appSettings = appSettings.copy(showUpdateNotifications = true)
-        settingsMessage = "更新通知已开启。"
-    }
 
     val fileLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
@@ -971,8 +1242,26 @@ fun MallocGfwApp(
             }
             runCatching {
                 val name = context.resolveDisplayName(uri) ?: "附件导入"
-                val content = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-                    ?: error("无法读取文件内容。")
+                val bytes = context.contentResolver.openInputStream(uri)?.use { stream ->
+                    // C9: cap the read — a wrong pick (a video, a backup
+                    // archive) must fail fast instead of loading the whole
+                    // file into memory. One byte past the cap is enough to
+                    // know it is over.
+                    val out = java.io.ByteArrayOutputStream()
+                    val chunk = ByteArray(8192)
+                    var total = 0
+                    while (true) {
+                        val read = stream.read(chunk)
+                        if (read < 0) break
+                        total += read
+                        if (total > ImportParser.MAX_IMPORT_FILE_BYTES) {
+                            error(tr("文件太大（超过 2 MB），请选择订阅文件。", "The file is too large (over 2 MB). Choose a subscription file.", "Файл слишком большой (больше 2 МБ). Выберите файл подписки."))
+                        }
+                        out.write(chunk, 0, read)
+                    }
+                    out.toByteArray()
+                } ?: error("无法读取文件内容。")
+                val content = ImportParser.decodeImportFileText(bytes)
                 ImportParser.buildFilePreviewWithProviders(name, content)
             }.onSuccess {
                 pendingImport = it
@@ -984,10 +1273,6 @@ fun MallocGfwApp(
         }
     }
 
-    /** A group with no state yet (e.g. after restoring a backup): open only if it holds the node in use. */
-    fun isServerGroupExpanded(groupId: String): Boolean = expandedGroups[groupId]
-        ?: (groupId == (servers.firstOrNull { it.id == selectedServerId }?.groupId ?: ImportParser.LOCAL_GROUP_ID))
-
     fun onBack() {
         if (screen == AppScreen.Launch || screen == AppScreen.Onboarding) return
         // Import is still a main "tab" internally but is opened from another page
@@ -995,16 +1280,17 @@ fun MallocGfwApp(
         // would be Import itself.
         if (screen == AppScreen.Import) {
             goToMain(importReturnTab)
-            return
-        }
-        if (screenHistory.isNotEmpty()) {
+        } else if (screenHistory.isNotEmpty()) {
             val previousScreen = screenHistory.last()
             screenHistory = screenHistory.dropLast(1)
             syncMainTabWithScreen(previousScreen)
             screen = previousScreen
-            return
+        } else {
+            goToMain(previousMainTab)
         }
-        goToMain(previousMainTab)
+        // Every branch above routes through goToMain (which clears the flag),
+        // so set it last: this whole navigation slides back, not forward.
+        isBackNavigation = true
     }
 
     fun rerunDiagnostics() {
@@ -1024,6 +1310,11 @@ fun MallocGfwApp(
                 server = diagnosticServer,
                 ruleSources = ruleSourcesSnapshot,
                 settings = appSettings,
+                // Diagnostics shows the config that actually runs (a3):
+                // the active subscription's override included.
+                overrideJson = diagnosticServer?.let { server ->
+                    subscriptions.firstOrNull { it.id == server.groupId }?.configOverrideJson.orEmpty()
+                }.orEmpty(),
             )
             if (runId == diagnosticRunId) {
                 diagnostics = result
@@ -1045,12 +1336,80 @@ fun MallocGfwApp(
         // The import dropped the connected node and left nothing usable
         // (the app's own disconnect: lockdown mode doesn't block it).
         outcome.disconnectMessage?.let { AppController.uiHost?.disconnect(internal = true) }
-        expandedGroups[preview.group.id] = true
         return ImportApplyResult(
             selectedServerChanged = outcome.selectedServerChanged,
             message = outcome.message,
             reconnectServer = outcome.reconnectServer,
         )
+    }
+
+    /**
+     * Batch subscription import (FlClash profiles.dart importFromUrl
+     * de-dupe): the input's every non-blank line is an http(s) URL
+     * (the caller checked). URLs that already have a subscription are
+     * skipped, the rest are fetched and applied one by one, and the
+     * outcome is summarized in one message. Single-URL imports, pasted
+     * node links and Clash bodies never reach here — they keep the
+     * existing confirm flow.
+     */
+    /** Batch subscription import: true when at least one subscription was imported. */
+    suspend fun importBatchSubscriptions(urls: List<String>): Boolean {
+        // T3-7: de-duplicate by the normalised URL — a trailing slash or a
+        // differently-cased host is the same subscription, not a new one.
+        // (The stored group id is still the raw URL's hash, so a variant
+        // pasted singly can still land as a second group — see the log.)
+        val distinct = urls.distinctBy { ImportParser.normalizeSubscriptionUrl(it) }
+        val existingUrls = subscriptions.mapNotNull { it.sourceUrl?.let(ImportParser::normalizeSubscriptionUrl) }.toSet()
+        val fresh = distinct.filter { ImportParser.normalizeSubscriptionUrl(it) !in existingUrls }
+        val skipped = distinct.size - fresh.size
+        if (fresh.isEmpty()) {
+            importError = tr(
+                "这 ${distinct.size} 个订阅链接都已存在，已跳过。",
+                "These ${distinct.size} subscription links already exist and were skipped.",
+                "Эти ссылки подписок (${distinct.size}) уже существуют и пропущены.",
+            )
+            return false
+        }
+        var imported = 0
+        var reconnectServer: ServerNode? = null
+        val failed = mutableListOf<String>()
+        for (url in fresh) {
+            runCatching { ImportParser.buildPreview(url) }
+                .onSuccess { preview ->
+                    val result = applyImport(preview)
+                    imported++
+                    result.reconnectServer?.let { reconnectServer = it }
+                }
+                .onFailure { failed += url }
+        }
+        if (imported == 0) {
+            importError = tr(
+                "这 ${fresh.size} 个订阅都导入失败，请检查链接是否有效。",
+                "All ${fresh.size} subscriptions failed to import. Check the links and try again.",
+                "Не удалось импортировать подписки (${fresh.size}). Проверьте ссылки и попробуйте снова.",
+            )
+            return false
+        }
+        subscriptionMessage = buildString {
+            append(tr("已导入 $imported 个订阅", "Imported $imported subscriptions", "Импортировано подписок: $imported"))
+            if (skipped > 0) append(tr("，跳过 $skipped 个已存在", ", skipped $skipped already present", ", пропущено уже существующих: $skipped"))
+            if (failed.isNotEmpty()) append(tr("，${failed.size} 个失败", ", ${failed.size} failed", ", не удалось: ${failed.size}"))
+            append("。")
+        }
+        // C5: only pull the user to the subscription list if they are
+        // still in the import flow — a batch takes a while, and the user
+        // may have backed out meanwhile; then the message above is
+        // enough (it shows on the next visit to Subscriptions).
+        if (screen == AppScreen.Import) {
+            goToMain(MainTab.Subscriptions)
+        }
+        reconnectServer?.let { server ->
+            reconnectVpnForSettingsChange(
+                server = server,
+                message = "订阅已更新，正在重新连接当前线路…",
+            )
+        }
+        return true
     }
 
     /** A subscription refresh: null when it no longer applies (StateOps.applySubscriptionRefresh). */
@@ -1069,7 +1428,6 @@ fun MallocGfwApp(
         }
         val outcome = applied ?: return null
         warmServerSections()
-        expandedGroups[preview.group.id] = true
         outcome.disconnectMessage?.let { AppController.uiHost?.disconnect(internal = true) }
         return ImportApplyResult(
             selectedServerChanged = outcome.selectedServerChanged,
@@ -1112,6 +1470,13 @@ fun MallocGfwApp(
 
     fun openNodeDetailForServer(nodeId: String?) {
         val server = servers.firstOrNull { it.id == nodeId } ?: return
+        // P3-A: remember which list opened the detail, so the shared
+        // element matches on the way back too (see nodeDetailSharedPrefix).
+        nodeDetailSharedPrefix = when (screen) {
+            AppScreen.Home -> "home"
+            AppScreen.Servers -> "servers"
+            else -> null
+        }
         selectServerForUi(server.id)
         navigateSecondary(AppScreen.NodeDetail)
     }
@@ -1222,9 +1587,11 @@ fun MallocGfwApp(
             AppController.edit { StateOps.saveLocalNode(it, node, editingLocalNodeId, description) }
             editingLocalNodeId = null
             localNodeCompatibilityWarning = null
-            expandedGroups[ImportParser.LOCAL_GROUP_ID] = true
             warmServerSections()
-            goToMain(MainTab.Servers)
+            // Back to wherever the builder was opened from: the manual-nodes
+            // list (create) or the node detail (edit). It used to land on
+            // the Nodes page, but Local no longer renders there.
+            onBack()
         }.onFailure { error ->
             localNodeBuilderMessage = error.message ?: if (editingLocalNodeId != null) {
                 "保存节点失败，请检查必填项。"
@@ -1235,10 +1602,19 @@ fun MallocGfwApp(
     }
 
     fun removeServerNode(nodeId: String) {
+        val wasLocal = servers.firstOrNull { it.id == nodeId }?.groupId == ImportParser.LOCAL_GROUP_ID
         AppController.removeNodes { StateOps.removeNode(it, nodeId) } ?: return
         warmServerSections()
         if (screen == AppScreen.NodeDetail) {
-            goToMain(MainTab.Servers)
+            // A deleted manual node came from Settings → 手动节点, so go
+            // back there — not to the Nodes page, where Local no longer
+            // renders. Subscription nodes still land on the Nodes page.
+            if (wasLocal) {
+                goToMain(MainTab.Settings)
+                navigateSecondary(AppScreen.ManualNodes)
+            } else {
+                goToMain(MainTab.Servers)
+            }
         }
     }
 
@@ -1247,21 +1623,35 @@ fun MallocGfwApp(
      * node list. The result shows in Subscriptions' message, and as a toast
      * when started anywhere else (where that message isn't seen).
      */
-    fun refreshSubscription(subscriptionId: String) {
+    /**
+     * Refreshes one subscription. [onResult] is the batch hook for
+     * [refreshAllSubscriptions]: when set, the terminal outcome is
+     * reported to the batch instead of (only) the message banner, so
+     * "全部同步" can collect per-item failures and report them together
+     * (FlClash profiles.dart _handleRefreshAll). Single refreshes pass
+     * null and behave exactly as before.
+     */
+    fun refreshSubscription(subscriptionId: String, onResult: ((name: String, error: String?) -> Unit)? = null) {
         val fromSubscriptions = screen == AppScreen.Subscriptions
         fun report(message: String) {
             subscriptionMessage = message
-            if (!fromSubscriptions) Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            // A single refresh supersedes the last batch's failures, so
+            // the "失败 N 项" banner never opens a stale list. Batch items
+            // pass onResult and never clear it; the batch finalize owns it.
+            if (onResult == null) refreshFailures = emptyList()
+            if (!fromSubscriptions) showAppSnackbar(message)
         }
             val index = subscriptions.indexOfFirst { it.id == subscriptionId }
             if (index < 0 || subscriptionRefreshInFlight[subscriptionId] == true) return
             val subscription = subscriptions[index]
             if (!subscription.autoUpdate || subscription.sourceUrl.isNullOrBlank()) {
-                report(if (subscription.sourceUrl.isNullOrBlank()) {
+                val message = if (subscription.sourceUrl.isNullOrBlank()) {
                     tr("${subscription.name} 来自文件导入，没有可刷新的订阅 URL，请重新导入文件。", "${subscription.name} was imported from a file and has no URL to refresh. Import the file again.", "${subscription.name} импортирована из файла, URL для обновления нет. Импортируйте файл снова.")
                 } else {
                     tr("${subscription.name} 是快照，不参与刷新。可在“订阅管理”里点“恢复刷新”重新开启。", "${subscription.name} is a snapshot and isn't refreshed. Tap “Resume refresh” in Subscriptions to turn refreshing back on.", "${subscription.name} — снимок и не обновляется. Нажмите «Возобновить обновление» в подписках, чтобы включить обновление снова.")
-                })
+                }
+                report(message)
+                onResult?.invoke(subscription.name, message)
                 return
             }
             subscriptionRefreshInFlight[subscriptionId] = true
@@ -1278,16 +1668,20 @@ fun MallocGfwApp(
                         // Deleted, re-pointed or refreshed again while downloading:
                         // nothing applied. Don't leave "刷新中" behind.
                         AppController.edit { StateOps.endDroppedSubscriptionRefresh(it, subscriptionId, previousStatus) }
-                        report(tr(
+                        val droppedMessage = tr(
                             "${subscription.name} 在刷新期间已修改、删除或已被更新的刷新覆盖，本次结果未保存。",
                             "${subscription.name} was changed, deleted or refreshed again while refreshing; this result wasn't saved.",
                             "${subscription.name} изменена, удалена или обновлена повторно во время обновления; результат не сохранён.",
-                        ))
+                        )
+                        report(droppedMessage)
+                        onResult?.invoke(subscription.name, droppedMessage)
                         subscriptionRefreshInFlight.remove(subscriptionId)
                         return@launch
                     }
-                    report(applyResult.message
-                        ?: tr("${preview.group.name} 刷新完成，共同步 ${preview.nodes.count { !it.hiddenUnsupported }} 个节点。", "${preview.group.name} refreshed: ${preview.nodes.count { !it.hiddenUnsupported }} nodes synced.", "${preview.group.name}: обновлено, синхронизировано узлов: ${preview.nodes.count { !it.hiddenUnsupported }}."))
+                    val successMessage = applyResult.message
+                        ?: tr("${preview.group.name} 刷新完成，共同步 ${preview.nodes.count { !it.hiddenUnsupported }} 个节点。", "${preview.group.name} refreshed: ${preview.nodes.count { !it.hiddenUnsupported }} nodes synced.", "${preview.group.name}: обновлено, синхронизировано узлов: ${preview.nodes.count { !it.hiddenUnsupported }}.")
+                    report(successMessage)
+                    onResult?.invoke(subscription.name, null)
                     if (applyResult.selectedServerChanged) {
                         goToMain(MainTab.Servers)
                     }
@@ -1298,23 +1692,134 @@ fun MallocGfwApp(
                         )
                     }
                 }.onFailure { error ->
+                    // U-4: cancellation is not a fetch failure — rethrow
+                    // it instead of recording a refresh failure for it.
+                    if (error is kotlinx.coroutines.CancellationException) throw error
                     AppController.edit {
                         StateOps.markSubscriptionRefreshFailed(it, subscriptionId, sourceUrl, fetchStartedAtMs)
                             ?: StateOps.endDroppedSubscriptionRefresh(it, subscriptionId, previousStatus)
                     }
-                    report((error.message ?: tr("订阅刷新失败。", "Subscription refresh failed.", "Не удалось обновить подписку.")) +
-                        tr(" 原有节点已保留。", " Your existing nodes were kept.", " Прежние узлы сохранены."))
+                    val failureMessage = (error.message ?: tr("订阅刷新失败。", "Subscription refresh failed.", "Не удалось обновить подписку.")) +
+                        tr(" 原有节点已保留。", " Your existing nodes were kept.", " Прежние узлы сохранены.")
+                    report(failureMessage)
+                    onResult?.invoke(subscription.name, failureMessage)
                 }
                 subscriptionRefreshInFlight.remove(subscriptionId)
             }
 
     }
 
+    /**
+     * W4 item 6 (subscriptions flat): the AppBar "sync all" action. Refreshes
+     * every subscription that can be refreshed (auto-update on + a URL);
+     * snapshots and file imports never participate. The per-item outcomes
+     * are collected and reported together (FlClash profiles.dart
+     * _handleRefreshAll): 0 failures = no prompt, 1 = its error banner,
+     * many = "失败 N 项", tappable for the per-subscription details. Each
+     * item still reports its own result into [subscriptionMessage] while
+     * it runs; the batch finalize overwrites it at the end. Only the
+     * newest batch may finalize (see [refreshAllBatchId]).
+     */
+    fun refreshAllSubscriptions() {
+        val refreshable = subscriptions.filter {
+            it.autoUpdate && !it.sourceUrl.isNullOrBlank() && subscriptionRefreshInFlight[it.id] != true
+        }
+        if (refreshable.isEmpty()) {
+            subscriptionMessage = tr(
+                "没有可同步的订阅：快照和文件导入的订阅不会参与同步。",
+                "Nothing to sync: snapshots and file imports don't sync.",
+                "Синхронизировать нечего: снимки и импорты из файлов не синхронизируются.",
+            )
+            return
+        }
+        refreshFailures = emptyList()
+        val batchId = ++refreshAllBatchId
+        val pendingIds = refreshable.map { it.id }.toMutableSet()
+        val failures = mutableListOf<Pair<String, String>>()
+        subscriptionMessage = tr(
+            "正在同步 ${refreshable.size} 个订阅…",
+            "Syncing ${refreshable.size} subscriptions…",
+            "Синхронизация подписок: ${refreshable.size}…",
+        )
+        refreshable.forEach { subscription ->
+            refreshSubscription(subscription.id) { name, error ->
+                if (batchId != refreshAllBatchId) return@refreshSubscription
+                if (error != null) failures += name to error
+                pendingIds -= subscription.id
+                if (pendingIds.isNotEmpty()) return@refreshSubscription
+                // b7: the batch ran to completion — stamp "上次全部更新时间".
+                lastRefreshAllAtMs = System.currentTimeMillis()
+                when {
+                    failures.isEmpty() -> subscriptionMessage = null
+                    failures.size == 1 -> subscriptionMessage = failures.single().second
+                    else -> {
+                        refreshFailures = failures.toList()
+                        subscriptionMessage = tr(
+                            "更新失败 ${failures.size} 项，点击查看详情。",
+                            "${failures.size} subscriptions failed to update. Tap for details.",
+                            "Не удалось обновить подписок: ${failures.size}. Нажмите, чтобы увидеть подробности.",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * W4 item 6: what uses a subscription, for the delete guard (FlClash
+     * _handleDeleteProfile). Each line is one user-visible consequence of
+     * deleting the group; empty when nothing references it.
+     */
+    fun subscriptionDeleteUsages(groupId: String): List<String> {
+        val groupServers = servers.filter { it.groupId == groupId }
+        if (groupServers.isEmpty()) return emptyList()
+        val groupServerIds = groupServers.map { it.id }.toSet()
+        val usages = mutableListOf<String>()
+        servers.firstOrNull { it.id == selectedServerId }?.takeIf { it.id in groupServerIds }?.let { current ->
+            usages += tr(
+                "当前节点「${current.name}」属于这个订阅，删除后会自动切换到其他节点。",
+                "The current node “${current.name}” is in this subscription; another node will be picked after deletion.",
+                "Текущий узел «${current.name}» в этой подписке; после удаления будет выбран другой.",
+            )
+        }
+        RuleSourceManager.nodeRuleTargets(ruleSources, servers)
+            .filter { it.node.groupId == groupId }
+            .map { RuleSourceManager.displayName(it.source) }
+            .distinct()
+            .forEach { name ->
+                usages += tr(
+                    "规则「$name」指定了这个订阅里的节点，删除后这些规则会默认走代理。",
+                    "Rule “$name” pins nodes from this subscription; those rules will use the proxy by default after deletion.",
+                    "Правило «$name» привязано к узлам этой подписки; после удаления они пойдут через прокси.",
+                )
+            }
+        protectedApps.filter { it.enabled && it.serverId in groupServerIds }.map { it.name }.forEach { name ->
+            usages += tr(
+                "分应用代理里「$name」指定了这个订阅里的节点，删除后会改用当前节点。",
+                "Per-app proxy sends “$name” through a node in this subscription; it will use the current node after deletion.",
+                "В прокси по приложениям «$name» привязано к узлу этой подписки; после удаления будет использоваться текущий узел.",
+            )
+        }
+        val streamingCount = appSettings.streamingSelections.count { it.serverId in groupServerIds }
+        if (streamingCount > 0) {
+            usages += tr(
+                "流媒体分流里有 $streamingCount 项指定了这个订阅里的节点，删除后会改用当前节点。",
+                "$streamingCount media-routing entries use nodes from this subscription; they will use the current node after deletion.",
+                "В маршрутизации медиа $streamingCount записей используют узлы этой подписки; после удаления будет использоваться текущий узел.",
+            )
+        }
+        return usages
+    }
+
     fun removeSubscriptionGroup(groupId: String) {
         AppController.removeNodes { StateOps.removeSubscriptionGroup(it, groupId) } ?: return
         warmServerSections()
-        expandedGroups.remove(groupId)
-        if (screen == AppScreen.Subscriptions || screen == AppScreen.NodeDetail) {
+        // W4 item 6 (Hiddify: back Home only when the last subscription is
+        // gone). Deleting one of several stays on the list; NodeDetail still
+        // exits, because the node it showed is gone. Before, any delete from
+        // the subscriptions screen kicked the user out.
+        val noSubscriptionsLeft = AppController.current().serverGroups.none { it.type == ServerGroupType.Subscription }
+        if (noSubscriptionsLeft || screen == AppScreen.NodeDetail) {
             goToMain(MainTab.Servers)
         }
     }
@@ -1555,6 +2060,19 @@ fun MallocGfwApp(
         }
     }
 
+    fun updateDelayTestSettings(
+        url: String,
+        timeoutSeconds: Int,
+    ) {
+        // a8: fail-closed like updateDnsSettings — StateOps.setDelayTest
+        // returns null for a bad URL or timeout, and the old values stay.
+        if (AppController.edit { StateOps.setDelayTest(it, url, timeoutSeconds) } == null) {
+            settingsMessage = tr("请输入有效的 http(s) 测速地址。", "Enter a valid http(s) test URL.", "Введите корректный http(s)-адрес проверки.")
+            return
+        }
+        settingsMessage = tr("延迟测速已更新。", "Latency test settings updated.", "Настройки проверки задержки обновлены.")
+    }
+
     fun updateDnsSettings(
         dnsMode: AppDnsMode,
         customDnsValue: String,
@@ -1576,45 +2094,39 @@ fun MallocGfwApp(
                 server = activeServer,
                 message = tr("DNS 已更新，正在重连 VPN…", "DNS updated. Reconnecting VPN…", "DNS обновлён. Переподключение VPN…"),
             )
+        } else {
+            // D8: no running tunnel to reconnect (or no server left to
+            // reconnect to) — say the change waits for the next connect
+            // instead of leaving "已切换" to imply it applied.
+            settingsMessage = (settingsMessage ?: "") + tr("下次连接时生效。", "Takes effect on the next connection.", "Вступит в силу при следующем подключении.")
         }
     }
 
-    fun updateVpnMtu(mtu: Int) {
-        val normalizedMtu = normalizedAppVpnMtu(mtu)
-        if (normalizedMtu == appSettings.vpnMtu) {
-            settingsMessage = tr("VPN MTU 已经是 $normalizedMtu。", "VPN MTU is already $normalizedMtu.", "VPN MTU уже равен $normalizedMtu.")
-            return
+    /** F2 KeepTop switch: the tunnel only picks it up on start, so a running VPN reconnects. Only Round robin is kept (user decision 2026-12-04), so there is no strategy to pass anymore. */
+    fun updateKeepTop(enabled: Boolean) {
+        if (enabled == appSettings.keepTopEnabled) return
+        AppController.edit {
+            StateOps.setKeepTopEnabled(it, enabled)
         }
-        AppController.edit { StateOps.setMtu(it, normalizedMtu) }
-        val activeServer = resolveServerForSettingsReconnect()
-        if (connectionStatus == ConnectionStatus.Connected && activeServer != null) {
-            settingsMessage = tr("VPN MTU 已设置为 $normalizedMtu，正在重连以生效。", "VPN MTU set to $normalizedMtu. Reconnecting to apply it.", "VPN MTU установлен на $normalizedMtu. Переподключение для применения.")
-            reconnectVpnForSettingsChange(
-                server = activeServer,
-                message = tr("VPN MTU 已设置为 $normalizedMtu，正在重连 VPN…", "VPN MTU set to $normalizedMtu. Reconnecting VPN…", "VPN MTU установлен на $normalizedMtu. Переподключение VPN…"),
+        settingsMessage = if (enabled) {
+            tr(
+                "已开启：连接时用最快的 ${appSettings.keepTopCount} 个节点轮流分流。",
+                "On: the next connect balances across the fastest ${appSettings.keepTopCount} nodes in turn.",
+                "Вкл.: при следующем подключении трафик распределяется по ${appSettings.keepTopCount} самым быстрым узлам по очереди.",
             )
         } else {
-            settingsMessage = tr("VPN MTU 已设置为 $normalizedMtu，下次连接生效。", "VPN MTU set to $normalizedMtu. Takes effect on the next connection.", "VPN MTU установлен на $normalizedMtu. Вступит в силу при следующем подключении.")
+            tr("已关闭：只连当前选中的节点。", "Off: only the selected node is used.", "Выкл.: используется только выбранный узел.")
         }
-    }
-
-    fun updateProxyQuic(enabled: Boolean) {
-        if (enabled == appSettings.proxyQuicEnabled) return
-        AppController.edit { StateOps.setProxyQuic(it, enabled) }
-        val state = if (enabled) {
-            tr("已允许 QUIC 走代理", "QUIC through the proxy is on", "QUIC через прокси включён")
-        } else {
-            tr("国外 QUIC 已改用 TCP", "Foreign QUIC now falls back to TCP", "Зарубежный QUIC теперь переходит на TCP")
-        }
+        // Like DNS: a running tunnel rebuilds its config only on start.
         val activeServer = resolveServerForSettingsReconnect()
         if (connectionStatus == ConnectionStatus.Connected && activeServer != null) {
-            settingsMessage = tr("$state，正在重连以生效。", "$state. Reconnecting to apply it.", "$state. Переподключение для применения.")
             reconnectVpnForSettingsChange(
                 server = activeServer,
-                message = tr("$state，正在重连 VPN…", "$state. Reconnecting VPN…", "$state. Переподключение VPN…"),
+                message = tr("KeepTop 已更新，正在重连 VPN…", "KeepTop updated. Reconnecting VPN…", "KeepTop обновлён. Переподключение VPN…"),
             )
         } else {
-            settingsMessage = tr("$state，下次连接生效。", "$state. Takes effect on the next connection.", "$state. Вступит в силу при следующем подключении.")
+            // D8: same as DNS — the change is saved, it applies on the next connect.
+            settingsMessage = (settingsMessage ?: "") + tr("下次连接时生效。", "Takes effect on the next connection.", "Вступит в силу при следующем подключении.")
         }
     }
 
@@ -1633,7 +2145,76 @@ fun MallocGfwApp(
                 server = activeServer,
                 message = tr("$state，正在重连 VPN…", "$state. Reconnecting VPN…", "$state. Переподключение VPN…"),
             )
+        } else {
+            // D8: disconnected, this change used to show nothing at all —
+            // say what happened and when it applies.
+            runtimeMessage = tr("$state，下次连接时生效。", "$state. Takes effect on the next connection.", "$state. Вступит в силу при следующем подключении.")
         }
+    }
+
+    /** Hand-written full Xray config (a4). Returns the refusal reason, or
+     * null when the save landed. Enabling requires valid text; saving text
+     * while enabled requires the new text to be valid too, so the enabled
+     * config is never replaced by an invalid one. A change that affects the
+     * running tunnel reconnects it, like a DNS change. D8: the outcome
+     * also says whether a reconnect actually started, so the screen's
+     * "正在重连 VPN…" copy is decided by the real reconnect, not by
+     * `connected && affectsTunnel` alone (the resolve can return null
+     * when no server is left at all). */
+    fun updateCustomConfig(text: String, enabled: Boolean): CustomConfigSaveOutcome {
+        if (enabled) {
+            when (val check = CustomConfig.validate(text)) {
+                is CustomConfig.Check.Invalid -> return CustomConfigSaveOutcome(error = check.reason, reconnected = false)
+                is CustomConfig.Check.Valid -> Unit
+            }
+        }
+        val wasEnabled = appSettings.customConfigEnabled
+        val wasText = appSettings.customConfigText
+        AppController.edit { StateOps.setCustomConfig(it, enabled, text) }
+        settingsMessage = if (enabled) {
+            tr("自定义配置已保存，核心将使用手写配置。", "Custom config saved. The core will use your hand-written config.", "Пользовательская конфигурация сохранена. Ядро будет использовать вашу конфигурацию.")
+        } else {
+            tr("自定义配置已关闭，将使用生成配置。", "Custom config turned off. The generated config will be used.", "Пользовательская конфигурация отключена. Будет использоваться сгенерированная.")
+        }
+        if (connectionStatus == ConnectionStatus.Connected && (enabled != wasEnabled || (enabled && text != wasText))) {
+            val server = resolveServerForSettingsReconnect()
+            if (server != null) {
+                reconnectVpnForSettingsChange(
+                    server = server,
+                    message = tr("自定义配置已更新，正在重连 VPN…", "Custom config updated. Reconnecting VPN…", "Пользовательская конфигурация обновлена. Переподключение VPN…"),
+                )
+                return CustomConfigSaveOutcome(error = null, reconnected = true)
+            }
+            // D8: connected, but nothing left to reconnect to — the
+            // change waits for the next connect.
+            settingsMessage = (settingsMessage ?: "") + tr("下次连接时生效。", "Takes effect on the next connection.", "Вступит в силу при следующем подключении.")
+        }
+        return CustomConfigSaveOutcome(error = null, reconnected = false)
+    }
+
+    /** "恢复生成配置" (a4): disables custom mode at once — it always works,
+     * because the generated config is always available. The hand-written
+     * text is kept, so it can be fixed and re-enabled later. Returns true
+     * when a reconnect actually started (D8: the screen's "正在重连 VPN…"
+     * copy is decided by this, not by `connected && wasEnabled` alone). */
+    fun restoreGeneratedConfig(): Boolean {
+        val wasEnabled = appSettings.customConfigEnabled
+        if (!wasEnabled && appSettings.customConfigText.isBlank()) return false
+        AppController.edit { StateOps.setCustomConfig(it, false, appSettings.customConfigText) }
+        settingsMessage = tr("已恢复生成配置。", "Generated config restored.", "Сгенерированная конфигурация восстановлена.")
+        if (connectionStatus == ConnectionStatus.Connected && wasEnabled) {
+            val server = resolveServerForSettingsReconnect()
+            if (server != null) {
+                reconnectVpnForSettingsChange(
+                    server = server,
+                    message = tr("已恢复生成配置，正在重连 VPN…", "Generated config restored. Reconnecting VPN…", "Сгенерированная конфигурация восстановлена. Переподключение VPN…"),
+                )
+                return true
+            }
+            // D8: connected, but nothing left to reconnect to.
+            settingsMessage = (settingsMessage ?: "") + tr("下次连接时生效。", "Takes effect on the next connection.", "Вступит в силу при следующем подключении.")
+        }
+        return false
     }
 
     fun openLogViewer() {
@@ -1641,11 +2222,114 @@ fun MallocGfwApp(
         navigateSecondary(AppScreen.LogViewer)
     }
 
+    fun openRequestLog() {
+        navigateSecondary(AppScreen.RequestLog)
+    }
+
+    /**
+     * Request Log screen's recording switch: Info writes the Xray access
+     * log (the screen's only source), Warning turns it back off. The
+     * access-log path is baked into the Xray config at core start, so a
+     * connected VPN reconnects once for the change to take effect.
+     */
+    fun updateAccessLogging(enabled: Boolean) {
+        val target = if (enabled) AppLogLevel.Info else AppLogLevel.Warning
+        if (appSettings.logLevel == target) return
+        AppController.edit { StateOps.setLogLevel(it, target) }
+        if (connectionStatus == ConnectionStatus.Connected || VpnServiceController.isRunning()) {
+            val server = resolveServerForSettingsReconnect()
+            if (server != null) {
+                reconnectVpnForSettingsChange(
+                    server,
+                    tr(
+                        "请求记录已${if (enabled) "开启" else "关闭"}，正在重连 VPN…",
+                        "Request logging ${if (enabled) "on" else "off"}. Reconnecting VPN…",
+                        "Журнал запросов ${if (enabled) "включён" else "выключен"}. Переподключение VPN…",
+                    ),
+                )
+            } else {
+                // D8: connected, but nothing left to reconnect to — the
+                // old `?.let` silently did nothing here.
+                runtimeMessage = tr(
+                    "请求记录已${if (enabled) "开启" else "关闭"}，下次连接时生效。",
+                    "Request logging ${if (enabled) "on" else "off"}. Takes effect on the next connection.",
+                    "Журнал запросов ${if (enabled) "включён" else "выключен"}. Вступит в силу при следующем подключении.",
+                )
+            }
+        } else {
+            runtimeMessage = tr(
+                "请求记录已${if (enabled) "开启" else "关闭"}，下次连接时生效。",
+                "Request logging ${if (enabled) "on" else "off"}. Takes effect on the next connection.",
+                "Журнал запросов ${if (enabled) "включён" else "выключен"}. Вступит в силу при следующем подключении.",
+            )
+        }
+    }
+
+    /**
+     * b4: the About hero's five taps land here. Enabling is one-way from
+     * the gesture — switching off lives on the Developer screen, where
+     * the user can see what the mode does.
+     */
+    fun enableDeveloperMode() {
+        if (appSettings.developerMode) return
+        AppController.edit { StateOps.setDeveloperMode(it, true) }
+        runtimeMessage = tr(
+            "开发者模式已启用：高级设置里出现开发者入口。",
+            "Developer mode on: a developer entry appears in Advanced settings.",
+            "Режим разработчика включён: в «Дополнительно» появилась запись для разработчиков.",
+        )
+    }
+
+    /**
+     * b4: the Developer screen's log-level selector. Same reconnect rule
+     * as updateAccessLogging — the level is baked into the Xray config at
+     * core start, so a connected VPN reconnects once for the change to
+     * take effect. This is the single owner of the level: the Request Log
+     * screen's "记录请求" switch only flips Info/Warning on the same
+     * value, and reads ON for Info or Debug.
+     */
+    fun updateLogLevel(level: AppLogLevel) {
+        if (appSettings.logLevel == level) return
+        AppController.edit { StateOps.setLogLevel(it, level) }
+        if (connectionStatus == ConnectionStatus.Connected || VpnServiceController.isRunning()) {
+            val server = resolveServerForSettingsReconnect()
+            if (server != null) {
+                reconnectVpnForSettingsChange(
+                    server,
+                    tr(
+                        "日志级别已更改，正在重连 VPN…",
+                        "Log level changed. Reconnecting VPN…",
+                        "Уровень журнала изменён. Переподключение VPN…",
+                    ),
+                )
+            } else {
+                // D8: connected, but nothing left to reconnect to — the
+                // old `?.let` silently did nothing here.
+                runtimeMessage = tr(
+                    "日志级别已更改，下次连接时生效。",
+                    "Log level changed. Takes effect on the next connection.",
+                    "Уровень журнала изменён. Вступит в силу при следующем подключении.",
+                )
+            }
+        } else {
+            runtimeMessage = tr(
+                "日志级别已更改，下次连接时生效。",
+                "Log level changed. Takes effect on the next connection.",
+                "Уровень журнала изменён. Вступит в силу при следующем подключении.",
+            )
+        }
+    }
+
     fun importScannedCode(rawValue: String) {
         val scanned = rawValue.trim()
         importInput = ""
         if (scanned.isBlank()) {
+            // T3-2: report the failure to the scan page too, so the camera
+            // unlocks and the user can retry (the lock was already set by
+            // the time onDetected fired).
             runtimeMessage = "二维码里没有可导入的链接。"
+            qrScanFailureMessage = "二维码里没有可导入的链接。"
+            qrScanFailureNonce++
             return
         }
         scope.launch {
@@ -1655,7 +2339,12 @@ fun MallocGfwApp(
                 pendingImport = preview
                 navigateSecondary(AppScreen.ConfirmImport)
             }.onFailure { error ->
-                runtimeMessage = error.message ?: "二维码内容无法识别为订阅或节点链接。"
+                val message = error.message ?: "二维码内容无法识别为订阅或节点链接。"
+                runtimeMessage = message
+                // T3-2: the scan page must learn the failure, or the camera
+                // stays locked with no retry and no visible reason.
+                qrScanFailureMessage = message
+                qrScanFailureNonce++
                 AppLogManager.append(context, "SCAN", "二维码导入失败", error)
             }
         }
@@ -1694,9 +2383,10 @@ fun MallocGfwApp(
         }
     }
 
-    /** After saving a custom rule: the custom rules list, with Rules underneath. */
+    /** After saving a custom rule: the custom rules list, with Rules underneath (Settings → 路由). */
     fun showCustomRulesAfterSave() {
-        goToMain(MainTab.Rules)
+        goToMain(MainTab.Settings)
+        navigateSecondary(AppScreen.Rules)
         navigateSecondary(AppScreen.CustomRules)
     }
 
@@ -1725,7 +2415,8 @@ fun MallocGfwApp(
         if (editingSourceId == RuleSourceManager.TOP_RULE_ID && ruleSources.none { it.id == editingSourceId }) {
             val draft = RuleSourceManager.createTopRuleDraft(content, type)
             replaceRuleSource(draft.copy(status = RuleSourceStatus.Updating))
-            goToMain(MainTab.Rules)
+            goToMain(MainTab.Settings)
+            navigateSecondary(AppScreen.Rules)
             refreshRuleSource(draft.id)
             return
         }
@@ -1750,7 +2441,10 @@ fun MallocGfwApp(
             lastError = null,
         )
         replaceRuleSource(updated)
-        if (RuleSourceManager.isTopRule(updated) || updated.systemDefault) goToMain(MainTab.Rules) else showCustomRulesAfterSave()
+        if (RuleSourceManager.isTopRule(updated) || updated.systemDefault) {
+            goToMain(MainTab.Settings)
+            navigateSecondary(AppScreen.Rules)
+        } else showCustomRulesAfterSave()
         refreshRuleSource(updated.id)
     }
 
@@ -1785,6 +2479,18 @@ fun MallocGfwApp(
         if (selectedRuleSourceId == sourceId && !source.systemDefault) {
             selectedRuleSourceId = ruleSources.firstOrNull()?.id.orEmpty()
         }
+        // T3-5: resetting a built-in source deletes its compiled rules; if
+        // the factory default has it enabled, re-fetch them now instead of
+        // leaving an enabled source with an empty list until next launch.
+        // (ruleSources is a live delegate, so it already sees the reset.)
+        if (source.systemDefault) {
+            val factory = RuleSourceManager.defaultSources.firstOrNull { it.id == sourceId }
+            if (factory?.enabled == true && factory.sourceKind == RuleSourceKind.RemoteUrl &&
+                !RuleSourceManager.usesGeoData(factory, appSettings.geoRoutingRegion)
+            ) {
+                refreshRuleSource(sourceId)
+            }
+        }
         ruleMessage = tr("${RuleSourceManager.displayName(source)} 已移除。", "${RuleSourceManager.displayName(source)} removed.", "${RuleSourceManager.displayName(source)}: удалено.")
     }
 
@@ -1800,11 +2506,19 @@ fun MallocGfwApp(
                     // The home screen shows no runtime message: say it where it's seen.
                     val message = VpnServiceController.lockdownDisconnectMessage()
                     runtimeMessage = message
-                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    showAppSnackbar(message)
                     return
                 }
                 scope.launch {
                     manualDisconnectRequested = true
+                    // C3: a manual disconnect cancels any queued reconnect,
+                    // like UiHost.disconnect does — otherwise the pending
+                    // id fires the moment the status lands on Disconnected
+                    // and the VPN comes back right after the user turned
+                    // it off.
+                    pendingReconnectServerId = null
+                    pendingReconnectMessage = null
+                    pendingReconnectAutomatic = false
                     lastRequestedConnectionServerId = null
                     lastFallbackTargetServerId = null
                     appSettings = appSettings.copy(resumeConnectionOnLaunch = false)
@@ -1820,7 +2534,7 @@ fun MallocGfwApp(
         }
     }
 
-    fun connectOrSwitchServer(server: ServerNode?, navigateHomeAfterStart: Boolean = false) {
+    fun connectOrSwitchServer(server: ServerNode?, navigateHomeAfterStart: Boolean = false, automatic: Boolean = false) {
         if (server == null) {
             runtimeMessage = "请先导入并选择一个节点。"
             goToMain(MainTab.Import)
@@ -1828,7 +2542,7 @@ fun MallocGfwApp(
         }
         if (connectionStatus != ConnectionStatus.Connected || !VpnServiceController.isRunning()) {
             manualDisconnectRequested = false
-            requestVpnConnection(server, navigateHomeAfterStart)
+            requestVpnConnection(server, navigateHomeAfterStart, automatic = automatic)
             return
         }
         val activeServerId = vpnSnapshot.activeServerId
@@ -1846,18 +2560,48 @@ fun MallocGfwApp(
         reconnectVpnForSettingsChange(
             server = server,
             message = tr("正在切换到 ${server.name}，将重新连接 VPN 以应用新线路…", "Switching to ${server.name}; reconnecting VPN to apply the new node…", "Переключение на ${server.name}: VPN переподключится для применения нового узла…"),
+            // Manual tap on another node while connected: never guarded.
+            automatic = false,
         )
+    }
+
+    /** Whether [nodeId] can start a download test now; marks it as testing when it can. */
+    fun beginDownloadTest(nodeId: String): Boolean {
+        val server = servers.firstOrNull { it.id == nodeId } ?: return false
+        if (downloadTestInFlight[nodeId] == true) {
+            runtimeMessage = tr("节点 ${server.name} 正在测下载速度，请稍候。", "Node ${server.name} is being download-tested. Please wait.", "Узел ${server.name} проверяется на загрузку, подождите.")
+            return false
+        }
+        // B6: the mirror of beginLatencyTest. A group run owns the same
+        // flag for every node it steps through (and clears it in its
+        // finally) — a single test started under it would have its flag
+        // cleared early by the group run, leaving the detail button live
+        // while the test still runs and allowing a second test on top.
+        // T2-1: the same check now also covers a latency run (group or
+        // single) — both hold the shared probe lock. See speedTestBlocker.
+        when (speedTestBlocker(SpeedTestKind.SingleDownload, latencyTestInFlight.isNotEmpty(), downloadTestInFlight.isNotEmpty(), downloadGroupJob?.isActive == true)) {
+            SpeedTestBlocker.Latency -> {
+                runtimeMessage = tr("正在测延迟，请等它完成后再测下载。", "A latency test is running; wait for it to finish before testing downloads.", "Идёт проверка задержки; дождитесь её завершения, затем проверяйте загрузку.")
+                return false
+            }
+            SpeedTestBlocker.GroupDownload -> {
+                runtimeMessage = tr("分组下载测速进行中，请等它完成或先停止。", "A group download test is running; wait for it to finish or stop it first.", "Идёт групповая проверка загрузки; дождитесь её завершения или остановите её.")
+                return false
+            }
+            else -> {}
+        }
+        if (!NodeSpeedTester.supports(context, server)) {
+            runtimeMessage = NodeSpeedTester.unsupportedMessage()
+            showAppSnackbar(NodeSpeedTester.unsupportedMessage())
+            return false
+        }
+        downloadTestInFlight[nodeId] = true
+        return true
     }
 
     fun testNodeDownload(nodeId: String) {
         val server = servers.firstOrNull { it.id == nodeId } ?: return
-        if (downloadTestInFlight[nodeId] == true) return
-        if (!NodeSpeedTester.supports(context, server)) {
-            runtimeMessage = NodeSpeedTester.unsupportedMessage()
-            Toast.makeText(context, NodeSpeedTester.unsupportedMessage(), Toast.LENGTH_SHORT).show()
-            return
-        }
-        downloadTestInFlight[nodeId] = true
+        if (!beginDownloadTest(nodeId)) return
         runtimeMessage = tr("正在测 ${server.name} 的下载速度…", "Testing the download speed of ${server.name}…", "Проверка загрузки ${server.name}…")
         scope.launch {
             val result = runCatching { NodeSpeedTester.measure(context, server, appSettings) }
@@ -1878,21 +2622,71 @@ fun MallocGfwApp(
         }
     }
 
-    fun testGroupDownload(groupId: String, nodeIds: List<String>) {
-        if (downloadGroupJob?.isActive == true) {
-            Toast.makeText(context, tr("已经有分组在测速，请等它完成或先停止。", "Another group is being tested; wait or stop it first.", "Уже идёт проверка другой группы; дождитесь или остановите её."), Toast.LENGTH_SHORT).show()
-            return
+    fun testGroupDownload(groupId: String, nodeIds: List<String>, forceRetest: Boolean = false) {
+        // B3: mirror of the latency guard above — a latency batch holds
+        // the same probe lock, and downloads queue behind it (up to 10 s
+        // + 8 s header each), so refuse instead of silently timing out.
+        // There is no stop for a latency batch, so the message only asks
+        // to wait.
+        // T2-1: the same check now also covers a single download test —
+        // it owns its node's in-flight flag, and this run's finally clears
+        // the flag for every supported node, so a group run started under
+        // a single test would clear the single test's flag early (and the
+        // two would contend on the probe lock). See speedTestBlocker.
+        when (speedTestBlocker(SpeedTestKind.GroupDownload, latencyTestInFlight.isNotEmpty(), downloadTestInFlight.isNotEmpty(), downloadGroupJob?.isActive == true)) {
+            SpeedTestBlocker.Latency -> {
+                showAppSnackbar(tr("正在测延迟，请等它完成后再测下载。", "A latency test is running; wait for it to finish before testing downloads.", "Идёт проверка задержки; дождитесь её завершения, затем проверяйте загрузку."))
+                return
+            }
+            SpeedTestBlocker.SingleDownload -> {
+                showAppSnackbar(tr("正在测单个节点的下载速度，请等它完成后再测分组。", "A single-node download test is running; wait for it to finish before testing a group.", "Идёт проверка загрузки одного узла; дождитесь её завершения, затем проверяйте группу."))
+                return
+            }
+            SpeedTestBlocker.GroupDownload -> {
+                showAppSnackbar(tr("已经有分组在测速，请等它完成或先停止。", "Another group is being tested; wait or stop it first.", "Уже идёт проверка другой группы; дождитесь или остановите её."))
+                return
+            }
+            else -> {}
         }
         val targets = nodeIds.mapNotNull { id -> servers.firstOrNull { it.id == id } }
-        val supported = targets.filter { NodeSpeedTester.supports(context, it) }
+        // S8 (download parity with the latency path): nodes whose download
+        // was tested in the last 15 minutes are skipped by default — the
+        // dialog's "重测已测节点" runs them all anyway, and its estimate
+        // partitions the same way, so the dialog count and the real run
+        // agree. A download result stamps downloadTestedAtMs (see
+        // StateOps.setNodeDownload); latencyTestedAtMs is not consulted
+        // here — a node latency-tested 5 minutes ago but never
+        // download-tested still runs.
+        val nowMs = System.currentTimeMillis()
+        val (recentlyTested, candidates) = if (forceRetest) {
+            emptyList<ServerNode>() to targets
+        } else {
+            targets.partition { it.downloadTestedAtMs > nowMs - LATENCY_RECENT_SKIP_MS }
+        }
+        val skippedRecentCount = recentlyTested.size
+        val supported = candidates.filter { NodeSpeedTester.supports(context, it) }
         if (supported.isEmpty()) {
-            Toast.makeText(context, NodeSpeedTester.unsupportedMessage(), Toast.LENGTH_SHORT).show()
+            // Nothing to run: either everything was recently tested (say
+            // so — a silent tap looks broken) or nothing is supported.
+            if (skippedRecentCount > 0) {
+                runtimeMessage = tr(
+                    "这 $skippedRecentCount 个节点 15 分钟内已测过下载，已跳过；要全部重测请在测速弹窗里打开“重测已测节点”。",
+                    "$skippedRecentCount nodes had their download tested in the last 15 minutes and were skipped; turn on “Retest tested nodes” in the speed-test dialog to retest them all.",
+                    "Эти узлы ($skippedRecentCount) уже проверялись на загрузку за последние 15 минут и пропущены; чтобы проверить все заново, включите «Перепроверить проверенные» в диалоге.",
+                )
+            } else {
+                showAppSnackbar(NodeSpeedTester.unsupportedMessage())
+            }
             return
         }
         downloadGroupId = groupId
         downloadGroupJob = scope.launch {
             var fastest: Pair<ServerNode, Long>? = null
             var tested = 0
+            // B10: like the latency summary, failures count as tested
+            // but are called out separately — a run where half the nodes
+            // failed must not read as "done: N nodes".
+            var failed = 0
             try {
                 supported.forEachIndexed { index, node ->
                     downloadGroupProgress = "${index + 1}/${supported.size}"
@@ -1901,19 +2695,50 @@ fun MallocGfwApp(
                     result.exceptionOrNull()?.let { if (it is kotlinx.coroutines.CancellationException) throw it }
                     AppController.edit { StateOps.setNodeDownload(it, node.id, result.getOrNull()) }
                     result.getOrNull()?.let { speed -> if (speed > (fastest?.second ?: 0L)) fastest = node to speed }
+                    if (result.getOrNull() == null) failed++
                     tested++
                     downloadTestInFlight.remove(node.id)
-                    warmServerSections()
+                    // Same 200 ms throttle as the latency path: rebuilding
+                    // the sections after every node is what froze the list.
+                    val warmNow = android.os.SystemClock.elapsedRealtime()
+                    if (warmNow - lastDownloadWarmAtMs >= LATENCY_WARM_THROTTLE_MS) {
+                        lastDownloadWarmAtMs = warmNow
+                        warmServerSections()
+                    }
                 }
-                val skipped = targets.size - supported.size
+                // `skipped` counts only the unsupported ones among the
+                // candidates — the recently-tested ones were partitioned
+                // out above and are reported separately, like the
+                // latency path does, so a run that tested nothing can
+                // never hide behind "下载测速完成：0 个".
+                val skipped = candidates.size - supported.size
                 val best = fastest
                 val message = buildString {
-                    append(tr("下载测速完成：$tested 个", "Download test done: $tested nodes", "Проверка завершена: $tested"))
+                    append(
+                        if (failed > 0) {
+                            tr("下载测速完成：$tested 个，$failed 个失败。", "Download test done: $tested nodes, $failed failed.", "Проверка загрузки завершена: $tested, неудач — $failed.")
+                        } else {
+                            tr("下载测速完成：$tested 个", "Download test done: $tested nodes", "Проверка завершена: $tested")
+                        },
+                    )
                     if (best != null) append(tr("，最快 ${best.first.name}（${formatRate(best.second)}）", "; fastest ${best.first.name} (${formatRate(best.second)})", "; быстрее всех ${best.first.name} (${formatRate(best.second)})"))
                     if (skipped > 0) append(tr("，跳过 $skipped 个不支持的节点", "; $skipped unsupported skipped", "; пропущено неподдерживаемых: $skipped"))
+                    if (skippedRecentCount > 0) append(tr("，另跳过 $skippedRecentCount 个（15 分钟内已测过下载）", "; skipped $skippedRecentCount more (download-tested in the last 15 min)", "; пропущено ещё $skippedRecentCount (загрузка проверялась за последние 15 мин)"))
                 }
                 runtimeMessage = message
-                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                showAppSnackbar(message)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                // B2: stopping is a user action, not a failure — say how
+                // far it got. The finally below still clears the run
+                // state (progress, job, in-flight ids).
+                val message = if (failed > 0) {
+                    tr("下载测速已停止：已测 $tested 个，$failed 个失败。", "Download test stopped: $tested nodes tested, $failed failed.", "Проверка загрузки остановлена: проверено $tested, неудач — $failed.")
+                } else {
+                    tr("下载测速已停止：已测 $tested 个。", "Download test stopped: $tested nodes tested.", "Проверка загрузки остановлена: проверено $tested.")
+                }
+                runtimeMessage = message
+                showAppSnackbar(message)
+                throw e
             } finally {
                 supported.forEach { downloadTestInFlight.remove(it.id) }
                 downloadGroupId = null
@@ -1936,20 +2761,19 @@ fun MallocGfwApp(
         val current = appSettings.autoSelect
         if (current.enabled) {
             updateAutoSelect(current.copy(enabled = false))
-            Toast.makeText(context, tr("已关闭自动选择节点", "Auto-select is off", "Автовыбор выключен"), Toast.LENGTH_SHORT).show()
+            showAppSnackbar(tr("已关闭自动选择节点", "Auto-select is off", "Автовыбор выключен"))
             return
         }
         val inUse = servers.firstOrNull { it.id == (vpnSnapshot.activeServerId ?: selectedServerId) }
         // "Stay in the current country" locks onto the node in use now.
         val reset = if (current.regionMode == com.mallocgfw.app.model.AutoRegionMode.KeepCurrent) current.copy(lockedRegion = "") else current
-        updateAutoSelect(AutoSelectRunner.withLockedRegion(reset.copy(enabled = true), inUse))
+        // Turning it back on starts fresh: any manual pause is cleared.
+        updateAutoSelect(AutoSelectRunner.withLockedRegion(reset.copy(enabled = true, manualPaused = false), inUse))
         val connected = connectionStatus == ConnectionStatus.Connected
-        Toast.makeText(
-            context,
+        showAppSnackbar(
             if (connected) tr("已开启自动选择节点，正在检测…", "Auto-select is on; checking…", "Автовыбор включён; проверка…")
             else tr("已开启自动选择节点，连接 VPN 后开始工作", "Auto-select is on; it works once the VPN is connected", "Автовыбор включён; заработает после подключения VPN"),
-            Toast.LENGTH_SHORT,
-        ).show()
+        )
     }
 
     fun autoSelectCheckNow() {
@@ -1963,21 +2787,117 @@ fun MallocGfwApp(
                 AutoSelectRunner.evaluate(context, selectedServerId, initial = true, lastSwitchAtMs = 0L)
             }.getOrNull()
             if (decision is com.mallocgfw.app.model.AutoSelectEngine.Decision.Switch) {
-                selectedServerId = decision.target.id
+                val now = System.currentTimeMillis()
+                val message = tr(
+                    "${decision.reason}，已改用 ${decision.target.name}。",
+                    "${decision.reason}; switched to ${decision.target.name}.",
+                    "${decision.reason}; переход на ${decision.target.name}.",
+                )
+                // A1: mirror the connected path (switchForAutoSelect) — a
+                // failover switch clears the manual pause (the node the user
+                // picked by hand is gone), and the switch is recorded and
+                // notified per settings, so the "paused" state can't outlive
+                // a failover that already moved the selection. A "better"
+                // switch leaves the pause alone, same as the service path.
+                AppController.edit { state ->
+                    state.copy(
+                        selectedServerId = decision.target.id,
+                        settings = state.settings.copy(
+                            autoSelect = com.mallocgfw.app.model.AutoSelectEngine.settingsAfterSwitch(
+                                state.settings.autoSelect, decision.failover,
+                            ),
+                        ),
+                    )
+                }
                 warmServerSections()
+                // Failover (2026-12-04): say why the selection moved, or
+                // the node changes under the user with no explanation.
+                runtimeMessage = message
+                AutoSelectRunner.recordSwitch(message, now)
+                if (appSettings.autoSelect.notifyOnSwitch) AutoSelectRunner.notifySwitch(context, message)
             }
         }
     }
 
-    /** Choosing a node by hand means the user wants that node: automatic selection stops. */
+    /**
+     * Failover trigger (2026-12-04): a fresh latency failure of the node in
+     * use must wake automatic selection instead of waiting for the next round. The failover itself stays the existing machinery —
+     * this only asks for a check ([autoSelectCheckNow]: the service loop
+     * re-probes the current node once and switches on a second failure, so
+     * one flaky probe never flaps the live tunnel; disconnected, the check
+     * moves the selection so the next connect starts on the best node).
+     *
+     * Guards: the auto-select setting off means off; a manual tap only
+     * pauses "switch when better" (see stopAutoSelectForManualChoice),
+     * failover still wakes the loop. Connecting/Disconnecting means a
+     * manual switch or connect is in flight, don't interfere; a blocking
+     * reconnect in flight means the per-node fallback path already owns
+     * this failure. Only a fresh failure counts (within the shared
+     * auto-select freshness window, [AutoSelectEngine.isFresh]); a stale
+     * one is the next round's job.
+     */
+    // MallocGfwApp is a @Composable function, so the helpers declared
+    // inside it are local functions — `private` is not applicable to
+    // them (the compiler rejects it). No modifier: still invisible
+    // outside this function.
+    fun maybeFailoverAfterLatencyFailure() {
+        if (!appSettings.autoSelect.enabled) return
+        if (connectionStatus != ConnectionStatus.Connected && connectionStatus != ConnectionStatus.Disconnected) return
+        if (blockingReconnectInFlight) return
+        val currentId = if (connectionStatus == ConnectionStatus.Connected) {
+            vpnSnapshot.activeServerId?.takeIf { it.isNotBlank() }
+        } else {
+            selectedServerId.takeIf { it.isNotBlank() }
+        } ?: return
+        val current = servers.firstOrNull { it.id == currentId } ?: return
+        val nowMs = System.currentTimeMillis()
+        if (current.latencyMs > 0 ||
+            !com.mallocgfw.app.model.AutoSelectEngine.isFresh(current, appSettings.autoSelect, nowMs)
+        ) return
+        AppLogManager.append(context, "AUTO", "当前节点 ${current.name} 最新延迟检测失败，触发自动选择复核")
+        autoSelectCheckNow()
+    }
+
+    /**
+     * Choosing a node by hand pauses only "switch when better": the user's
+     * pick stands while it works. Failure still switches (the failover
+     * hooks wake the loop, and decide() keeps its failure branch) — the
+     * master switch in settings is the only thing that turns automatic
+     * selection off entirely. Persisted: the pause survives a restart,
+     * and only turning the master switch off and on clears it.
+     */
     fun stopAutoSelectForManualChoice(nodeId: String?) {
         if (!appSettings.autoSelect.enabled || nodeId == null) return
         if (nodeId == (vpnSnapshot.activeServerId ?: selectedServerId)) return
-        updateAutoSelect(appSettings.autoSelect.copy(enabled = false))
-        Toast.makeText(context, tr("你手动选了节点，已关闭自动选择", "You picked a node, so auto-select is off", "Узел выбран вручную — автовыбор выключен"), Toast.LENGTH_SHORT).show()
+        if (appSettings.autoSelect.manualPaused) return
+        updateAutoSelect(appSettings.autoSelect.copy(manualPaused = true))
+        showAppSnackbar(tr("已手动选节点，自动切最优已暂停；节点失效时仍会自动切换", "Manual node picked — switching to the best is paused; it still switches if this node fails", "Узел выбран вручную — переход на лучший приостановлен; при сбое переключение продолжится"))
     }
 
-    suspend fun runLatencyTest(nodeId: String, allowTemporaryCore: Boolean, announce: Boolean) {
+    /**
+     * One node's latency probe. When [report] is given (group tests), the
+     * result is handed to the caller for batched application instead of
+     * publishing a full state edit per node — hundreds of results arriving
+     * in bursts used to recompose the whole nodes list per result and the
+     * page stopped scrolling. Single manual tests pass null and keep the
+     * immediate edit and the per-result message. A failed probe never
+     * disconnects the live tunnel (U-1): the failure is recorded and the
+     * finally block wakes auto-select, which decides whether to switch.
+     *
+     * [timeoutSecondsOverride] is the S1 first pass: a group test sweeps
+     * every node with a short timeout first, and only the nodes that timed
+     * out get a second attempt at the settings timeout. Null means the
+     * settings timeout ([appSettings.delayTestTimeoutSeconds]).
+     * [report] also carries the failure, so the caller can tell a timeout
+     * (worth retrying) from a fast failure (not worth retrying).
+     */
+    suspend fun runLatencyTest(
+        nodeId: String,
+        allowTemporaryCore: Boolean,
+        announce: Boolean,
+        timeoutSecondsOverride: Int? = null,
+        report: ((String, Int?, Throwable?) -> Unit)? = null,
+    ) {
         val server = servers.firstOrNull { it.id == nodeId }
         if (server == null) {
             latencyTestInFlight.remove(nodeId)
@@ -1988,44 +2908,70 @@ fun MallocGfwApp(
             AppLogManager.append(context, "LATENCY", "开始检测节点：${server.name} (${server.address}:${server.port})")
         }
         var latencyStateChanged = false
+        var singleTestFailed = false
         try {
-            runCatching { NodeLatencyTester.measure(context, server, allowTemporaryCore) }
+            // a8: the delay-test URL + timeout come from settings; both
+            // the single test and the group test go through here. S1: the
+            // group test's first pass overrides the timeout (short sweep),
+            // the second pass passes null and gets the settings value.
+            // S3: the staged probe reports "no result yet" after 1 s so
+            // the row can say so; the real answer still replaces it.
+            runCatching {
+                NodeLatencyTester.measureStaged(
+                    context,
+                    server,
+                    allowTemporaryCore,
+                    appSettings.delayTestUrl,
+                    timeoutSecondsOverride ?: appSettings.delayTestTimeoutSeconds,
+                    onProvisional = { latencyProvisionalIds[nodeId] = true },
+                )
+            }
                 .onSuccess { latency ->
-                    val before = servers.firstOrNull { it.id == nodeId }
-                    AppController.edit { StateOps.setNodeLatency(it, nodeId, latency) }
-                    if (before != null && before != servers.firstOrNull { it.id == nodeId }) latencyStateChanged = true
+                    if (report != null) {
+                        report(nodeId, latency, null)
+                        latencyStateChanged = true
+                    } else {
+                        val before = servers.firstOrNull { it.id == nodeId }
+                        AppController.edit { StateOps.setNodeLatency(it, nodeId, latency) }
+                        if (before != null && before != servers.firstOrNull { it.id == nodeId }) latencyStateChanged = true
+                    }
                     AppLogManager.append(context, "LATENCY", "节点检测成功：${server.name} -> ${latency} ms")
-                    runtimeMessage = tr("节点 ${server.name} 检测完成，延迟 ${latency} ms。", "Node ${server.name} tested: ${latency} ms.", "Узел ${server.name} проверен: ${latency} мс.")
+                    if (announce) {
+                        runtimeMessage = tr("节点 ${server.name} 检测完成，延迟 ${latency} ms。", "Node ${server.name} tested: ${latency} ms.", "Узел ${server.name} проверен: ${latency} мс.")
+                    }
                 }
                 .onFailure { error ->
-                    val before = servers.firstOrNull { it.id == nodeId }
-                    AppController.edit { StateOps.setNodeLatency(it, nodeId, null) }
-                    if (before != null && before != servers.firstOrNull { it.id == nodeId }) latencyStateChanged = true
-                    val latestIndex = servers.indexOfFirst { it.id == nodeId }
-                    AppLogManager.append(context, "LATENCY", "节点检测失败：${server.name}", error)
-                    runtimeMessage = tr("节点 ${server.name} 检测失败：${error.message ?: "请稍后重试。"}", "Node ${server.name} test failed: ${error.message ?: "Try again later."}", "Не удалось проверить узел ${server.name}: ${error.message ?: "Повторите попытку позже."}")
-                    val latestServer = latestIndex.takeIf { it >= 0 }?.let { servers[it] }
-                    val fallbackServer = latestServer
-                        ?.takeIf {
-                            connectionStatus == ConnectionStatus.Connected &&
-                                vpnSnapshot.activeServerId == it.id &&
-                                !blockingReconnectInFlight &&
-                                pendingReconnectServerId.isNullOrBlank()
-                        }
-                        ?.let(::fallbackNodeFor)
-                    if (latestServer != null && fallbackServer != null) {
-                        AppLogManager.append(context, "FALLBACK", "当前节点检测失败，准备切换备用节点", error)
-                        triggerFallbackReconnect(
-                            source = latestServer,
-                            fallback = fallbackServer,
-                            reason = "当前节点检测不通",
-                            disconnectFirst = true,
-                        )
+                    // F3: the probe's own message rides with the failure
+                    // into the node state, so the list and the detail page
+                    // can say why it failed instead of just "failed".
+                    val failureReason = error.message?.take(200)
+                    if (report != null) {
+                        report(nodeId, null, error)
+                        latencyStateChanged = true
+                    } else {
+                        singleTestFailed = true
+                        val before = servers.firstOrNull { it.id == nodeId }
+                        AppController.edit { StateOps.setNodeLatency(it, nodeId, null, failureReason) }
+                        if (before != null && before != servers.firstOrNull { it.id == nodeId }) latencyStateChanged = true
                     }
+                    AppLogManager.append(context, "LATENCY", "节点检测失败：${server.name}", error)
+                    if (announce) {
+                        runtimeMessage = tr("节点 ${server.name} 检测失败：${error.message ?: "请稍后重试。"}", "Node ${server.name} test failed: ${error.message ?: "Try again later."}", "Не удалось проверить узел ${server.name}: ${error.message ?: "Повторите попытку позже."}")
+                    }
+                    // U-1: a probe failure only records the failure (the
+                    // setNodeLatency edit above) — it never disconnects
+                    // the live tunnel, not even for a manual single-node
+                    // test of the node in use. The probe bypasses the VPN
+                    // (probe process / direct socket), so a failed probe
+                    // says nothing about the tunnel; the finally block
+                    // below still wakes auto-select
+                    // (maybeFailoverAfterLatencyFailure), which decides
+                    // with its two-confirmation rule whether to switch.
                 }
         } finally {
             // Always, or one stuck test keeps its node "testing" for the rest of the session.
             latencyTestInFlight.remove(nodeId)
+            latencyProvisionalIds.remove(nodeId)
             if (latencyStateChanged) {
                 val now = android.os.SystemClock.elapsedRealtime()
                 if (now - lastLatencyWarmAtMs >= LATENCY_WARM_THROTTLE_MS) {
@@ -2033,6 +2979,11 @@ fun MallocGfwApp(
                     warmServerSections()
                 }
             }
+            // Failover (2026-12-04): a manual single-node test of the node
+            // in use just failed — same wake-up as the group test's. The
+            // group test passes a report, so it never lands here; its own
+            // completion hook covers it once per round instead of per node.
+            if (singleTestFailed) maybeFailoverAfterLatencyFailure()
         }
     }
 
@@ -2057,6 +3008,25 @@ fun MallocGfwApp(
     }
 
     fun testServerLatency(nodeId: String) {
+        // T2-1: a single latency test must not start under a download run
+        // (single or group) — both contend on the probe lock and the loser
+        // times out into a false failure. This check lives here, not in
+        // beginLatencyTest, because testGroupLatency calls beginLatencyTest
+        // before it preempts a group download (F-LOCKOUT); putting the
+        // check in beginLatencyTest would make every group-latency node
+        // refuse and break the preemption. A single test is not worth
+        // cancelling a batch for, so it refuses instead of preempting.
+        when (speedTestBlocker(SpeedTestKind.SingleLatency, latencyTestInFlight.isNotEmpty(), downloadTestInFlight.isNotEmpty(), downloadGroupJob?.isActive == true)) {
+            SpeedTestBlocker.SingleDownload -> {
+                runtimeMessage = tr("正在测单个节点的下载速度，请等它完成或先停止。", "A single-node download test is running; wait for it to finish or stop it first.", "Идёт проверка загрузки одного узла; дождитесь её завершения или остановите её.")
+                return
+            }
+            SpeedTestBlocker.GroupDownload -> {
+                runtimeMessage = tr("正在测下载速度，请等它完成或先停止。", "A download test is running; wait for it to finish or stop it first.", "Идёт проверка загрузки; дождитесь её завершения или остановите её.")
+                return
+            }
+            else -> {}
+        }
         if (!beginLatencyTest(nodeId)) return
         scope.launch { runLatencyTest(nodeId, allowTemporaryCore = true, announce = true) }
     }
@@ -2065,53 +3035,220 @@ fun MallocGfwApp(
      * A whole group. Bounded: hundreds of nodes tested at once only queue
      * behind each other in the probe process, and a UDP node whose probe
      * can't run must not start and stop the core once per node.
+     *
+     * S8: nodes tested within [LATENCY_RECENT_SKIP_MS] are skipped by
+     * default, so tapping "测延迟" twice doesn't re-run all 332 nodes.
+     * [forceRetest] (the dialog's "重测已测节点") runs them all anyway.
+     * Pass-2 retries are part of the same run and are never re-filtered
+     * (they were just stamped by pass 1 — filtering them would skip the
+     * retry entirely). Single-node manual tests ([testServerLatency])
+     * never filter: tapping one node always tests that node.
+     *
+     * S1 two passes: the first sweep runs every node with a short
+     * [FIRST_PASS_TIMEOUT_SECONDS] timeout, so the dead majority (a free
+     * subscription is mostly dead nodes) only burns 2 s each instead of
+     * the full settings timeout. Only the nodes that actually timed out
+     * get a second attempt at the settings timeout — a node that failed
+     * fast (refused, DNS failure) fails in milliseconds whatever the
+     * timeout is, so retesting it would only burn time. The two passes run
+     * strictly one after the other: the probe queue coalesces requests
+     * into batches that share the first request's timeout, so mixing
+     * timeouts in one run would cut the long-timeout nodes short.
+     * Both passes share one flush loop and one in-flight window: pass 2's
+     * nodes are re-marked before pass 1's workers finish yielding (this
+     * runs on the Main-dispatcher [scope], so no recomposition can observe
+     * the set empty between passes), which keeps the pin and the bulk
+     * results panel from firing early.
      */
-    fun testGroupLatency(nodeIds: List<String>) {
-        val pending = nodeIds.filter { beginLatencyTest(it) }
-        if (pending.isEmpty()) return
+    fun testGroupLatency(nodeIds: List<String>, forceRetest: Boolean = false) {
+        // T2-1: a single download test is running — the group latency run
+        // would contend with it on the probe lock. (A group download is
+        // preempted instead — F-LOCKOUT — but a single download has no Job
+        // to join, and it finishes within ~33 s, so waiting is the right
+        // call.) This sits before the S8 partition so a refused tap never
+        // marks nodes in flight. See speedTestBlocker.
+        if (speedTestBlocker(SpeedTestKind.GroupLatency, latencyTestInFlight.isNotEmpty(), downloadTestInFlight.isNotEmpty(), downloadGroupJob?.isActive == true) == SpeedTestBlocker.SingleDownload) {
+            runtimeMessage = tr("正在测单个节点的下载速度，请等它完成或先停止。", "A single-node download test is running; wait for it to finish or stop it first.", "Идёт проверка загрузки одного узла; дождитесь её завершения или остановите её.")
+            return
+        }
+        // S8: partition out the recently tested first — they never reach
+        // beginLatencyTest, so they are not marked in flight either.
+        val nowMs = System.currentTimeMillis()
+        val (recentlyTested, candidates) = if (forceRetest) {
+            emptyList<String>() to nodeIds
+        } else {
+            nodeIds.partition { id ->
+                servers.firstOrNull { it.id == id }
+                    ?.let { it.latencyTestedAtMs > nowMs - LATENCY_RECENT_SKIP_MS } == true
+            }
+        }
+        val skippedRecentCount = recentlyTested.size
+        // T2-3: nodes that require disconnect to test are rejected by
+        // beginLatencyTest below and never reach the run — count them here
+        // so the end summary can say so instead of silently dropping them.
+        // (requiresDisconnectToTest short-circuits on protocol/transport,
+        // so this second call is cheap for nodes that don't need it.)
+        val requiresDisconnectCount = candidates.count { id ->
+            servers.firstOrNull { it.id == id }?.let { NodeLatencyTester.requiresDisconnectToTest(context, it) } == true
+        }
+        val pending = candidates.filter { beginLatencyTest(it) }
+        if (pending.isEmpty()) {
+            // Nothing to run: either everything was recently tested (say
+            // so — a silent tap looks broken) or everything is already in
+            // flight (the old silent return, unchanged).
+            if (skippedRecentCount > 0) {
+                runtimeMessage = tr(
+                    "这 $skippedRecentCount 个节点 15 分钟内已测过，已跳过；要全部重测请在测速弹窗里打开“重测已测节点”。",
+                    "$skippedRecentCount nodes were tested in the last 15 minutes and were skipped; turn on “Retest tested nodes” in the speed-test dialog to retest them all.",
+                    "Эти узлы ($skippedRecentCount) уже проверялись за последние 15 минут и пропущены; чтобы проверить все заново, включите «Перепроверить проверенные» в диалоге.",
+                )
+            }
+            return
+        }
+        // F-LOCKOUT (2026-12-05): a download run no longer refuses the
+        // fast latency check. B3's mutual exclusion stays — the two runs
+        // still never probe at once (the probes would queue behind the
+        // download's probe-core lock and time out into false failures) —
+        // but the shape changes from "refuse" to "preempt": the download
+        // is stopped here and the latency run starts once the download's
+        // current node finishes (the bounded join in the launch below).
+        // The download's already-stamped results stay; its own finally
+        // clears its run state. This sits after the empty check above,
+        // so a tap that would test nothing never cancels a download
+        // run for no reason.
+        val downloadJob = downloadGroupJob?.takeIf { it.isActive }
+        if (latencyStartAction(downloadJob != null) == LatencyStartAction.PREEMPT_DOWNLOAD) {
+            stopGroupDownload()
+            showAppSnackbar(tr("正在停止下载测速，改测延迟…", "Stopping the download test to run a latency test…", "Останавливаю проверку загрузки, запускаю проверку задержки…"))
+        }
+        // S5: fastest first from the cached latencies (untested
+        // interleaved, failed last), so the user sees the fastest nodes
+        // first instead of waiting for the whole batch in subscription
+        // order. Ids missing from the node list (state drift between the
+        // filter above and this lookup) keep their place at the end
+        // rather than leaking their in-flight mark.
+        val byId = pending.mapNotNull { id -> servers.firstOrNull { it.id == id } }.associateBy { it.id }
+        val ordered = orderNodesForLatencyTest(byId.values.toList()).map { it.id } +
+            pending.filter { it !in byId }
         runtimeMessage = tr("正在检测 ${pending.size} 个节点…", "Testing ${pending.size} nodes…", "Проверка узлов: ${pending.size}…")
         scope.launch {
-            try {
+            if (downloadJob != null) {
+                // B3: wait for the download run to actually end before
+                // the probes start. Bounded: one node finishes within
+                // ~20 s (the Go download context); past that the probe
+                // is wedged and the latency probes fall back to the
+                // direct test, which needs no probe lock — so the run
+                // still proceeds instead of hanging on the join.
+                withTimeoutOrNull(DOWNLOAD_PREEMPT_WAIT_MS) { downloadJob.join() }
+            }
+            // S7: one DNS answer per hostname for the whole round (both
+            // passes share it — a dead domain resolved in pass 1 is not
+            // re-resolved for its pass-2 retry).
+            NodeLatencyTester.beginDnsRound()
+            // Batch the results: hundreds of per-node state edits arriving
+            // in bursts recomposed the whole nodes list per result and the
+            // page stopped scrolling. Collect for up to 200 ms (or 10
+            // results) and publish one edit per batch instead; one summary
+            // at the end replaces the per-node messages.
+            val batched = mutableMapOf<String, Int?>()
+            // F3: a fresh failure reason rides with the batch, so the
+            // list and the detail page can say why a node failed.
+            val batchedErrors = mutableMapOf<String, String?>()
+            // Latest result per node, for the honest end summary: a node
+            // that failed pass 1 and answered pass 2 counts as tested,
+            // not failed (the counters the old code kept could not say that).
+            val latestResults = mutableMapOf<String, Int?>()
+            fun flushBatch() {
+                val batch: Map<String, Int?>
+                val errors: Map<String, String?>
+                synchronized(batched) {
+                    if (batched.isEmpty()) return
+                    batch = batched.toMap()
+                    errors = batchedErrors.toMap()
+                    batched.clear()
+                    batchedErrors.clear()
+                }
+                AppController.edit { StateOps.setNodeLatencies(it, batch, errors) }
+            }
+            val flushJob = scope.launch {
+                while (isActive) {
+                    delay(LATENCY_WARM_THROTTLE_MS)
+                    flushBatch()
+                }
+            }
+            // One pass over [ids] with one timeout. Returns the ids that
+            // timed out (only those are worth a longer second attempt).
+            // The report callback runs on the worker coroutines, so both
+            // maps are guarded; flushBatch takes the same lock.
+            suspend fun runPass(ids: List<String>, timeoutSecondsOverride: Int?): List<String> {
+                val timedOut = Collections.synchronizedSet(mutableSetOf<String>())
                 val queue = Channel<String>(Channel.UNLIMITED)
-                pending.forEach { queue.trySend(it) }
+                ids.forEach { queue.trySend(it) }
                 queue.close()
                 coroutineScope {
-                    repeat(minOf(GROUP_LATENCY_WORKERS, pending.size)) {
+                    repeat(minOf(GROUP_LATENCY_WORKERS, ids.size)) {
                         launch {
-                            for (id in queue) runLatencyTest(id, allowTemporaryCore = false, announce = false)
+                            for (id in queue) {
+                                runLatencyTest(
+                                    id,
+                                    allowTemporaryCore = false,
+                                    announce = false,
+                                    timeoutSecondsOverride = timeoutSecondsOverride,
+                                ) { nodeId, latency, error ->
+                                    // F3: the probe's own message rides with
+                                    // the failure into the node state.
+                                    val failureReason = error?.message?.take(200)
+                                    synchronized(batched) {
+                                        batched[nodeId] = latency
+                                        if (latency == null && failureReason != null) batchedErrors[nodeId] = failureReason
+                                    }
+                                    synchronized(latestResults) { latestResults[nodeId] = latency }
+                                    if (NodeLatencyTester.isTimeoutFailure(error)) timedOut += nodeId
+                                    val flushNow = synchronized(batched) { batched.size >= 10 }
+                                    if (flushNow) flushBatch()
+                                }
+                            }
                         }
                     }
                 }
+                return timedOut.toList()
+            }
+            try {
+                val firstPassTimeout = FIRST_PASS_TIMEOUT_SECONDS
+                val fullTimeout = appSettings.delayTestTimeoutSeconds
+                val timedOut = runPass(ordered, firstPassTimeout)
+                // A second pass only helps when the settings timeout is
+                // actually longer than the sweep (a user who set 2 s gets
+                // no benefit from re-running at the same 2 s).
+                if (timedOut.isNotEmpty() && fullTimeout > firstPassTimeout) {
+                    val retry = timedOut.filter { beginLatencyTest(it) }
+                    if (retry.isNotEmpty()) {
+                        runtimeMessage = tr(
+                            "第一遍 ${pending.size} 个节点扫完，${timedOut.size} 个超时，正在用 ${fullTimeout} 秒重测…",
+                            "First sweep of ${pending.size} nodes done, ${timedOut.size} timed out, retrying at ${fullTimeout}s…",
+                            "Первый проход: узлов — ${pending.size}, не ответили — ${timedOut.size}, повторная проверка (${fullTimeout} с)…",
+                        )
+                        runPass(retry, null)
+                    }
+                }
             } finally {
+                NodeLatencyTester.endDnsRound()
+                flushJob.cancel()
+                flushBatch()
+                val tested = synchronized(latestResults) { latestResults.size }
+                val failed = synchronized(latestResults) { latestResults.count { it.value == null } }
+                // T2-3: the summary now also counts nodes skipped because
+                // they require disconnect to test (see latencySummaryMessage).
+                runtimeMessage = latencySummaryMessage(tested, failed, skippedRecentCount, requiresDisconnectCount)
                 // One last rebuild so the fastest-node line isn't a second stale.
                 lastLatencyWarmAtMs = 0L
                 warmServerSections()
+                // Failover (2026-12-04): the round just measured the nodes —
+                // if the one in use failed, wake automatic selection now
+                // instead of waiting for its next tick.
+                maybeFailoverAfterLatencyFailure()
             }
         }
-    }
-
-LaunchedEffect(Unit) {
-        // PackageManager on the main thread first thing in the composition is a
-        // binder round trip; ask once, off to the side.
-        val found = withContext(Dispatchers.IO) {
-            runCatching { com.mallocgfw.app.model.LegacyMigration.findInstalled(context) }.getOrNull()
-        }
-        legacyPrompted = com.mallocgfw.app.model.LegacyMigration.wasPrompted(context)
-        legacyApp = found
-    }
-
-    // Offer the move once, and only after onboarding: a dialog in the middle of
-    // the intro covers the very thing it is asking the user to leave.
-    LaunchedEffect(legacyApp, legacyPrompted, screen) {
-        val legacy = legacyApp ?: return@LaunchedEffect
-        if (legacyPrompted) return@LaunchedEffect
-        if (screen == AppScreen.Launch || screen == AppScreen.Onboarding) return@LaunchedEffect
-        if (!com.mallocgfw.app.model.LegacyMigration.shouldPrompt(legacy, AppController.current().servers.isNotEmpty(), false)) {
-            return@LaunchedEffect
-        }
-        legacyPrompted = true
-        showLegacyDialog = true
-        withContext(Dispatchers.IO) { com.mallocgfw.app.model.LegacyMigration.markPrompted(context) }
     }
 
     LaunchedEffect(Unit) {
@@ -2186,6 +3323,21 @@ LaunchedEffect(Unit) {
         }
     }
 
+    // T3-1: runtimeMessage was only rendered in NodeDetailScreen and never
+    // cleared, so the ~60 write points on other screens were invisible
+    // (scan failures, camera denied, 0-node power tap, Tailscale errors…)
+    // and old messages resurfaced in unrelated detail pages. Route every
+    // message through the root snackbar so it is visible on any screen,
+    // then clear it after a few seconds like the other transient notices.
+    LaunchedEffect(runtimeMessage) {
+        val message = runtimeMessage ?: return@LaunchedEffect
+        if (shouldShowRuntimeMessageAsSnackbar(message)) {
+            showAppSnackbar(message)
+        }
+        delay(NOTICE_VISIBLE_MS)
+        runtimeMessage = null
+    }
+
     LaunchedEffect(Unit) {
         val sources = ruleSources
         withContext(Dispatchers.IO) { RuleSourceManager.removeOrphanFiles(context, sources) }
@@ -2220,16 +3372,16 @@ LaunchedEffect(Unit) {
                 runtimeMessage = message
             }
 
-            override fun connect(server: ServerNode) {
+            override fun connect(server: ServerNode, automatic: Boolean) {
                 selectedServerId = server.id
-                connectOrSwitchServer(server)
+                connectOrSwitchServer(server, automatic = automatic)
             }
 
             override fun disconnect(internal: Boolean) {
                 if (!internal && VpnServiceController.manualDisconnectBlocked()) {
                     val message = VpnServiceController.lockdownDisconnectMessage()
                     runtimeMessage = message
-                    Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                    showAppSnackbar(message)
                     return
                 }
                 // Drop reconnects queued by earlier setting changes, or the
@@ -2250,8 +3402,8 @@ LaunchedEffect(Unit) {
                 }
             }
 
-            override fun reconnect(server: ServerNode, message: String) {
-                reconnectVpnForSettingsChange(server, message)
+            override fun reconnect(server: ServerNode, message: String, automatic: Boolean) {
+                reconnectVpnForSettingsChange(server, message, automatic = automatic)
             }
 
             override fun restartTailscale(settings: com.mallocgfw.app.model.AppSettings, message: String) {
@@ -2287,6 +3439,40 @@ LaunchedEffect(Unit) {
         DailySyncScheduler.schedule(context, appSettings.dailyAutoUpdate)
     }
 
+    LaunchedEffect(appSettings.webDavAutoBackup) {
+        WebDavBackupScheduler.schedule(context, appSettings.webDavAutoBackup)
+    }
+
+    // S2/F1 (Hiddify monitoring), background leg: the periodic round
+    // follows the interval setting; re-enqueueing with UPDATE re-plans
+    // when it changes. WorkManager clamps below 15 minutes (see
+    // MonitorScheduler) — the foreground leg below is what makes
+    // sub-15-minute intervals real.
+    LaunchedEffect(appSettings.monitorIntervalMinutes) {
+        MonitorScheduler.schedule(context, appSettings.monitorIntervalMinutes)
+    }
+
+    // S2/F1, foreground leg: while the app is resumed and the VPN is
+    // connected, tick on the configured interval (1–60 min). Silent:
+    // results land through the stored latency numbers, no snackbar. A
+    // round already running (background worker or an earlier tick) is
+    // skipped by NodeMonitor, and nodes measured within the interval are
+    // skipped by the round itself.
+    var appResumed by remember { mutableStateOf(false) }
+    LifecycleResumeEffect(Unit) {
+        appResumed = true
+        onPauseOrDispose { appResumed = false }
+    }
+    LaunchedEffect(appResumed, connectionStatus, appSettings.monitorIntervalMinutes) {
+        if (!appResumed || connectionStatus != ConnectionStatus.Connected) return@LaunchedEffect
+        val intervalMs = appSettings.monitorIntervalMinutes.coerceIn(1, 60) * 60_000L
+        while (true) {
+            delay(intervalMs)
+            if (!appResumed || connectionStatus != ConnectionStatus.Connected) break
+            NodeMonitor.runRound(context)
+        }
+    }
+
     // Also checked on launch and whenever a subscription's usage changes (refresh, sync).
     val subscriptionUsages = subscriptions.map { it.usage }
     LaunchedEffect(appSettings.subscriptionReminders, subscriptionUsages) {
@@ -2320,38 +3506,24 @@ LaunchedEffect(Unit) {
         }
     }
 
-    val autoConnectTargetServer by remember(appSettings.lastConnectedServerId) {
-        derivedStateOf {
-            servers.firstOrNull { it.id == appSettings.lastConnectedServerId }
+    // D4: developer mode is a state gate, not just an entry row. Turning
+    // it off while standing on a developer screen (or landing on one
+    // while it is off, e.g. restored state) goes back at once, so the
+    // log-level picker and the diagnostics/preview screens can't keep
+    // working with the mode off. The entry rows on the Advanced page
+    // already hide when the mode is off; this is the second layer.
+    LaunchedEffect(appSettings.developerMode, screen) {
+        if (!appSettings.developerMode &&
+            screen in setOf(AppScreen.Developer, AppScreen.Diagnostics, AppScreen.ConfigPreview)
+        ) {
+            onBack()
         }
     }
-    LaunchedEffect(
-        screen,
-        appSettings.autoConnectOnLaunch,
-        appSettings.resumeConnectionOnLaunch,
-        appSettings.lastConnectedServerId,
-        autoConnectTargetServer?.id,
-        connectionStatus,
-    ) {
-        val mainScreens = setOf(
-            AppScreen.Home,
-            AppScreen.Servers,
-            AppScreen.Rules,
-            AppScreen.Import,
-            AppScreen.Me,
-        )
-        if (screen !in mainScreens) return@LaunchedEffect
-        if (!appSettings.autoConnectOnLaunch || !appSettings.resumeConnectionOnLaunch) {
-            autoConnectAttemptedServerId = null
-            return@LaunchedEffect
-        }
-        if (connectionStatus != ConnectionStatus.Disconnected || VpnServiceController.isRunning()) return@LaunchedEffect
-        val server = autoConnectTargetServer ?: return@LaunchedEffect
-        if (autoConnectAttemptedServerId == server.id) return@LaunchedEffect
-        autoConnectAttemptedServerId = server.id
-        runtimeMessage = tr("正在恢复上次线路 ${server.name}…", "Restoring the last node ${server.name}…", "Восстановление последнего узла ${server.name}…")
-        requestVpnConnection(server)
-    }
+
+    // Auto-connect is boot/update-only (VpnBootAutoConnect, v2rayNG / Throne
+    // mode): opening the app never starts a connection, so there is no
+    // on-open auto-connect effect here anymore. The old effect's
+    // autoConnectOnLaunch default stays on — only the trigger moved.
 
     var lastAppliedActiveServerId by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(vpnSnapshot.status, vpnSnapshot.message, vpnSnapshot.activeServerId) {
@@ -2412,19 +3584,39 @@ LaunchedEffect(Unit) {
             delay(100)
             attempts += 1
         }
-        if (VpnServiceController.isRunning()) return@LaunchedEffect
+        if (VpnServiceController.isRunning()) {
+            // C3: the service never stopped, so this reconnect is
+            // abandoned — clear the pending id like the normal path does,
+            // or it stays stale and fires on the next Disconnected, and
+            // keeps the Xray-Failed fallback suppressed (it requires a
+            // blank pending id).
+            pendingReconnectServerId = null
+            pendingReconnectMessage = null
+            pendingReconnectAutomatic = false
+            return@LaunchedEffect
+        }
         val server = servers.firstOrNull { it.id == reconnectServerId }
         pendingReconnectServerId = null
         val message = pendingReconnectMessage
         pendingReconnectMessage = null
+        val automatic = pendingReconnectAutomatic
+        pendingReconnectAutomatic = false
         if (server == null) {
             blockingReconnectInFlight = false
             blockingReconnectMessage = null
             runtimeMessage = "原线路已不存在，无法自动重连。"
             return@LaunchedEffect
         }
+        // The slot may have been taken while we were disconnected: don't
+        // tear another app's VPN down to finish our reconnect.
+        if (anotherVpnActiveConfirmed()) {
+            blockingReconnectInFlight = false
+            blockingReconnectMessage = null
+            runtimeMessage = tr("检测到已有 VPN 在运行，未自动重连。", "Another VPN is already running — didn't auto-reconnect.", "Обнаружен другой активный VPN — автопереподключение не выполнено.")
+            return@LaunchedEffect
+        }
         runtimeMessage = message ?: "设置已更新，正在重新连接当前线路…"
-        requestVpnConnection(server)
+        requestVpnConnection(server, automatic = automatic)
     }
 
     LaunchedEffect(xraySnapshot.status, xraySnapshot.message, vpnSnapshot.status) {
@@ -2476,6 +3668,13 @@ LaunchedEffect(Unit) {
         if (blockingReconnectInFlight) {
             blockingReconnectInFlight = false
             blockingReconnectMessage = null
+            // C3: the reconnect this flag belonged to is abandoned with
+            // it — a stale pending id would reconnect the VPN after the
+            // user (or the timeout) gave up on it, and would keep the
+            // Xray-Failed fallback suppressed.
+            pendingReconnectServerId = null
+            pendingReconnectMessage = null
+            pendingReconnectAutomatic = false
         }
     }
 
@@ -2488,7 +3687,7 @@ LaunchedEffect(Unit) {
     // once at launch, so the app was stuck on it.)
     BackHandler(
         enabled = screen !in setOf(
-            AppScreen.Home, AppScreen.Servers, AppScreen.Rules, AppScreen.Import, AppScreen.Me,
+            AppScreen.Home, AppScreen.Servers, AppScreen.Settings, AppScreen.Import,
             AppScreen.Launch, AppScreen.Onboarding,
         ),
     ) {
@@ -2502,28 +3701,6 @@ LaunchedEffect(Unit) {
 
     // App-level dialogs: give them the app language, not the system one.
     CompositionLocalProvider(LocalAppLanguage provides appSettings.language.resolveAppLanguage()) {
-        if (showLegacyDialog) {
-            LegacyMigrationDialog(
-                legacyVersion = legacyApp?.versionName?.takeIf { it.isNotBlank() },
-                onDismiss = { showLegacyDialog = false },
-                onOpenLegacy = {
-                    showLegacyDialog = false
-                    val legacy = legacyApp
-                    if (legacy == null || !com.mallocgfw.app.model.LegacyMigration.openLegacy(context, legacy)) {
-                        settingsMessage = tr(
-                            "打不开旧版应用，可能已被卸载。可以直接选择之前导出的备份文件。",
-                            "Couldn't open the old app; it may be uninstalled. You can still pick a backup file you exported earlier.",
-                            "Не удалось открыть старое приложение: возможно, оно удалено. Можно выбрать ранее экспортированный файл копии.",
-                        )
-                    }
-                },
-                onImportBackup = {
-                    showLegacyDialog = false
-                    pickBackupFile()
-                },
-            )
-        }
-
         pendingRestore?.let { restored ->
             RestoreBackupDialog(
                 nodeCount = restored.servers.count { !it.hiddenUnsupported },
@@ -2532,6 +3709,35 @@ LaunchedEffect(Unit) {
                 onConfirm = {
                     pendingRestore = null
                     applyRestoredState(restored)
+                },
+            )
+        }
+
+        // D1: anonymous settings import asks first (Hiddify import prompt /
+        // MikuRay "This will overwrite…" warning). The merge rule is in
+        // ConfigBackup.parseSettings: only keys present in the file are
+        // applied, so the dialog can promise the local credentials stay.
+        pendingSettingsImport?.let { parsed ->
+            AlertDialog(
+                onDismissRequest = { pendingSettingsImport = null },
+                title = { Text(uiText("导入设置？", "Import settings?", "Импортировать настройки?")) },
+                text = {
+                    Text(
+                        uiText(
+                            "将用文件里的设置替换本机设置。文件中没有的项保持不变，包括 Tailscale 密钥、WebDAV 账号与密码、自定义配置；开发者模式开关也不会被改动。",
+                            "Settings in the file replace the current ones. Anything missing from the file stays as it is, including the Tailscale key, the WebDAV account and password, and the custom config; the developer-mode switch is left alone too.",
+                            "Настройки из файла заменят текущие. Всё, чего нет в файле, останется как есть, включая ключ Tailscale, учётные данные WebDAV и пользовательскую конфигурацию; переключатель режима разработчика тоже не изменится.",
+                        ),
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingSettingsImport = null
+                        applySettingsImport(parsed)
+                    }) { Text(uiText("导入", "Import", "Импортировать")) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingSettingsImport = null }) { Text(uiText("取消")) }
                 },
             )
         }
@@ -2619,6 +3825,23 @@ LaunchedEffect(Unit) {
                 },
             )
         }
+
+        // G1: the Settings → General → Speed test row opens the same
+        // dialog in settings mode — size default only, no test runs.
+        if (showSettingsSpeedTestDialog) {
+            NodesSpeedTestDialog(
+                nodes = servers,
+                sizeMb = appSettings.speedTestSizeMb,
+                freshMs = com.mallocgfw.app.model.AutoSelectEngine.freshMs(appSettings.autoSelect),
+                onSizeChange = { size -> AppController.edit { StateOps.setSpeedTestOptions(it, size, appSettings.speedTestServer) } },
+                onClearResults = { AppController.edit { StateOps.clearTestResults(it) } },
+                // Settings mode never starts a test (onSave guards on
+                // settingsMode), so this is a defensive no-op.
+                onTestDownload = { _, _, _ -> },
+                onDismiss = { showSettingsSpeedTestDialog = false },
+                settingsMode = true,
+            )
+        }
     }
 
     val selectedServer = servers.firstOrNull { it.id == selectedServerId } ?: servers.firstOrNull()
@@ -2628,18 +3851,6 @@ LaunchedEffect(Unit) {
         ConnectionStatus.Connecting,
         ConnectionStatus.Disconnecting -> activeServer ?: selectedServer
         ConnectionStatus.Disconnected -> selectedServer
-    }
-    val homePendingServer = if (
-        connectionStatus in setOf(
-            ConnectionStatus.Connected,
-            ConnectionStatus.Connecting,
-            ConnectionStatus.Disconnecting,
-        ) && selectedServer?.id != null &&
-        selectedServer.id != homeDisplayedServer?.id
-    ) {
-        selectedServer
-    } else {
-        null
     }
 
     LaunchedEffect(screen, homeDisplayedServer?.id, homeDisplayedServer?.latencyMs) {
@@ -2652,17 +3863,6 @@ LaunchedEffect(Unit) {
         testServerLatency(server.id)
     }
 
-    LaunchedEffect(screen, pendingHomeSwitchPromptServerId) {
-        val promptServerId = pendingHomeSwitchPromptServerId ?: return@LaunchedEffect
-        if (screen != AppScreen.Servers) {
-            pendingHomeSwitchPromptServerId = null
-            return@LaunchedEffect
-        }
-        delay(5_000)
-        if (pendingHomeSwitchPromptServerId == promptServerId) {
-            pendingHomeSwitchPromptServerId = null
-        }
-    }
     val selectedServerGroup = selectedServer?.let { server ->
         serverGroups.firstOrNull { it.id == server.groupId }
     }
@@ -2677,17 +3877,17 @@ LaunchedEffect(Unit) {
     val needsServerSections = screen == AppScreen.Servers || screen == AppScreen.NodeDetail
     val serverSections by remember(
         needsServerSections,
-        serverFilter,
-        serverSearch,
         preloadedDefaultServerSections,
     ) {
         derivedStateOf {
             if (!needsServerSections) {
                 emptyList()
-            } else if (serverFilter == "all" && serverSearch.isBlank() && preloadedDefaultServerSections.isNotEmpty()) {
+            } else if (preloadedDefaultServerSections.isNotEmpty()) {
                 preloadedDefaultServerSections
             } else {
-                groupedServers(serverGroups, servers, serverFilter, serverSearch)
+                // No search or filter exists anymore (Nodes page, user
+                // decision 2026-12-04): sections always arrive unfiltered.
+                groupedServers(serverGroups, servers, "all", "")
             }
         }
     }
@@ -2698,6 +3898,31 @@ LaunchedEffect(Unit) {
     // Messages built outside Compose (tr) follow the same language.
     AppTextLanguage.apply(appSettings.language)
 
+    // Root page transition (H2, 4.53): tab screens cross-fade and slide a
+    // short distance, so a tap reads as moving to a new page rather than the
+    // whole UI teleporting. Direction-aware (P3-A): forward slides the new
+    // page in from the right (old out to the left); back reverses it (new
+    // in from the left, old out to the right), read from isBackNavigation,
+    // which onBack() sets and every forward step clears. The flag and the
+    // screen change in the same snapshot, so the spec sees the new value.
+    // The specs are computed here (motionSpec is @Composable) and only
+    // referenced inside the transition lambda, which is not a composable
+    // scope; motionSpec already returns a 0ms tween under reduced motion,
+    // so no separate branch is needed.
+    val pageFadeEnter: FiniteAnimationSpec<Float> = motionSpec(MotionDuration.Page, MotionEasing.Enter)
+    val pageSlideEnter: FiniteAnimationSpec<IntOffset> = motionSpec(MotionDuration.Page, MotionEasing.Enter)
+    val pageFadeExit: FiniteAnimationSpec<Float> = motionSpec(MotionDuration.Page * 3 / 5, MotionEasing.Exit)
+    val pageSlideExit: FiniteAnimationSpec<IntOffset> = motionSpec(MotionDuration.Page * 3 / 5, MotionEasing.Exit)
+    val pageTransitionSpec: AnimatedContentTransitionScope<AppScreen>.() -> ContentTransform = {
+        if (isBackNavigation) {
+            (fadeIn(animationSpec = pageFadeEnter) + slideInHorizontally(animationSpec = pageSlideEnter) { -it / 6 }) togetherWith
+                (fadeOut(animationSpec = pageFadeExit) + slideOutHorizontally(animationSpec = pageSlideExit) { it / 12 })
+        } else {
+            (fadeIn(animationSpec = pageFadeEnter) + slideInHorizontally(animationSpec = pageSlideEnter) { it / 6 }) togetherWith
+                (fadeOut(animationSpec = pageFadeExit) + slideOutHorizontally(animationSpec = pageSlideExit) { -it / 12 })
+        }
+    }
+
     CompositionLocalProvider(LocalAppLanguage provides resolvedLanguage) {
     MallocGfwTheme(lightTheme = lightTheme) {
         // Changes an AI client asked for over MCP, waiting for the phone owner's
@@ -2706,6 +3931,38 @@ LaunchedEffect(Unit) {
         Surface(color = Background, modifier = Modifier.fillMaxSize()) {
             Box(modifier = Modifier.fillMaxSize()) {
                 screenStateHolder.SaveableStateProvider(screen.name) {
+                // Nodes top-bar actions (user feedback 2026-12-04):
+                // locate + one-tap latency + download test live in the
+                // fixed top bar next to "+", and the top bar is rendered
+                // by the scaffold, outside ServersScreen — so their
+                // triggers are hoisted here and ServersScreen observes
+                // the nonces with LaunchedEffect (the same pattern the
+                // one-tap latency nonce already used locally). The
+                // dialog open state lives here for the same reason.
+                var serversLocateNonce by rememberSaveable { mutableIntStateOf(0) }
+                var serversOneTapLatencyNonce by rememberSaveable { mutableIntStateOf(0) }
+                var serversSpeedDialogOpen by rememberSaveable { mutableStateOf(false) }
+                // The three buttons only show once a subscription group
+                // exists (the old action row was hidden the same way);
+                // locate is dimmed when the selected node is not in the
+                // current group. Both read the same filtered sections
+                // ServersScreen reads.
+                val serversSubscriptionSections = remember(serverSections) {
+                    serverSections.filter { it.group.type != ServerGroupType.Local }
+                }
+                val serversActionsEnabled = serversSubscriptionSections.isNotEmpty()
+                val serversLocateEnabled = selectedServerId.isNotBlank() &&
+                    currentServerSection(serversSubscriptionSections, currentServerGroupId, selectedServerId)
+                        ?.servers?.any { it.id == selectedServerId } == true
+                // F7 (Hiddify HISTORY.md v5.9.9): long-press the dialog
+                // title or the top-bar download button opens the
+                // speed-test settings — General, scrolled to the Speed
+                // test group (D track's item key "general-speed-test";
+                // GeneralSettingsScreen consumes the scroll target once).
+                val openSpeedTestSettings: () -> Unit = {
+                    settingsGeneralScrollTarget = "general-speed-test"
+                    navigateSecondary(AppScreen.SettingsGeneral)
+                }
                 when (screen) {
                 AppScreen.Launch -> LaunchScreen(onSkip = { goToMain(MainTab.Home) })
                 AppScreen.Onboarding -> OnboardingScreen(
@@ -2729,763 +3986,1122 @@ LaunchedEffect(Unit) {
                     onBack = ::onBack,
                     updateBadge = updateBadge,
                     openedFrom = screenHistory.lastOrNull(),
+                    // C11: the import screens highlight the tab they
+                    // were opened from, not always Nodes.
+                    importSourceTab = importReturnTab,
+                    // Nodes top-bar actions (user feedback 2026-12-04):
+                    // the three buttons sit next to "+" in the fixed top
+                    // bar; their triggers are the hoisted state above.
+                    onServersLocate = { serversLocateNonce++ },
+                    serversLocateEnabled = serversLocateEnabled,
+                    onServersTestLatency = { serversOneTapLatencyNonce++ },
+                    onServersTestDownload = {
+                        serversSpeedDialogOpen = true
+                    },
+                    onServersOpenSpeedTestSettings = openSpeedTestSettings,
+                    downloadGroupProgress = downloadGroupProgress,
+                    onServersStopDownload = ::stopGroupDownload,
+                    serversActionsEnabled = serversActionsEnabled,
+                    hideTimeoutProxies = appSettings.hideTimeoutProxies,
+                    onServersHideTimeoutChange = { hide ->
+                        AppController.edit { StateOps.setHideTimeoutProxies(it, hide) }
+                    },
                 ) { padding ->
-                    when (screen) {
-                    AppScreen.Permission -> PermissionScreen(
-                        padding = padding,
-                        granted = vpnPermissionGranted,
-                        onGrant = ::requestVpnPermission,
-                        onClose = ::onBack,
-                    )
+                    // P3-A: shared-element root. The scopes are passed into
+                    // the screens that own a shared pair (Home, NodeDetail,
+                    // Custom/DefaultRules, RuleSourceDetail); other screens
+                    // ignore them. See sharedElementOrSelf above.
+                    SharedTransitionLayout {
+                    AnimatedContent(
+                        targetState = screen,
+                        transitionSpec = pageTransitionSpec,
+                        label = "page-transition",
+                    ) { targetScreen ->
+                    when (targetScreen) {
+                        AppScreen.Permission -> PermissionScreen(
+                            padding = padding,
+                            granted = vpnPermissionGranted,
+                            onGrant = ::requestVpnPermission,
+                            onClose = ::onBack,
+                        )
 
-                    AppScreen.Home -> HomeScreen(
-                        padding = padding,
-                        listState = homeListState,
-                        connectionStatus = connectionStatus,
-                        vpnSnapshot = vpnSnapshot,
-                        // The Rules page's global switch overrides routing (see XrayVpnService).
-                        proxyMode = if (appSettings.globalProxyEnabled) ProxyMode.Global else proxyMode,
-                        currentServer = homeDisplayedServer,
-                        pendingServer = homePendingServer,
-                        focusPendingSwitchNonce = homeSwitchFocusNonce,
-                        coreVersion = xraySnapshot.version,
-                        latencyTesting = homeDisplayedServer?.id?.let { latencyTestInFlight[it] == true } == true,
-                        onToggleConnection = { toggleCore(selectedServer) },
-                        onRetestLatency = {
-                            homeDisplayedServer?.id?.let(::testServerLatency)
-                            if (connectionStatus == ConnectionStatus.Connected) {
-                                VpnServiceController.refreshSpeedMeasurement(context)
+                        AppScreen.Home -> HomeScreen(
+                            padding = padding,
+                            listState = homeListState,
+                            connectionStatus = connectionStatus,
+                            vpnSnapshot = vpnSnapshot,
+                            // The Rules page's global switch overrides routing (see XrayVpnService).
+                            proxyMode = if (appSettings.globalProxyEnabled) ProxyMode.Global else proxyMode,
+                            currentServer = homeDisplayedServer,
+                            coreVersion = xraySnapshot.version,
+                            latencyTesting = homeDisplayedServer?.id?.let { latencyTestInFlight[it] == true } == true,
+                            latencyProvisional = homeDisplayedServer?.id?.let { latencyProvisionalIds[it] == true } == true,
+                            onToggleConnection = { toggleCore(selectedServer) },
+                            onRetestLatency = {
+                                homeDisplayedServer?.id?.let(::testServerLatency)
+                                if (connectionStatus == ConnectionStatus.Connected) {
+                                    VpnServiceController.refreshSpeedMeasurement(context)
+                                }
+                            },
+                            onOpenNodeDetail = { openNodeDetailForServer(selectedServer?.id) },
+                            // F5: "use the fastest" — the app's own
+                            // recommendation, not a manual node pick: it
+                            // must NOT pause "switch when better" (A5).
+                            // The home card row only mounts while
+                            // auto-select is off (where the pause is a
+                            // no-op anyway); the health sheet shows the
+                            // same offer while auto-select is on, and one
+                            // tap there used to pause "switch when
+                            // better" indefinitely. Tapping a node row or
+                            // the detail page's connect button still
+                            // pauses — those are real manual picks.
+                            onSwitchToFastest = { id ->
+                                servers.firstOrNull { it.id == id }?.let { connectOrSwitchServer(it, navigateHomeAfterStart = true) }
+                            },
+                            onRetestNode = ::testServerLatency,
+                            onOpenStats = { navigateSecondary(AppScreen.Stats) },
+                            onOpenImport = { goToMain(MainTab.Import) },
+                            // W3 simplify/home: mode changes go through
+                            // updateProxyMode (reconnects a running VPN).
+                            onSelectProxyMode = ::updateProxyMode,
+                            // TOP-1 Smart Routing: rule switches go through
+                            // the same toggle the Rules page uses (it also
+                            // downloads a list that was never fetched); the
+                            // DNS switch flips System <-> Remote and
+                            // reconnects a running VPN like Settings does.
+                            // Custom DNS is guarded in the sheet itself.
+                            onToggleRuleSource = ::toggleRuleSourceEnabled,
+                            onSetDnsDirect = { direct ->
+                                updateDnsSettings(if (direct) AppDnsMode.System else AppDnsMode.Remote, "")
+                            },
+                            onOpenRules = {
+                                goToMain(MainTab.Settings)
+                                navigateSecondary(AppScreen.Rules)
+                            },
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
+                            sharedKeyPrefix = "home",
+                        )
+
+                        AppScreen.Servers -> ServersScreen(
+                            padding = padding,
+                            sections = serverSections,
+                            currentGroupId = currentServerGroupId,
+                            onSelectGroup = { currentServerGroupId = it },
+                            selectedServerId = selectedServerId,
+                            // Tapping a node switches at once (user
+                            // feedback 2026-12-04): no staging, no
+                            // "待切换节点" banner, no second tap. While
+                            // connected and the tap is not the active
+                            // node, the same connectOrSwitchServer path
+                            // the banner used to run on the second tap
+                            // runs now — including the "正在切换到…"
+                            // transient and the trip back Home. While
+                            // disconnected (or tapping the active node)
+                            // this stays a plain selection: the power
+                            // button connects to the selected node. A
+                            // second tap mid-switch is a true no-op: the
+                            // first tap already moved the status to
+                            // Disconnecting, so nothing runs — not even
+                            // the selection move (it used to flash the
+                            // later-tapped node until activeServerId was
+                            // written back on reconnect).
+                            onSelectServer = { id ->
+                                // T2-2: treat Connecting like Disconnecting —
+                                // a tap on another node while a connection is
+                                // in flight must be a no-op. Before this, the
+                                // tap moved the selection to the new node and
+                                // set manualPaused=true (via
+                                // stopAutoSelectForManualChoice below), but
+                                // connectOrSwitchServer only runs when
+                                // Connected, so the in-flight connection
+                                // completed and the selection snapped back —
+                                // leaving a spurious manual pause behind.
+                                // See canSelectServerNow.
+                                if (!canSelectServerNow(connectionStatus)) return@ServersScreen
+                                stopAutoSelectForManualChoice(id)
+                                selectServerForUi(id)
+                                if (connectionStatus == ConnectionStatus.Connected) {
+                                    val server = servers.firstOrNull { it.id == id }
+                                    val activeId = vpnSnapshot.activeServerId
+                                    if (server != null && !activeId.isNullOrBlank() && id != activeId) {
+                                        connectOrSwitchServer(server, navigateHomeAfterStart = true)
+                                    }
+                                }
+                            },
+                            onOpenServerDetail = ::openNodeDetailForServer,
+                            latencyTestingIds = latencyTestInFlight.keys,
+                            latencyProvisionalIds = latencyProvisionalIds.keys,
+                            onTestLatency = ::testServerLatency,
+                            onTestGroupLatency = ::testGroupLatency,
+                            downloadGroupId = downloadGroupId,
+                            speedTestSizeMb = appSettings.speedTestSizeMb,
+                            onSpeedTestSizeChange = { size -> AppController.edit { StateOps.setSpeedTestOptions(it, size, appSettings.speedTestServer) } },
+                            onClearTestResults = { AppController.edit { StateOps.clearTestResults(it) } },
+                            onOpenSpeedTestSettings = openSpeedTestSettings,
+                            serversLoading = !serverSectionsWarmed,
+                            onTestGroupDownload = ::testGroupDownload,
+                            // Top-bar action triggers (hoisted state above):
+                            // locate / one-tap latency arrive as nonces,
+                            // the dialog open state lives above too.
+                            locateNonce = serversLocateNonce,
+                            oneTapLatencyNonce = serversOneTapLatencyNonce,
+                            speedTestDialogOpen = serversSpeedDialogOpen,
+                            onSpeedTestDialogDismiss = { serversSpeedDialogOpen = false },
+                            hideTimeoutProxies = appSettings.hideTimeoutProxies,
+                            freshMs = com.mallocgfw.app.model.AutoSelectEngine.freshMs(appSettings.autoSelect),
+                            // P3 merge wiring: threads the shared-transition scopes into
+                            // ServersScreen -> ServerGridCard ("servers"
+                            // prefix matches nodeDetailSharedPrefix on the detail side).
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
+                            sharedKeyPrefix = "servers",
+                        )
+
+                        AppScreen.AutoSelect -> {
+                            if (showSpeedTestOptions) {
+                                SpeedTestOptionsDialog(
+                                    sizeMb = appSettings.speedTestSizeMb,
+                                    server = appSettings.speedTestServer,
+                                    onDismiss = { showSpeedTestOptions = false },
+                                    onSave = { size, server ->
+                                        showSpeedTestOptions = false
+                                        AppController.edit { StateOps.setSpeedTestOptions(it, size, server) }
+                                    },
+                                )
                             }
-                        },
-                        onOpenServers = {
-                            val pending = homePendingServer
-                            if (pending != null) {
-                                connectOrSwitchServer(pending, navigateHomeAfterStart = true)
-                            } else {
-                                goToMain(MainTab.Servers)
-                            }
-                        },
-                        onOpenNodeDetail = { openNodeDetailForServer(selectedServer?.id) },
-                        onOpenImport = { goToMain(MainTab.Import) },
-                    )
-
-                    AppScreen.Servers -> ServersScreen(
-                        padding = padding,
-                        listState = serversListState,
-                        sections = serverSections,
-                        unsupportedCount = servers.count { it.hiddenUnsupported },
-                        isGroupExpanded = ::isServerGroupExpanded,
-                        selectedServerId = selectedServerId,
-                        filter = serverFilter,
-                        search = serverSearch,
-                        onFilterChange = { serverFilter = it },
-                        onSearchChange = { serverSearch = it },
-                        onSelectServer = { id ->
-                            stopAutoSelectForManualChoice(id)
-                            selectServerForUi(id)
-                        },
-                        onOpenServerDetail = ::openNodeDetailForServer,
-                        onToggleGroup = { groupId ->
-                            expandedGroups[groupId] = !isServerGroupExpanded(groupId)
-                        },
-                        onToggleFavorite = { id ->
-                            AppController.edit { StateOps.toggleFavorite(it, id) }
-                            warmServerSections()
-                        },
-                        latencyTestingIds = latencyTestInFlight.keys,
-                        onTestLatency = ::testServerLatency,
-                        onTestGroupLatency = ::testGroupLatency,
-                        onDeleteServer = ::removeServerNode,
-                        onDeleteSubscriptionGroup = ::removeSubscriptionGroup,
-                        refreshingGroupIds = subscriptionRefreshInFlight.keys,
-                        onRefreshSubscriptionGroup = ::refreshSubscription,
-                        onCreateLocalNode = ::openLocalNodeBuilder,
-                        autoSelect = appSettings.autoSelect,
-                        onOpenAutoSelect = { navigateSecondary(AppScreen.AutoSelect) },
-                        downloadTestingIds = downloadTestInFlight.keys,
-                        downloadGroupId = downloadGroupId,
-                        downloadProgress = downloadGroupProgress,
-                        speedTestSizeMb = appSettings.speedTestSizeMb,
-                        onTestGroupDownload = ::testGroupDownload,
-                        onStopGroupDownload = ::stopGroupDownload,
-                    )
-
-                    AppScreen.AutoSelect -> {
-                        if (showSpeedTestOptions) {
-                            SpeedTestOptionsDialog(
-                                sizeMb = appSettings.speedTestSizeMb,
-                                server = appSettings.speedTestServer,
-                                onDismiss = { showSpeedTestOptions = false },
-                                onSave = { size, server ->
-                                    showSpeedTestOptions = false
-                                    AppController.edit { StateOps.setSpeedTestOptions(it, size, server) }
-                                },
-                            )
+                            AutoSelectScreen(
+                            padding = padding,
+                            appSettings = appSettings,
+                            servers = servers,
+                            groups = AppController.observed().serverGroups,
+                            currentNode = servers.firstOrNull { it.id == (vpnSnapshot.activeServerId ?: selectedServerId) },
+                            connectionStatus = connectionStatus,
+                            onBack = ::onBack,
+                            onChange = ::updateAutoSelect,
+                            onToggle = ::toggleAutoSelect,
+                            onCheckNow = ::autoSelectCheckNow,
+                            onOpenSpeedTestOptions = { showSpeedTestOptions = true },
+                        )
                         }
-                        AutoSelectScreen(
-                        padding = padding,
-                        appSettings = appSettings,
-                        servers = servers,
-                        groups = AppController.observed().serverGroups,
-                        currentNode = servers.firstOrNull { it.id == (vpnSnapshot.activeServerId ?: selectedServerId) },
-                        connectionStatus = connectionStatus,
-                        onBack = ::onBack,
-                        onChange = ::updateAutoSelect,
-                        onToggle = ::toggleAutoSelect,
-                        onCheckNow = ::autoSelectCheckNow,
-                        onOpenSpeedTestOptions = { showSpeedTestOptions = true },
-                    )
-                    }
 
-                    AppScreen.Rules -> RulesScreen(
-                        padding = padding,
-                        listState = rulesListState,
-                        ruleSources = ruleSources,
-                        geoDataSnapshot = geoDataSnapshot,
-                        geoDataUpdating = geoDataUpdating,
-                        geoDataUpdatedNotice = geoDataUpdatedNotice,
-                        geoRoutingRegion = appSettings.geoRoutingRegion,
-                        globalProxyEnabled = appSettings.globalProxyEnabled,
-                        ruleMessage = ruleMessage,
-                        onGlobalProxyChange = ::updateGlobalProxyEnabled,
-                        onGeoRoutingRegionChange = ::updateGeoRoutingRegion,
-                        onRefreshGeoData = ::refreshGeoData,
-                        onToggleEnabled = ::toggleRuleSourceEnabled,
-                        onOpenCustomRules = { navigateSecondary(AppScreen.CustomRules) },
-                        onOpenDefaultRules = { navigateSecondary(AppScreen.DefaultRules) },
-                        fallbackDirect = appSettings.fallbackDirect,
-                        onFallbackDirectChange = ::updateFallbackDirect,
-                        ruleAnalysisInFlight = ruleAnalysisInFlight,
-                        ruleAnalysisShowing = ruleAnalysisReport != null,
-                        perAppEnabled = proxyMode == ProxyMode.PerApp,
-                        perAppBypassCount = if (appSettings.bypassAppsEnabled && proxyMode != ProxyMode.PerApp) appSettings.bypassApps.size else 0,
-                        streamingRoutingEnabled = appSettings.streamingRoutingEnabled,
-                        onOpenPerApp = { navigateSecondary(AppScreen.PerApp) },
-                        onOpenMediaRouting = { navigateSecondary(AppScreen.MediaRouting) },
-                        onOpenTopRule = {
-                            ruleEditorSourceId = RuleSourceManager.TOP_RULE_ID
-                            ruleEditorKind = RuleSourceKind.LocalText
-                            navigateSecondary(AppScreen.AddRuleSource)
-                        },
-                        onAnalyzeRules = {
-                            if (!ruleAnalysisInFlight) {
-                                ruleAnalysisInFlight = true
+                        AppScreen.Rules -> RulesScreen(
+                            padding = padding,
+                            listState = rulesListState,
+                            ruleSources = ruleSources,
+                            geoDataSnapshot = geoDataSnapshot,
+                            geoDataUpdating = geoDataUpdating,
+                            geoDataUpdatedNotice = geoDataUpdatedNotice,
+                            geoRoutingRegion = appSettings.geoRoutingRegion,
+                            globalProxyEnabled = appSettings.globalProxyEnabled,
+                            ruleMessage = ruleMessage,
+                            onGlobalProxyChange = ::updateGlobalProxyEnabled,
+                            onGeoRoutingRegionChange = ::updateGeoRoutingRegion,
+                            onRefreshGeoData = ::refreshGeoData,
+                            onToggleEnabled = ::toggleRuleSourceEnabled,
+                            onOpenCustomRules = { navigateSecondary(AppScreen.CustomRules) },
+                            onOpenDefaultRules = { navigateSecondary(AppScreen.DefaultRules) },
+                            fallbackDirect = appSettings.fallbackDirect,
+                            onFallbackDirectChange = ::updateFallbackDirect,
+                            ruleAnalysisInFlight = ruleAnalysisInFlight,
+                            ruleAnalysisShowing = ruleAnalysisReport != null,
+                            perAppEnabled = proxyMode == ProxyMode.PerApp,
+                            perAppBypassCount = if (appSettings.bypassAppsEnabled && proxyMode != ProxyMode.PerApp) appSettings.bypassApps.size else 0,
+                            streamingRoutingEnabled = appSettings.streamingRoutingEnabled,
+                            onOpenPerApp = { navigateSecondary(AppScreen.PerApp) },
+                            onOpenMediaRouting = { navigateSecondary(AppScreen.MediaRouting) },
+                            onOpenTopRule = {
+                                ruleEditorSourceId = RuleSourceManager.TOP_RULE_ID
+                                ruleEditorKind = RuleSourceKind.LocalText
+                                navigateSecondary(AppScreen.AddRuleSource)
+                            },
+                            onAnalyzeRules = {
+                                if (!ruleAnalysisInFlight) {
+                                    ruleAnalysisInFlight = true
+                                    scope.launch {
+                                        try {
+                                            ruleAnalysisReport = RuleAnalysisCollector.collect(context.applicationContext)
+                                        } catch (error: kotlinx.coroutines.CancellationException) {
+                                            throw error
+                                        } catch (error: Exception) {
+                                            android.util.Log.w("RuleAnalysis", "Rule analysis failed", error)
+                                            ruleMessage = tr("规则分析失败：", "Rule analysis failed: ", "Ошибка анализа правил: ") + (error.message ?: error.javaClass.simpleName)
+                                        } finally {
+                                            ruleAnalysisInFlight = false
+                                        }
+                                    }
+                                }
+                            },
+                        )
+
+                        AppScreen.NodeDetail -> NodeDetailScreen(
+                            padding = padding,
+                            server = selectedServer,
+                            group = selectedServerGroup,
+                            preProxyNode = servers.firstOrNull { it.id == selectedServer?.preProxyNodeId },
+                            fallbackNode = servers.firstOrNull { it.id == selectedServer?.fallbackNodeId },
+                            canSelectPreProxy = selectedServer?.let(ManualNodeFactory::supportsPreProxy) == true,
+                            // A node run by the compatibility core can be a hop but can't use one.
+                            preProxyUnsupported = selectedServer?.let { node ->
+                                ManualNodeFactory.isRunnable(node) && !ManualNodeFactory.supportsPreProxy(node)
+                            } == true,
+                            canSelectFallback = selectedServer?.let(ManualNodeFactory::isRunnable) == true,
+                            connectionStatus = connectionStatus,
+                            activeServerId = vpnSnapshot.activeServerId,
+                            runtimeMessage = runtimeMessage,
+                            onBack = ::onBack,
+                            onConnect = {
+                                stopAutoSelectForManualChoice(selectedServer?.id)
+                                connectOrSwitchServer(selectedServer, navigateHomeAfterStart = true)
+                            },
+                            onTestDownload = { selectedServer?.id?.let(::testNodeDownload) },
+                            downloadTesting = selectedServer?.id?.let { downloadTestInFlight[it] == true } == true,
+                            onTestLatency = { selectedServer?.id?.let(::testServerLatency) },
+                            latencyTesting = selectedServer?.id?.let { latencyTestInFlight[it] == true } == true,
+                            onOpenPreProxyPicker = { selectedServer?.id?.let(::openPreProxyPicker) },
+                            onOpenFallbackPicker = { selectedServer?.id?.let(::openFallbackNodePicker) },
+                            onEditLocalNode = { selectedServer?.id?.let(::openLocalNodeEditor) },
+                            onDeleteNode = ::removeServerNode,
+                            onDeleteGroup = ::removeSubscriptionGroup,
+                            onToggleFavorite = { id ->
+                                AppController.edit { StateOps.toggleFavorite(it, id) }
+                                warmServerSections()
+                            },
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
+                            sharedKeyPrefix = nodeDetailSharedPrefix,
+                        )
+
+                        AppScreen.Import -> ImportScreen(
+                            padding = padding,
+                            input = importInput,
+                            recentImports = recentImports,
+                            importInFlight = importInFlight,
+                            errorMessage = importError,
+                            onInputChange = { importInput = it },
+                            onOpenFile = { fileLauncher.launch(arrayOf("*/*")) },
+                            onOpenConfirm = {
+                                // C5: single-flight — the button disables
+                                // on recomposition, but two fast taps can
+                                // both land before it recomposes and launch
+                                // two coroutines. The check-and-set runs
+                                // synchronously on the main thread, so the
+                                // second tap sees the flag and returns.
+                                if (importInFlight) return@ImportScreen
+                                importInFlight = true
                                 scope.launch {
                                     try {
-                                        ruleAnalysisReport = RuleAnalysisCollector.collect(context.applicationContext)
-                                    } catch (error: kotlinx.coroutines.CancellationException) {
-                                        throw error
-                                    } catch (error: Exception) {
-                                        android.util.Log.w("RuleAnalysis", "Rule analysis failed", error)
-                                        ruleMessage = tr("规则分析失败：", "Rule analysis failed: ", "Ошибка анализа правил: ") + (error.message ?: error.javaClass.simpleName)
+                                        val submittedInput = importInput
+                                        importError = null
+                                        pendingImport = null
+                                        // Batch subscription import (FlClash
+                                        // importFromUrl de-dupe): every
+                                        // non-blank line an http(s) subscription
+                                        // URL. Fetch-first (C1/C2) — an http(s)
+                                        // URL is a subscription, even with
+                                        // userInfo or a fragment; ImportParser
+                                        // fetches it and never turns it into a
+                                        // single HTTP node. A line shaped like
+                                        // a single HTTP node
+                                        // (looksLikeHttpProxyShareLink — bare
+                                        // host:port, no path) is NOT a batch
+                                        // URL: the batch gate would fetch it and
+                                        // hang, so it falls through to the
+                                        // single-preview flow, which parses it
+                                        // as a node. Anything else keeps the
+                                        // single-preview confirm flow.
+                                        val batchUrls = submittedInput.lines()
+                                            .map { it.trim() }
+                                            .filter { it.isNotEmpty() }
+                                            .takeIf { lines ->
+                                                lines.size >= 2 && lines.all { line ->
+                                                    (line.startsWith("http://") || line.startsWith("https://")) &&
+                                                        !ImportParser.looksLikeHttpProxyShareLink(line)
+                                                }
+                                            }
+                                        if (batchUrls != null) {
+                                            // C4: clear the pasted text only
+                                            // when the batch imported something —
+                                            // on total failure the input stays
+                                            // in the box so it can be checked or
+                                            // tried again (same rule as
+                                            // importFromLink above).
+                                            if (importBatchSubscriptions(batchUrls)) importInput = ""
+                                        } else {
+                                            runCatching { ImportParser.buildPreview(submittedInput) }
+                                                .onSuccess {
+                                                    pendingImport = it
+                                                    importInput = ""
+                                                    navigateSecondary(AppScreen.ConfirmImport)
+                                                }
+                                                .onFailure { importError = it.message ?: "导入失败，请检查链接格式。" }
+                                        }
                                     } finally {
-                                        ruleAnalysisInFlight = false
+                                        importInFlight = false
                                     }
                                 }
-                            }
-                        },
-                    )
+                            },
+                        )
 
-                    AppScreen.NodeDetail -> NodeDetailScreen(
-                        padding = padding,
-                        server = selectedServer,
-                        group = selectedServerGroup,
-                        preProxyNode = servers.firstOrNull { it.id == selectedServer?.preProxyNodeId },
-                        fallbackNode = servers.firstOrNull { it.id == selectedServer?.fallbackNodeId },
-                        canSelectPreProxy = selectedServer?.let(ManualNodeFactory::supportsPreProxy) == true,
-                        // A node run by the compatibility core can be a hop but can't use one.
-                        preProxyUnsupported = selectedServer?.let { node ->
-                            ManualNodeFactory.isRunnable(node) && !ManualNodeFactory.supportsPreProxy(node)
-                        } == true,
-                        canSelectFallback = selectedServer?.let(ManualNodeFactory::isRunnable) == true,
-                        connectionStatus = connectionStatus,
-                        activeServerId = vpnSnapshot.activeServerId,
-                        runtimeMessage = runtimeMessage,
-                        onBack = ::onBack,
-                        onConnect = {
-                            stopAutoSelectForManualChoice(selectedServer?.id)
-                            connectOrSwitchServer(selectedServer, navigateHomeAfterStart = true)
-                        },
-                        onTestDownload = { selectedServer?.id?.let(::testNodeDownload) },
-                        downloadTesting = selectedServer?.id?.let { downloadTestInFlight[it] == true } == true,
-                        onTestLatency = { selectedServer?.id?.let(::testServerLatency) },
-                        latencyTesting = selectedServer?.id?.let { latencyTestInFlight[it] == true } == true,
-                        onOpenPreProxyPicker = { selectedServer?.id?.let(::openPreProxyPicker) },
-                        onOpenFallbackPicker = { selectedServer?.id?.let(::openFallbackNodePicker) },
-                        onEditLocalNode = { selectedServer?.id?.let(::openLocalNodeEditor) },
-                        onDeleteNode = ::removeServerNode,
-                        onDeleteGroup = ::removeSubscriptionGroup,
-                    )
-
-                    AppScreen.Import -> ImportScreen(
-                        padding = padding,
-                        input = importInput,
-                        recentImports = recentImports,
-                        importInFlight = importInFlight,
-                        errorMessage = importError,
-                        onInputChange = { importInput = it },
-                        onOpenFile = { fileLauncher.launch(arrayOf("*/*")) },
-                        onOpenConfirm = {
-                            scope.launch {
-                                val submittedInput = importInput
-                                importInFlight = true
-                                importError = null
-                                pendingImport = null
-                                runCatching { ImportParser.buildPreview(submittedInput) }
-                                    .onSuccess {
-                                        pendingImport = it
-                                        navigateSecondary(AppScreen.ConfirmImport)
+                        AppScreen.ConfirmImport -> ConfirmImportScreen(
+                            padding = padding,
+                            preview = pendingImport,
+                            onConfirm = {
+                                pendingImport?.let {
+                                    val applyResult = applyImport(it)
+                                    applyResult.message?.let { message -> subscriptionMessage = message }
+                                    // Single nodes land in Local: show them in Settings →
+                                    // 手动节点, not the subscription list (Local no longer
+                                    // renders on the Nodes page).
+                                    if (it.group.type == ServerGroupType.Local) {
+                                        goToMain(MainTab.Settings)
+                                        navigateSecondary(AppScreen.ManualNodes)
+                                    } else {
+                                        navigateSecondary(AppScreen.Subscriptions)
                                     }
-                                    .onFailure { importError = it.message ?: "导入失败，请检查链接格式。" }
-                                importInput = ""
-                                importInFlight = false
-                            }
-                        },
-                        onCreateManual = ::openLocalNodeBuilder,
-                    )
-
-                    AppScreen.ConfirmImport -> ConfirmImportScreen(
-                        padding = padding,
-                        preview = pendingImport,
-                        onConfirm = {
-                            pendingImport?.let {
-                                val applyResult = applyImport(it)
-                                applyResult.message?.let { message -> subscriptionMessage = message }
-                                // Single nodes land in Local: show them in Nodes, not the
-                                // (possibly empty) subscription list.
-                                if (it.group.type == ServerGroupType.Local) {
-                                    goToMain(MainTab.Servers)
-                                } else {
-                                    navigateSecondary(AppScreen.Subscriptions)
+                                    applyResult.reconnectServer?.let { reconnectServer ->
+                                        reconnectVpnForSettingsChange(
+                                            server = reconnectServer,
+                                            message = "订阅已更新，正在重新连接当前线路…",
+                                        )
+                                    }
                                 }
-                                applyResult.reconnectServer?.let { reconnectServer ->
-                                    reconnectVpnForSettingsChange(
-                                        server = reconnectServer,
-                                        message = "订阅已更新，正在重新连接当前线路…",
+                            },
+                            onImportOnly = { goToMain(MainTab.Import) },
+                        )
+
+                        AppScreen.Subscriptions -> SubscriptionsScreen(
+                            padding = padding,
+                            subscriptions = subscriptions,
+                            message = subscriptionMessage,
+                            refreshingIds = subscriptionRefreshInFlight.keys,
+                            onRefresh = ::refreshSubscription,
+                            onOpenWebPage = { url ->
+                                runCatching { uriHandler.openUri(url) }
+                                    .onFailure { subscriptionMessage = tr("没有可以打开链接的浏览器。", "No browser available to open the link.", "Нет браузера, чтобы открыть ссылку.") }
+                            },
+                            onSetAutoUpdate = { subscriptionId, enabled ->
+                                val subscription = subscriptions.firstOrNull { it.id == subscriptionId } ?: return@SubscriptionsScreen
+                                AppController.edit { StateOps.setSubscriptionAutoUpdate(it, subscriptionId, enabled) }
+                                    ?: return@SubscriptionsScreen
+                                subscriptionMessage = if (enabled) {
+                                        tr("已恢复刷新：${subscription.name} 会在手动刷新和每日同步时重新拉取节点。", "Refresh resumed: ${subscription.name} will be fetched again on manual refresh and the daily sync.", "Обновление возобновлено: ${subscription.name} снова будет загружаться при ручном обновлении и ежедневной синхронизации.")
+                                    } else {
+                                        tr("已设为快照：${subscription.name} 的现有节点会保留，手动刷新和每日同步都不再拉取这个链接。", "Set as a snapshot: ${subscription.name} keeps its current nodes, and neither manual refresh nor the daily sync fetches this link again.", "Сделано снимком: ${subscription.name} сохраняет текущие узлы, ни ручное обновление, ни ежедневная синхронизация больше не загружают эту ссылку.")
+                                    }
+                            },
+                            // The 配置 tab is a tab root: no back button
+                            // there (the tab bar is the way out). Reached
+                            // from Home or the import flow it keeps ::onBack.
+                            onBack = if (mainTab == MainTab.Subscriptions) null else ::onBack,
+                            onOpenSettings = { navigateSecondary(AppScreen.Settings) },
+                            onDelete = ::removeSubscriptionGroup,
+                            // W4 item 6: the active subscription is the one
+                            // holding the selected node; the screen reveals
+                            // it on entry (FlClash _revealSelected).
+                            activeSubscriptionId = selectedServer?.groupId,
+                            onRefreshAll = ::refreshAllSubscriptions,
+                            // Per-item failures of the last "全部同步" batch;
+                            // the banner opens them on tap.
+                            refreshFailures = refreshFailures,
+                            lastRefreshAllAtMs = lastRefreshAllAtMs,
+                            onAdd = { importReturnTab = MainTab.Subscriptions; navigateSecondary(AppScreen.Import) },
+                            onGetDeleteUsages = ::subscriptionDeleteUsages,
+                            onOpenOverride = { subscriptionId ->
+                                selectedOverrideSubscriptionId = subscriptionId
+                                navigateSecondary(AppScreen.SubscriptionOverride)
+                            },
+                            // b2: manual drag order commits on release.
+                            onReorderSubscriptions = { ids ->
+                                AppController.edit { StateOps.reorderSubscriptions(it, ids) }
+                            },
+                        )
+
+                        // Per-subscription config override editor (a3).
+                        // Saving reconnects when the VPN is running on this
+                        // subscription's node, so the patch takes effect at
+                        // once; otherwise it applies from the next connect.
+                        AppScreen.SubscriptionOverride -> {
+                            val target = subscriptions.firstOrNull { it.id == selectedOverrideSubscriptionId }
+                            if (target != null) {
+                                SubscriptionOverrideScreen(
+                                    padding = padding,
+                                    subscription = target,
+                                    onBack = ::onBack,
+                                    onSave = { fragment ->
+                                        AppController.edit { state ->
+                                            StateOps.setSubscriptionConfigOverride(state, target.id, fragment)
+                                        } ?: return@SubscriptionOverrideScreen
+                                        val connected = servers.firstOrNull { it.id == vpnSnapshot.activeServerId }
+                                        if (connectionStatus == ConnectionStatus.Connected && connected?.groupId == target.id) {
+                                            reconnectVpnForSettingsChange(
+                                                connected,
+                                                tr("配置覆写已保存，正在重新连接以生效…", "Config override saved. Reconnecting to apply it…", "Переопределение сохранено. Переподключение для применения…"),
+                                            )
+                                        } else {
+                                            subscriptionMessage = tr("配置覆写已保存，下次连接时生效。", "Config override saved. It applies from the next connection.", "Переопределение сохранено. Вступит в силу со следующего подключения.")
+                                        }
+                                        onBack()
+                                    },
+                                )
+                            }
+                        }
+
+                        AppScreen.PerApp -> PerAppScreen(
+                            lockdownActive = VpnServiceController.manualDisconnectBlocked(),
+                            globalProxyEnabled = appSettings.globalProxyEnabled,
+                            padding = padding,
+                            proxyMode = proxyMode,
+                            search = perAppSearch,
+                            apps = protectedApps,
+                            hasPendingChanges = pendingProtectedAppsApply,
+                            applyEnabled = (proxyMode == ProxyMode.PerApp || appSettings.bypassAppsEnabled) &&
+                                pendingProtectedAppsApply &&
+                                connectionStatus == ConnectionStatus.Connected,
+                            bypassMode = appSettings.bypassAppsEnabled && proxyMode != ProxyMode.PerApp,
+                            bypassApps = appSettings.bypassApps.toSet(),
+                            onBypassModeChange = ::setBypassAppsMode,
+                            onToggleBypassApp = ::toggleBypassApp,
+                            onBack = ::onBack,
+                            onModeChange = ::updateProxyMode,
+                            onSearchChange = { perAppSearch = it },
+                            onToggleApp = ::updateProtectedAppEnabled,
+                            onSetApps = ::setProtectedAppsEnabled,
+                            onApplyChanges = ::applyProtectedAppsSelection,
+                            serverNames = servers.associate { it.id to it.name },
+                            onOpenApp = { appId ->
+                                selectedPerAppId = appId
+                                navigateSecondary(AppScreen.PerAppNodePicker)
+                            },
+                        )
+
+                        AppScreen.PerAppNodePicker -> PerAppNodePickerScreen(
+                            padding = padding,
+                            app = protectedApps.firstOrNull { it.id == selectedPerAppId },
+                            currentServer = mediaRoutingDefaultServer,
+                            groups = serverGroups.filter { it.type == ServerGroupType.Local || it.type == ServerGroupType.Subscription },
+                            servers = servers.toList(),
+                            onBack = ::onBack,
+                            onSelect = { enabled, serverId ->
+                                updateProtectedAppRoute(selectedPerAppId, enabled, serverId)
+                                onBack()
+                            },
+                        )
+
+                        AppScreen.Diagnostics -> DiagnosticsScreen(
+                            padding = padding,
+                            steps = diagnostics,
+                            connectionStatus = connectionStatus,
+                            onBack = ::onBack,
+                            onRerun = ::rerunDiagnostics,
+                            onChangeServer = { goToMain(MainTab.Servers) },
+                            onCopySummary = { navigateSecondary(AppScreen.Settings) },
+                        )
+
+                        AppScreen.Settings -> SettingsScreen(
+                            padding = padding,
+                            onBack = ::onBack,
+                            onOpenGeneral = { navigateSecondary(AppScreen.SettingsGeneral) },
+                            onOpenAdvanced = { navigateSecondary(AppScreen.SettingsAdvanced) },
+                            onViewLogs = ::openLogViewer,
+                            onOpenRequestLog = ::openRequestLog,
+                            // G3: same full-backup export / restore pair as
+                            // Advanced's backup group (second entry).
+                            onExportBackup = {
+                                runCatching { backupExportLauncher.launch(com.mallocgfw.app.model.ConfigBackup.fileName(System.currentTimeMillis())) }
+                                    .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
+                            },
+                            onImportBackup = { pickBackupFile() },
+                            onResetSettings = ::resetAllSettings,
+                        )
+
+                        AppScreen.SettingsGeneral -> GeneralSettingsScreen(
+                            onOpenSystemVpnSettings = {
+                                // No API turns Always-on VPN on; the system page does.
+                                runCatching {
+                                    context.startActivity(
+                                        Intent(android.provider.Settings.ACTION_VPN_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                                    )
+                                }.onFailure {
+                                    settingsMessage = tr(
+                                        "无法打开系统 VPN 设置，请在系统设置中搜索“VPN”。",
+                                        "Couldn't open system VPN settings. Search for \"VPN\" in system settings.",
+                                        "Не удалось открыть настройки VPN. Найдите «VPN» в настройках системы.",
                                     )
                                 }
-                            }
-                        },
-                        onImportOnly = { goToMain(MainTab.Import) },
-                    )
+                            },
+                            padding = padding,
+                            settings = appSettings,
+                            lightThemeEnabled = lightTheme,
+                            appVersion = APP_DISPLAY_VERSION,
+                            updateBadge = updateBadge,
+                            message = settingsMessage,
+                            onBack = ::onBack,
+                            onLanguageChange = ::updateLanguage,
+                            onToggleTheme = ::toggleThemeMode,
+                            onOpenAbout = { navigateSecondary(AppScreen.About) },
+                            // ONE-HUNK wiring for the flclash-settings move:
+                            // the auto-select row now lives in General and
+                            // re-uses the existing AutoSelect route (already
+                            // reached from the Nodes page, which the parallel
+                            // flclash-nodes agent is removing it from).
+                            onOpenAutoSelect = { navigateSecondary(AppScreen.AutoSelect) },
+                            onDelayTestChange = ::updateDelayTestSettings,
+                            onAutoReconnectChange = { enabled -> AppController.edit { StateOps.setAutoReconnect(it, enabled) } },
+                            onAutoConnectChange = { enabled -> AppController.edit { StateOps.setAutoConnectOnLaunch(it, enabled) } },
+                            onOpenSpeedTest = { showSettingsSpeedTestDialog = true },
+                            onMonitorIntervalChange = { minutes ->
+                                // setMonitorInterval is fail-closed (null
+                                // out of 1..60); the slider only produces
+                                // 1..60, so this branch is unreachable in
+                                // practice — kept for honesty.
+                                if (AppController.edit { StateOps.setMonitorInterval(it, minutes) } == null) {
+                                    settingsMessage = tr("间隔不对：请选 1–60 分钟。", "Bad interval: pick 1–60 minutes.", "Неверный интервал: выберите 1–60 мин.")
+                                }
+                            },
+                            scrollToItemKey = settingsGeneralScrollTarget,
+                            onScrollTargetConsumed = { settingsGeneralScrollTarget = null },
+                        )
 
-                    AppScreen.Subscriptions -> SubscriptionsScreen(
-                        padding = padding,
-                        subscriptions = subscriptions,
-                        message = subscriptionMessage,
-                        refreshingIds = subscriptionRefreshInFlight.keys,
-                        onRefresh = ::refreshSubscription,
-                        onOpenWebPage = { url ->
-                            runCatching { uriHandler.openUri(url) }
-                                .onFailure { subscriptionMessage = tr("没有可以打开链接的浏览器。", "No browser available to open the link.", "Нет браузера, чтобы открыть ссылку.") }
-                        },
-                        onSetAutoUpdate = { subscriptionId, enabled ->
-                            val subscription = subscriptions.firstOrNull { it.id == subscriptionId } ?: return@SubscriptionsScreen
-                            AppController.edit { StateOps.setSubscriptionAutoUpdate(it, subscriptionId, enabled) }
-                                ?: return@SubscriptionsScreen
-                            subscriptionMessage = if (enabled) {
-                                    tr("已恢复刷新：${subscription.name} 会在手动刷新和每日同步时重新拉取节点。", "Refresh resumed: ${subscription.name} will be fetched again on manual refresh and the daily sync.", "Обновление возобновлено: ${subscription.name} снова будет загружаться при ручном обновлении и ежедневной синхронизации.")
+                        AppScreen.SettingsAdvanced -> AdvancedSettingsScreen(
+                            padding = padding,
+                            settings = appSettings,
+                            coreVersion = xraySnapshot.version,
+                            coreAbi = xraySnapshot.abi,
+                            coreStatus = xraySnapshot.status,
+                            systemVersion = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
+                            appVersion = APP_DISPLAY_VERSION,
+                            syncInFlight = syncInFlight,
+                            mcpRunning = mcpStatus.running,
+                            message = settingsMessage,
+                            onBack = ::onBack,
+                            onSyncNow = ::syncAllResources,
+                            onOpenRules = { navigateSecondary(AppScreen.Rules) },
+                            onOpenPerApp = { navigateSecondary(AppScreen.PerApp) },
+                            onOpenWifiRules = { navigateSecondary(AppScreen.WifiRules) },
+                            onAddQuickSettingsTile = ::requestQuickSettingsTile,
+                            onDnsChange = ::updateDnsSettings,
+                            onOpenDiagnostics = { navigateSecondary(AppScreen.Diagnostics) },
+                            onOpenPermission = { navigateSecondary(AppScreen.Permission) },
+                            onOpenTailscale = { navigateSecondary(AppScreen.Tailscale) },
+                            onOpenMcp = { navigateSecondary(AppScreen.Mcp) },
+                            onExportBackup = {
+                                runCatching { backupExportLauncher.launch(com.mallocgfw.app.model.ConfigBackup.fileName(System.currentTimeMillis())) }
+                                    .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
+                            },
+                            onImportBackup = { pickBackupFile() },
+                            onSaveWebDavConfig = ::saveWebDavConfig,
+                            onClearWebDav = ::clearWebDavConfig,
+                            onToggleWebDavAutoBackup = ::setWebDavAutoBackup,
+                            onTestWebDav = ::testWebDavConnection,
+                            onBackupToWebDav = ::backupToWebDav,
+                            onRestoreFromWebDav = ::restoreFromWebDav,
+                            manualNodeCount = servers.count { it.groupId == ImportParser.LOCAL_GROUP_ID },
+                            onOpenManualNodes = { navigateSecondary(AppScreen.ManualNodes) },
+                            onOpenCustomConfig = { navigateSecondary(AppScreen.CustomConfig) },
+                            onOpenConfigPreview = { navigateSecondary(AppScreen.ConfigPreview) },
+                            onOpenDeveloper = { navigateSecondary(AppScreen.Developer) },
+                            proxyMode = proxyMode,
+                            onSelectProxyMode = ::updateProxyMode,
+                            // KeepTop moved here from the Nodes page footer
+                            // (user decision 2026-12-04): the same StateOps
+                            // value the footer switch wrote — no second
+                            // copy. updateKeepTop reconnects a running VPN
+                            // so the new pool applies at once.
+                            keepTopEnabled = appSettings.keepTopEnabled,
+                            keepTopCount = appSettings.keepTopCount,
+                            keepTopPoolSize = keepTopPoolSize,
+                            vpnConnected = connectionStatus == ConnectionStatus.Connected,
+                            onKeepTopEnabledChange = { enabled -> updateKeepTop(enabled) },
+                            // Retest is the footer's path: a batch latency
+                            // run over all subscription nodes (forceRetest,
+                            // so the S8 15-minute skip does not swallow it);
+                            // Local/manual nodes are excluded, as on the
+                            // Nodes page. No results panel arms here — the
+                            // panel lives on the Nodes page; the run still
+                            // refreshes the pool data for the next connect.
+                            // T2-1: a single download test also blocks the
+                            // KeepTop retest (it holds the probe lock too);
+                            // latency and group downloads were already
+                            // covered. See speedTestBlocker.
+                            keepTopRetestEnabled = servers.any { it.groupId != ImportParser.LOCAL_GROUP_ID } && latencyTestInFlight.isEmpty() && downloadGroupId == null && downloadTestInFlight.isEmpty(),
+                            onRetestKeepTop = {
+                                val ids = servers.filter { it.groupId != ImportParser.LOCAL_GROUP_ID }.map { it.id }
+                                if (ids.isNotEmpty()) testGroupLatency(ids, true)
+                            },
+                            onExportSettingsAnonymized = {
+                                runCatching { settingsExportLauncher.launch(com.mallocgfw.app.model.ConfigBackup.settingsFileName(System.currentTimeMillis())) }
+                                    .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
+                            },
+                            onImportSettingsAnonymized = { pickSettingsImportFile() },
+                        )
+
+                        AppScreen.CustomConfig -> CustomConfigScreen(
+                            padding = padding,
+                            settings = appSettings,
+                            connected = connectionStatus == ConnectionStatus.Connected,
+                            onBack = ::onBack,
+                            onSave = ::updateCustomConfig,
+                            onRestoreGenerated = ::restoreGeneratedConfig,
+                        )
+
+                        AppScreen.ConfigPreview -> ConfigPreviewScreen(
+                            padding = padding,
+                            onBack = ::onBack,
+                        )
+
+                        // b4: Developer screen — the mode switch and the log
+                        // level selector. The level is the same single value
+                        // the Request Log screen's "记录请求" switch writes;
+                        // see updateLogLevel for the reconnect behaviour.
+                        AppScreen.Developer -> DeveloperScreen(
+                            padding = padding,
+                            developerMode = appSettings.developerMode,
+                            logLevel = appSettings.logLevel,
+                            onBack = ::onBack,
+                            onToggleDeveloperMode = { enabled ->
+                                AppController.edit { StateOps.setDeveloperMode(it, enabled) }
+                            },
+                            onSelectLogLevel = ::updateLogLevel,
+                        )
+
+                        AppScreen.About -> AboutScreen(
+                            padding = padding,
+                            appVersion = APP_DISPLAY_VERSION,
+                            coreVersion = xraySnapshot.version,
+                            systemVersion = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
+                            updateBadge = updateBadge,
+                            onBack = ::onBack,
+                            onOpenUpdates = ::openUpdateScreen,
+                            onOpenLicenses = { navigateSecondary(AppScreen.OpenSourceLicenses) },
+                            onOpenFailed = {
+                                runtimeMessage = tr("没有可以打开链接的浏览器。", "No browser available to open the link.", "Нет браузера, чтобы открыть ссылку.")
+                            },
+                            onDeveloperModeEnabled = ::enableDeveloperMode,
+                        )
+
+                        AppScreen.Tailscale -> TailscaleScreen(
+                            padding = padding,
+                            settings = appSettings,
+                            snapshot = tailscaleSnapshot,
+                            onBack = ::onBack,
+                            onEnabledChange = { enabled ->
+                                val next = StateOps.setTailscaleEnabled(currentPersistedState(), enabled).settings
+                                if (!enabled) {
+                                    appSettings = next
+                                    scope.launch {
+                                        TailscaleRuntimeManager.stopNow(context)
+                                        runtimeMessage = "Tailscale 已关闭。"
+                                        reconnectForTailscaleChange("Tailscale 已关闭，正在重新加载分流…")
+                                    }
                                 } else {
-                                    tr("已设为快照：${subscription.name} 的现有节点会保留，手动刷新和每日同步都不再拉取这个链接。", "Set as a snapshot: ${subscription.name} keeps its current nodes, and neither manual refresh nor the daily sync fetches this link again.", "Сделано снимком: ${subscription.name} сохраняет текущие узлы, ни ручное обновление, ни ежедневная синхронизация больше не загружают эту ссылку.")
+                                    appSettings = next
+                                    connectTailscale(next.tailscaleAuthKey)
                                 }
-                        },
-                        onBack = ::onBack,
-                        onOpenSettings = { navigateSecondary(AppScreen.Settings) },
-                        onDelete = ::removeSubscriptionGroup,
-                    )
-
-                    AppScreen.PerApp -> PerAppScreen(
-                        lockdownActive = VpnServiceController.manualDisconnectBlocked(),
-                        globalProxyEnabled = appSettings.globalProxyEnabled,
-                        padding = padding,
-                        proxyMode = proxyMode,
-                        search = perAppSearch,
-                        apps = protectedApps,
-                        hasPendingChanges = pendingProtectedAppsApply,
-                        applyEnabled = (proxyMode == ProxyMode.PerApp || appSettings.bypassAppsEnabled) &&
-                            pendingProtectedAppsApply &&
-                            connectionStatus == ConnectionStatus.Connected,
-                        bypassMode = appSettings.bypassAppsEnabled && proxyMode != ProxyMode.PerApp,
-                        bypassApps = appSettings.bypassApps.toSet(),
-                        onBypassModeChange = ::setBypassAppsMode,
-                        onToggleBypassApp = ::toggleBypassApp,
-                        onBack = ::onBack,
-                        onModeChange = ::updateProxyMode,
-                        onSearchChange = { perAppSearch = it },
-                        onToggleApp = ::updateProtectedAppEnabled,
-                        onSetApps = ::setProtectedAppsEnabled,
-                        onApplyChanges = ::applyProtectedAppsSelection,
-                        serverNames = servers.associate { it.id to it.name },
-                        onOpenApp = { appId ->
-                            selectedPerAppId = appId
-                            navigateSecondary(AppScreen.PerAppNodePicker)
-                        },
-                    )
-
-                    AppScreen.PerAppNodePicker -> PerAppNodePickerScreen(
-                        padding = padding,
-                        app = protectedApps.firstOrNull { it.id == selectedPerAppId },
-                        currentServer = mediaRoutingDefaultServer,
-                        groups = serverGroups.filter { it.type == ServerGroupType.Local || it.type == ServerGroupType.Subscription },
-                        servers = servers.toList(),
-                        onBack = ::onBack,
-                        onSelect = { enabled, serverId ->
-                            updateProtectedAppRoute(selectedPerAppId, enabled, serverId)
-                            onBack()
-                        },
-                    )
-
-                    AppScreen.Diagnostics -> DiagnosticsScreen(
-                        padding = padding,
-                        steps = diagnostics,
-                        connectionStatus = connectionStatus,
-                        onBack = ::onBack,
-                        onRerun = ::rerunDiagnostics,
-                        onChangeServer = { goToMain(MainTab.Servers) },
-                        onCopySummary = { navigateSecondary(AppScreen.Settings) },
-                    )
-
-                    AppScreen.Settings -> SettingsScreen(
-                        onExportBackup = {
-                            runCatching { backupExportLauncher.launch(com.mallocgfw.app.model.ConfigBackup.fileName(System.currentTimeMillis())) }
-                                .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
-                        },
-                        onImportBackup = { pickBackupFile() },
-                        legacyVersion = legacyApp?.versionName?.takeIf { it.isNotBlank() },
-                        onOpenLegacyMigration = { showLegacyDialog = true },
-                        onOpenSystemVpnSettings = {
-                            // No API turns Always-on VPN on; the system page does.
-                            runCatching {
-                                context.startActivity(
-                                    Intent(android.provider.Settings.ACTION_VPN_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            },
+                            onAuthKeyChange = { authKey ->
+                                appSettings = appSettings.copy(tailscaleAuthKey = authKey)
+                            },
+                            onControlUrlChange = { url ->
+                                appSettings = appSettings.copy(tailscaleControlUrl = url)
+                            },
+                            onAlwaysDerpChange = { enabled ->
+                                restartTailscaleForSettings(
+                                    appSettings.copy(tailscaleAlwaysUseDerp = enabled),
+                                    if (enabled) "已启用始终使用 DERP。" else "已允许 Tailscale 尝试直连 UDP。",
                                 )
-                            }.onFailure {
-                                settingsMessage = tr(
-                                    "无法打开系统 VPN 设置，请在系统设置中搜索“VPN”。",
-                                    "Couldn't open system VPN settings. Search for \"VPN\" in system settings.",
-                                    "Не удалось открыть настройки VPN. Найдите «VPN» в настройках системы.",
-                                )
-                            }
-                        },
-                        padding = padding,
-                        settings = appSettings,
-                        coreVersion = xraySnapshot.version,
-                        coreAbi = xraySnapshot.abi,
-                        coreStatus = xraySnapshot.status,
-                        systemVersion = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
-                        appVersion = APP_DISPLAY_VERSION,
-                        syncInFlight = syncInFlight,
-                        message = settingsMessage,
-                        onBack = ::onBack,
-                        onLanguageChange = ::updateLanguage,
-                        onAutoConnectChange = { enabled ->
-                            appSettings = appSettings.copy(autoConnectOnLaunch = enabled)
-                            settingsMessage = if (enabled) {
-                                appText("已开启启动后自动连接。", "Auto connect enabled.", resolvedLanguage)
-                            } else {
-                                appText("已关闭启动后自动连接。", "Auto connect disabled.", resolvedLanguage)
-                            }
-                        },
-                        onAutoReconnectChange = { enabled ->
-                            appSettings = appSettings.copy(autoReconnect = enabled)
-                            settingsMessage = if (enabled) {
-                                appText("已开启断线自动重连。", "Auto reconnect enabled.", resolvedLanguage)
-                            } else {
-                                appText("已关闭断线自动重连。", "Auto reconnect disabled.", resolvedLanguage)
-                            }
-                        },
-                        onSpeedTestOptionsChange = { size, server -> AppController.edit { StateOps.setSpeedTestOptions(it, size, server) } },
-                        onHeartbeatIntervalChange = { minutes ->
-                            AppController.edit { StateOps.setHeartbeat(it, minutes) }
-                            settingsMessage = appText("心跳检测间隔已设置为 $minutes 分钟。", "Fallback check interval set to $minutes minutes.", "Интервал проверки резервного узла: $minutes мин.", resolvedLanguage)
-                        },
-                        onVpnMtuChange = ::updateVpnMtu,
-                        onProxyQuicChange = ::updateProxyQuic,
-                        onDailyAutoUpdateChange = { enabled ->
-                            appSettings = appSettings.copy(dailyAutoUpdate = enabled)
-                            settingsMessage = if (enabled) {
-                                appText("已开启每日自动更新。仅在非计费网络下执行。", "Daily updates enabled on unmetered networks.", resolvedLanguage)
-                            } else {
-                                appText("已关闭每日自动更新。", "Daily updates disabled.", resolvedLanguage)
-                            }
-                        },
-                        onUpdateNotificationsChange = ::setUpdateNotificationsEnabled,
-                        onSubscriptionRemindersChange = ::setSubscriptionRemindersEnabled,
-                        updateBadge = updateBadge,
-                        onSyncNow = ::syncAllResources,
-                        onDnsChange = ::updateDnsSettings,
-                        onLogLevelChange = { level ->
-                            appSettings = appSettings.copy(logLevel = level)
-                            settingsMessage = appText("日志级别已切换为 ${level.displayName}。", "Log level changed to ${level.displayName}.", "Уровень журналов изменён на ${level.displayName}.", resolvedLanguage)
-                        },
-                        onAddQuickSettingsTile = ::requestQuickSettingsTile,
-                        onViewLogs = ::openLogViewer,
-                        onOpenAbout = { navigateSecondary(AppScreen.About) },
-                        onOpenMcp = { navigateSecondary(AppScreen.Mcp) },
-                        onOpenWifiRules = { navigateSecondary(AppScreen.WifiRules) },
-                    )
-
-                    AppScreen.About -> AboutScreen(
-                        padding = padding,
-                        appVersion = APP_DISPLAY_VERSION,
-                        coreVersion = xraySnapshot.version,
-                        systemVersion = "Android ${Build.VERSION.RELEASE} (SDK ${Build.VERSION.SDK_INT})",
-                        updateBadge = updateBadge,
-                        onBack = ::onBack,
-                        onOpenUpdates = ::openUpdateScreen,
-                        onOpenLicenses = { navigateSecondary(AppScreen.OpenSourceLicenses) },
-                        onOpenFailed = {
-                            runtimeMessage = tr("没有可以打开链接的浏览器。", "No browser available to open the link.", "Нет браузера, чтобы открыть ссылку.")
-                        },
-                    )
-
-                    AppScreen.Tailscale -> TailscaleScreen(
-                        padding = padding,
-                        settings = appSettings,
-                        snapshot = tailscaleSnapshot,
-                        onBack = ::onBack,
-                        onEnabledChange = { enabled ->
-                            val next = StateOps.setTailscaleEnabled(currentPersistedState(), enabled).settings
-                            if (!enabled) {
-                                appSettings = next
+                            },
+                            onConnect = ::connectTailscale,
+                            onRefresh = {
                                 scope.launch {
-                                    TailscaleRuntimeManager.stopNow(context)
-                                    runtimeMessage = "Tailscale 已关闭。"
-                                    reconnectForTailscaleChange("Tailscale 已关闭，正在重新加载分流…")
+                                    TailscaleRuntimeManager.refresh(context)
+                                        .onFailure { error -> runtimeMessage = error.message ?: "无法刷新 Tailscale 状态。" }
                                 }
-                            } else {
-                                appSettings = next
-                                connectTailscale(next.tailscaleAuthKey)
-                            }
-                        },
-                        onAuthKeyChange = { authKey ->
-                            appSettings = appSettings.copy(tailscaleAuthKey = authKey)
-                        },
-                        onControlUrlChange = { url ->
-                            appSettings = appSettings.copy(tailscaleControlUrl = url)
-                        },
-                        onAlwaysDerpChange = { enabled ->
-                            restartTailscaleForSettings(
-                                appSettings.copy(tailscaleAlwaysUseDerp = enabled),
-                                if (enabled) "已启用始终使用 DERP。" else "已允许 Tailscale 尝试直连 UDP。",
-                            )
-                        },
-                        onConnect = ::connectTailscale,
-                        onRefresh = {
-                            scope.launch {
-                                TailscaleRuntimeManager.refresh(context)
-                                    .onFailure { error -> runtimeMessage = error.message ?: "无法刷新 Tailscale 状态。" }
-                            }
-                        },
-                        onSubnetRoutesChange = { routes ->
-                            val normalizedRoutes = routes
-                                .mapNotNull(::normalizePrivateTailscaleSubnet)
-                                .distinct()
-                            val advertisedRoutes = tailscaleSnapshot.peers
-                                .flatMap { it.routes }
-                                .mapNotNull(::normalizePrivateTailscaleSubnet)
-                                .toSet()
-                            val previousEffectiveRoutes = appSettings.tailscaleSubnetRoutes
-                                .mapNotNull(::normalizePrivateTailscaleSubnet)
-                                .filter { it in advertisedRoutes }
-                                .toSet()
-                            val nextEffectiveRoutes = normalizedRoutes
-                                .filter { it in advertisedRoutes }
-                                .toSet()
-                            AppController.edit { StateOps.setTailscaleSubnets(it, normalizedRoutes) }
-                            val message = when {
-                                normalizedRoutes.isEmpty() -> "已关闭 Tailscale 子网访问。"
-                                nextEffectiveRoutes.isEmpty() -> "子网设置已保存，当前 Tailnet 尚未公布对应路由。"
-                                else -> tr("已启用子网：${nextEffectiveRoutes.joinToString()}", "Subnets enabled: ${nextEffectiveRoutes.joinToString()}", "Включены подсети: ${nextEffectiveRoutes.joinToString()}")
-                            }
-                            runtimeMessage = message
-                            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-                            if (previousEffectiveRoutes != nextEffectiveRoutes) {
-                                reconnectForTailscaleChange("Tailscale 子网设置已变更，正在重新加载分流…")
-                            }
-                        },
-                        onExitNodeChange = { nodeId ->
-                            val previousNodeId = appSettings.tailscaleExitNodeId
-                            val targetNodeName = tailscaleSnapshot.peers
-                                .firstOrNull { it.id == nodeId }
-                                ?.let { peer -> peer.name.ifBlank { peer.dnsName } }
-                            AppController.edit { StateOps.setTailscaleExitNode(it, nodeId) }
-                            scope.launch {
-                                TailscaleRuntimeManager.setExitNode(context, nodeId)
-                                    .onSuccess {
-                                        val successMessage = if (nodeId.isBlank()) {
-                                            "已取消 Tailscale 出口节点。"
-                                        } else {
-                                            tr("已切换出口节点：${targetNodeName ?: "所选设备"}", "Exit node: ${targetNodeName ?: "the selected device"}", "Выходной узел: ${targetNodeName ?: "выбранное устройство"}")
+                            },
+                            onSubnetRoutesChange = { routes ->
+                                val normalizedRoutes = routes
+                                    .mapNotNull(::normalizePrivateTailscaleSubnet)
+                                    .distinct()
+                                val advertisedRoutes = tailscaleSnapshot.peers
+                                    .flatMap { it.routes }
+                                    .mapNotNull(::normalizePrivateTailscaleSubnet)
+                                    .toSet()
+                                val previousEffectiveRoutes = appSettings.tailscaleSubnetRoutes
+                                    .mapNotNull(::normalizePrivateTailscaleSubnet)
+                                    .filter { it in advertisedRoutes }
+                                    .toSet()
+                                val nextEffectiveRoutes = normalizedRoutes
+                                    .filter { it in advertisedRoutes }
+                                    .toSet()
+                                AppController.edit { StateOps.setTailscaleSubnets(it, normalizedRoutes) }
+                                val message = when {
+                                    normalizedRoutes.isEmpty() -> "已关闭 Tailscale 子网访问。"
+                                    nextEffectiveRoutes.isEmpty() -> "子网设置已保存，当前 Tailnet 尚未公布对应路由。"
+                                    else -> tr("已启用子网：${nextEffectiveRoutes.joinToString()}", "Subnets enabled: ${nextEffectiveRoutes.joinToString()}", "Включены подсети: ${nextEffectiveRoutes.joinToString()}")
+                                }
+                                runtimeMessage = message
+                                showAppSnackbar(message)
+                                if (previousEffectiveRoutes != nextEffectiveRoutes) {
+                                    reconnectForTailscaleChange("Tailscale 子网设置已变更，正在重新加载分流…")
+                                }
+                            },
+                            onExitNodeChange = { nodeId ->
+                                val previousNodeId = appSettings.tailscaleExitNodeId
+                                val targetNodeName = tailscaleSnapshot.peers
+                                    .firstOrNull { it.id == nodeId }
+                                    ?.let { peer -> peer.name.ifBlank { peer.dnsName } }
+                                AppController.edit { StateOps.setTailscaleExitNode(it, nodeId) }
+                                scope.launch {
+                                    TailscaleRuntimeManager.setExitNode(context, nodeId)
+                                        .onSuccess {
+                                            val successMessage = if (nodeId.isBlank()) {
+                                                "已取消 Tailscale 出口节点。"
+                                            } else {
+                                                tr("已切换出口节点：${targetNodeName ?: "所选设备"}", "Exit node: ${targetNodeName ?: "the selected device"}", "Выходной узел: ${targetNodeName ?: "выбранное устройство"}")
+                                            }
+                                            runtimeMessage = successMessage
+                                            showAppSnackbar(successMessage)
+                                            // Xray only needs a config reload when
+                                            // the fallback changes between normal
+                                            // proxy and Tailscale. Switching from
+                                            // one exit node to another is handled
+                                            // entirely inside the live bridge.
+                                            if (previousNodeId.isBlank() != nodeId.isBlank()) {
+                                                reconnectForTailscaleChange("出口路由模式已变更，正在重新加载分流…")
+                                            }
                                         }
-                                        runtimeMessage = successMessage
-                                        Toast.makeText(context, successMessage, Toast.LENGTH_SHORT).show()
-                                        // Xray only needs a config reload when
-                                        // the fallback changes between normal
-                                        // proxy and Tailscale. Switching from
-                                        // one exit node to another is handled
-                                        // entirely inside the live bridge.
-                                        if (previousNodeId.isBlank() != nodeId.isBlank()) {
-                                            reconnectForTailscaleChange("出口路由模式已变更，正在重新加载分流…")
+                                        .onFailure { error ->
+                                            AppController.edit { StateOps.setTailscaleExitNode(it, previousNodeId) }
+                                            val failureMessage = error.message ?: "无法切换 Tailscale 出口节点。"
+                                            runtimeMessage = failureMessage
+                                            showAppSnackbar(failureMessage)
                                         }
+                                }
+                            },
+                            onLogout = {
+                                scope.launch {
+                                    TailscaleRuntimeManager.logout(context)
+                                        .onSuccess {
+                                            // D5: the device is gone
+                                            // server-side, so the stored
+                                            // auth key is dead — clear it,
+                                            // or the next connect retries
+                                            // with it and fails.
+                                            appSettings = appSettings.copy(
+                                                tailscaleEnabled = false,
+                                                tailscaleExitNodeId = "",
+                                                tailscaleAuthKey = "",
+                                            )
+                                            runtimeMessage = "已从 Tailscale 退出并移除此设备。"
+                                            reconnectForTailscaleChange("Tailscale 已退出，正在重新加载分流…")
+                                        }
+                                        .onFailure { error -> runtimeMessage = error.message ?: "退出 Tailscale 失败。" }
+                                }
+                            },
+                        )
+
+                        AppScreen.OpenSourceLicenses -> OpenSourceLicensesScreen(
+                            padding = padding,
+                            onBack = ::onBack,
+                        )
+
+                        AppScreen.Mcp -> McpScreen(
+                            padding = padding,
+                            onBack = ::onBack,
+                        )
+
+                        AppScreen.Stats -> StatsScreen(
+                            padding = padding,
+                            onBack = ::onBack,
+                            // P3 merge wiring: matches the HomeStatsCard shared element
+                            // ("stats-home") so the card flies into this header.
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
+                        )
+
+                        AppScreen.WifiRules -> WifiRulesScreen(
+                            padding = padding,
+                            onBack = ::onBack,
+                        )
+
+                        AppScreen.Update -> UpdateScreen(
+                            padding = padding,
+                            state = updateState,
+                            currentVersionName = AppUpdateManager.currentVersionName(context),
+                            currentVersionCode = AppUpdateManager.currentVersionCode(context),
+                            onBack = ::onBack,
+                            onCheck = { checkForUpdates(promptIfLatest = true) },
+                            onDownload = ::downloadUpdateApk,
+                            onInstall = ::installDownloadedUpdate,
+                        )
+
+                        AppScreen.LogViewer -> LogViewerScreen(
+                            padding = padding,
+                            logs = logViewerText,
+                            onBack = ::onBack,
+                            onRefresh = ::openLogViewer,
+                        )
+
+                        AppScreen.RequestLog -> RequestLogScreen(
+                            padding = padding,
+                            connectionStatus = connectionStatus,
+                            accessLoggingEnabled = AppLogManager.recordsAccessLog(appSettings.logLevel),
+                            onBack = ::onBack,
+                            onToggleRecording = ::updateAccessLogging,
+                        )
+
+                        AppScreen.LocalNodeBuilder -> LocalNodeBuilderScreen(
+                            padding = padding,
+                            draft = localNodeDraft,
+                            compatibilityWarning = localNodeCompatibilityWarning,
+                            message = localNodeBuilderMessage,
+                            editing = editingLocalNodeId != null,
+                            onBack = ::onBack,
+                            onDraftChange = {
+                                localNodeDraft = it
+                                localNodeBuilderMessage = null
+                            },
+                            onSave = ::saveLocalNodeDraft,
+                        )
+
+                        // Manual nodes (Local group), managed from Settings →
+                        // 高级 → 手动节点. The Nodes page no longer renders
+                        // Local; this list is the only place manual nodes
+                        // are listed. Tap a row for the detail screen,
+                        // which already owns edit/delete for Local nodes.
+                        AppScreen.ManualNodes -> ManualNodesScreen(
+                            padding = padding,
+                            nodes = servers.filter { it.groupId == ImportParser.LOCAL_GROUP_ID },
+                            selectedServerId = selectedServerId,
+                            latencyTestingIds = latencyTestInFlight.keys,
+                            downloadTestingIds = downloadTestInFlight.keys,
+                            onBack = ::onBack,
+                            onAdd = ::openLocalNodeBuilder,
+                            onOpenDetail = ::openNodeDetailForServer,
+                            onTestLatency = ::testServerLatency,
+                        )
+
+                        AppScreen.QrScanner -> QrScannerScreen(
+                            padding = padding,
+                            onBack = ::onBack,
+                            onDetected = { rawValue ->
+                                importScannedCode(rawValue)
+                            },
+                            onScanError = { message ->
+                                runtimeMessage = message
+                            },
+                            scanFailureNonce = qrScanFailureNonce,
+                            scanFailureMessage = qrScanFailureMessage,
+                        )
+
+                        // Me is dismantled (simplify/nav, research §7.2):
+                        // its rows now live under Settings (W2 wires the
+                        // rows) and on the Nodes page (subscriptions entry).
+                        AppScreen.MediaRouting -> MediaRoutingScreen(
+                            padding = padding,
+                            enabled = appSettings.streamingRoutingEnabled,
+                            connectionStatus = connectionStatus,
+                            hasPendingChanges = pendingStreamingRoutingApply,
+                            services = StreamingMediaManager.services,
+                            selections = appSettings.streamingSelections,
+                            currentServer = mediaRoutingDefaultServer,
+                            servers = servers.toList(),
+                            onBack = ::onBack,
+                            onEnabledChange = ::updateStreamingRoutingEnabled,
+                            onApplyChanges = ::applyStreamingRoutingChanges,
+                            onOpenService = { serviceId ->
+                                selectedStreamingServiceId = serviceId
+                                navigateSecondary(AppScreen.MediaRoutingNodePicker)
+                            },
+                            unappliedServiceIds = unappliedStreamingServices,
+                        )
+
+                        AppScreen.MediaRoutingNodePicker -> MediaRoutingNodePickerScreen(
+                            padding = padding,
+                            service = selectedStreamingService,
+                            currentServer = mediaRoutingDefaultServer,
+                            groups = serverGroups.filter { it.type == ServerGroupType.Local || it.type == ServerGroupType.Subscription },
+                            servers = servers.toList(),
+                            selectedServerId = appSettings.streamingSelections
+                                .firstOrNull { it.serviceId == selectedStreamingService?.id }
+                                ?.serverId
+                                ?.takeIf { serverId -> serverId == StreamingMediaManager.DIRECT || servers.any { it.id == serverId } }
+                                .orEmpty(),
+                            onBack = ::onBack,
+                            onSelect = { serverId ->
+                                selectedStreamingService?.id?.let { serviceId ->
+                                    updateStreamingServiceSelection(serviceId, serverId)
+                                }
+                                onBack()
+                            },
+                        )
+
+                        AppScreen.PreProxyNodePicker -> PreProxyNodePickerScreen(
+                            padding = padding,
+                            mode = nodeLinkPickerMode,
+                            autoSelectEnabled = appSettings.autoSelect.enabled,
+                            server = servers.firstOrNull { it.id == preProxyPickerOwnerNodeId }
+                                ?: selectedServer,
+                            group = selectedServerGroup,
+                            candidates = servers.filter { candidate ->
+                                val ownerNodeId = preProxyPickerOwnerNodeId ?: selectedServerId
+                                val ownerNode = servers.firstOrNull { it.id == ownerNodeId } ?: selectedServer
+                                val ownerSupportsCurrentMode = when (nodeLinkPickerMode) {
+                                    NodeLinkPickerMode.PreProxy -> ownerNode?.let(ManualNodeFactory::supportsPreProxy) == true
+                                    NodeLinkPickerMode.Fallback -> ownerNode?.let { owner ->
+                                        ManualNodeFactory.isRunnable(owner) &&
+                                            NodeLatencyTester.supportsHeartbeatFallback(owner)
+                                    } == true
+                                }
+                                // Any runnable node can be a hop or a fallback, compatibility-core ones included.
+                                candidate.id != ownerNodeId &&
+                                    ownerSupportsCurrentMode &&
+                                    ManualNodeFactory.isRunnable(candidate)
+                            },
+                            selectedServerId = (
+                                servers.firstOrNull { it.id == preProxyPickerOwnerNodeId }
+                                    ?: selectedServer
+                                )?.let { owner ->
+                                    when (nodeLinkPickerMode) {
+                                        NodeLinkPickerMode.PreProxy -> owner.preProxyNodeId
+                                        NodeLinkPickerMode.Fallback -> owner.fallbackNodeId
                                     }
-                                    .onFailure { error ->
-                                        AppController.edit { StateOps.setTailscaleExitNode(it, previousNodeId) }
-                                        val failureMessage = error.message ?: "无法切换 Tailscale 出口节点。"
-                                        runtimeMessage = failureMessage
-                                        Toast.makeText(context, failureMessage, Toast.LENGTH_SHORT).show()
-                                    }
-                            }
-                        },
-                        onLogout = {
-                            scope.launch {
-                                TailscaleRuntimeManager.logout(context)
-                                    .onSuccess {
-                                        appSettings = appSettings.copy(
-                                            tailscaleEnabled = false,
-                                            tailscaleExitNodeId = "",
-                                        )
-                                        runtimeMessage = "已从 Tailscale 退出并移除此设备。"
-                                        reconnectForTailscaleChange("Tailscale 已退出，正在重新加载分流…")
-                                    }
-                                    .onFailure { error -> runtimeMessage = error.message ?: "退出 Tailscale 失败。" }
-                            }
-                        },
-                    )
-
-                    AppScreen.OpenSourceLicenses -> OpenSourceLicensesScreen(
-                        padding = padding,
-                        onBack = ::onBack,
-                    )
-
-                    AppScreen.Mcp -> McpScreen(
-                        padding = padding,
-                        onBack = ::onBack,
-                    )
-
-                    AppScreen.Stats -> StatsScreen(
-                        padding = padding,
-                        onBack = ::onBack,
-                    )
-
-                    AppScreen.WifiRules -> WifiRulesScreen(
-                        padding = padding,
-                        onBack = ::onBack,
-                    )
-
-                    AppScreen.Update -> UpdateScreen(
-                        padding = padding,
-                        state = updateState,
-                        currentVersionName = AppUpdateManager.currentVersionName(context),
-                        currentVersionCode = AppUpdateManager.currentVersionCode(context),
-                        onBack = ::onBack,
-                        onCheck = { checkForUpdates(promptIfLatest = true) },
-                        onDownload = ::downloadUpdateApk,
-                        onInstall = ::installDownloadedUpdate,
-                    )
-
-                    AppScreen.LogViewer -> LogViewerScreen(
-                        padding = padding,
-                        logs = logViewerText,
-                        onBack = ::onBack,
-                        onRefresh = ::openLogViewer,
-                    )
-
-                    AppScreen.LocalNodeBuilder -> LocalNodeBuilderScreen(
-                        padding = padding,
-                        draft = localNodeDraft,
-                        compatibilityWarning = localNodeCompatibilityWarning,
-                        message = localNodeBuilderMessage,
-                        editing = editingLocalNodeId != null,
-                        onBack = ::onBack,
-                        onDraftChange = {
-                            localNodeDraft = it
-                            localNodeBuilderMessage = null
-                        },
-                        onSave = ::saveLocalNodeDraft,
-                    )
-
-                    AppScreen.QrScanner -> QrScannerScreen(
-                        padding = padding,
-                        onBack = ::onBack,
-                        onDetected = { rawValue ->
-                            importScannedCode(rawValue)
-                        },
-                        onScanError = { message ->
-                            runtimeMessage = message
-                        },
-                    )
-
-                    AppScreen.Me -> MeScreen(
-                        padding = padding,
-                        connectionStatus = connectionStatus,
-                        proxyMode = proxyMode,
-                        server = selectedServer,
-                        lightThemeEnabled = lightTheme,
-                        onToggleTheme = ::toggleThemeMode,
-                        onOpenSubscriptions = { navigateSecondary(AppScreen.Subscriptions) },
-                        onOpenDiagnostics = { navigateSecondary(AppScreen.Diagnostics) },
-                        onOpenSettings = { navigateSecondary(AppScreen.Settings) },
-                        onOpenTailscale = { navigateSecondary(AppScreen.Tailscale) },
-                        onOpenStats = { navigateSecondary(AppScreen.Stats) },
-                        onOpenPermission = { navigateSecondary(AppScreen.Permission) },
-                        tailscaleEnabled = appSettings.tailscaleEnabled,
-                        vpnPermissionGranted = vpnPermissionGranted,
-                        updateBadge = updateBadge,
-                    )
-
-                    AppScreen.MediaRouting -> MediaRoutingScreen(
-                        padding = padding,
-                        enabled = appSettings.streamingRoutingEnabled,
-                        connectionStatus = connectionStatus,
-                        hasPendingChanges = pendingStreamingRoutingApply,
-                        services = StreamingMediaManager.services,
-                        selections = appSettings.streamingSelections,
-                        currentServer = mediaRoutingDefaultServer,
-                        servers = servers.toList(),
-                        onBack = ::onBack,
-                        onEnabledChange = ::updateStreamingRoutingEnabled,
-                        onApplyChanges = ::applyStreamingRoutingChanges,
-                        onOpenService = { serviceId ->
-                            selectedStreamingServiceId = serviceId
-                            navigateSecondary(AppScreen.MediaRoutingNodePicker)
-                        },
-                        unappliedServiceIds = unappliedStreamingServices,
-                    )
-
-                    AppScreen.MediaRoutingNodePicker -> MediaRoutingNodePickerScreen(
-                        padding = padding,
-                        service = selectedStreamingService,
-                        currentServer = mediaRoutingDefaultServer,
-                        groups = serverGroups.filter { it.type == ServerGroupType.Local || it.type == ServerGroupType.Subscription },
-                        servers = servers.toList(),
-                        selectedServerId = appSettings.streamingSelections
-                            .firstOrNull { it.serviceId == selectedStreamingService?.id }
-                            ?.serverId
-                            ?.takeIf { serverId -> serverId == StreamingMediaManager.DIRECT || servers.any { it.id == serverId } }
-                            .orEmpty(),
-                        onBack = ::onBack,
-                        onSelect = { serverId ->
-                            selectedStreamingService?.id?.let { serviceId ->
-                                updateStreamingServiceSelection(serviceId, serverId)
-                            }
-                            onBack()
-                        },
-                    )
-
-                    AppScreen.PreProxyNodePicker -> PreProxyNodePickerScreen(
-                        padding = padding,
-                        mode = nodeLinkPickerMode,
-                        server = servers.firstOrNull { it.id == preProxyPickerOwnerNodeId }
-                            ?: selectedServer,
-                        group = selectedServerGroup,
-                        candidates = servers.filter { candidate ->
-                            val ownerNodeId = preProxyPickerOwnerNodeId ?: selectedServerId
-                            val ownerNode = servers.firstOrNull { it.id == ownerNodeId } ?: selectedServer
-                            val ownerSupportsCurrentMode = when (nodeLinkPickerMode) {
-                                NodeLinkPickerMode.PreProxy -> ownerNode?.let(ManualNodeFactory::supportsPreProxy) == true
-                                NodeLinkPickerMode.Fallback -> ownerNode?.let { owner ->
-                                    ManualNodeFactory.isRunnable(owner) &&
-                                        NodeLatencyTester.supportsHeartbeatFallback(owner)
-                                } == true
-                            }
-                            // Any runnable node can be a hop or a fallback, compatibility-core ones included.
-                            candidate.id != ownerNodeId &&
-                                ownerSupportsCurrentMode &&
-                                ManualNodeFactory.isRunnable(candidate)
-                        },
-                        selectedServerId = (
-                            servers.firstOrNull { it.id == preProxyPickerOwnerNodeId }
-                                ?: selectedServer
-                            )?.let { owner ->
+                                }.orEmpty(),
+                            onBack = ::onBack,
+                            onSelect = { targetNodeId ->
                                 when (nodeLinkPickerMode) {
-                                    NodeLinkPickerMode.PreProxy -> owner.preProxyNodeId
-                                    NodeLinkPickerMode.Fallback -> owner.fallbackNodeId
+                                    NodeLinkPickerMode.PreProxy -> updateNodePreProxy(preProxyPickerOwnerNodeId ?: selectedServerId, targetNodeId)
+                                    NodeLinkPickerMode.Fallback -> updateNodeFallback(preProxyPickerOwnerNodeId ?: selectedServerId, targetNodeId)
                                 }
-                            }.orEmpty(),
-                        onBack = ::onBack,
-                        onSelect = { targetNodeId ->
-                            when (nodeLinkPickerMode) {
-                                NodeLinkPickerMode.PreProxy -> updateNodePreProxy(preProxyPickerOwnerNodeId ?: selectedServerId, targetNodeId)
-                                NodeLinkPickerMode.Fallback -> updateNodeFallback(preProxyPickerOwnerNodeId ?: selectedServerId, targetNodeId)
-                            }
-                            onBack()
-                        },
-                    )
+                                onBack()
+                            },
+                        )
 
-                    AppScreen.CustomRules -> CustomRulesScreen(
-                        padding = padding,
-                        sources = ruleSources.filterNot { it.systemDefault || RuleSourceManager.isTopRule(it) },
-                        selectedRuleSourceId = selectedRuleSourceId,
-                        updatingIds = ruleUpdateInFlight.keys,
-                        globalProxyEnabled = appSettings.globalProxyEnabled,
-                        onBack = ::onBack,
-                        onSelectSource = { sourceId ->
-                            selectedRuleSourceId = sourceId
-                            navigateSecondary(AppScreen.RuleSourceDetail)
-                        },
-                        onToggleEnabled = ::toggleRuleSourceEnabled,
-                        onRefreshSource = ::refreshRuleSource,
-                        onAddTextSource = {
-                            ruleEditorSourceId = null
-                            ruleEditorKind = RuleSourceKind.LocalText
-                            navigateSecondary(AppScreen.AddRuleSource)
-                        },
-                        onAddSource = {
-                            ruleEditorSourceId = null
-                            ruleEditorKind = RuleSourceKind.RemoteUrl
-                            navigateSecondary(AppScreen.AddRuleSource)
-                        },
-                    )
+                        AppScreen.CustomRules -> CustomRulesScreen(
+                            padding = padding,
+                            sources = ruleSources.filterNot { it.systemDefault || RuleSourceManager.isTopRule(it) },
+                            selectedRuleSourceId = selectedRuleSourceId,
+                            updatingIds = ruleUpdateInFlight.keys,
+                            globalProxyEnabled = appSettings.globalProxyEnabled,
+                            onBack = ::onBack,
+                            // W4 item 7: tap goes straight to the editor
+                            // (research §7.7: "点一条进编辑器"). The detail
+                            // screen's refresh already lives on the card.
+                            onSelectSource = { sourceId ->
+                                selectedRuleSourceId = sourceId
+                                ruleEditorSourceId = sourceId
+                                ruleEditorKind = ruleSources.firstOrNull { it.id == sourceId }?.sourceKind
+                                    ?: RuleSourceKind.RemoteUrl
+                                navigateSecondary(AppScreen.AddRuleSource)
+                            },
+                            onToggleEnabled = ::toggleRuleSourceEnabled,
+                            onRefreshSource = ::refreshRuleSource,
+                            onAddTextSource = {
+                                ruleEditorSourceId = null
+                                ruleEditorKind = RuleSourceKind.LocalText
+                                navigateSecondary(AppScreen.AddRuleSource)
+                            },
+                            onAddSource = {
+                                ruleEditorSourceId = null
+                                ruleEditorKind = RuleSourceKind.RemoteUrl
+                                navigateSecondary(AppScreen.AddRuleSource)
+                            },
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
+                            sharedKeyPrefix = "custom",
+                        )
 
-                    AppScreen.DefaultRules -> DefaultRulesScreen(
-                        padding = padding,
-                        sources = ruleSources.filter { it.systemDefault },
-                        selectedRuleSourceId = selectedRuleSourceId,
-                        updatingIds = ruleUpdateInFlight.keys,
-                        region = appSettings.geoRoutingRegion,
-                        globalProxyEnabled = appSettings.globalProxyEnabled,
-                        onBack = ::onBack,
-                        onSelectSource = { sourceId ->
-                            selectedRuleSourceId = sourceId
-                            navigateSecondary(AppScreen.RuleSourceDetail)
-                        },
-                        onToggleEnabled = ::toggleRuleSourceEnabled,
-                        onRefreshSource = ::refreshRuleSource,
-                    )
+                        AppScreen.DefaultRules -> DefaultRulesScreen(
+                            padding = padding,
+                            sources = ruleSources.filter { it.systemDefault },
+                            selectedRuleSourceId = selectedRuleSourceId,
+                            updatingIds = ruleUpdateInFlight.keys,
+                            region = appSettings.geoRoutingRegion,
+                            globalProxyEnabled = appSettings.globalProxyEnabled,
+                            onBack = ::onBack,
+                            onSelectSource = { sourceId ->
+                                selectedRuleSourceId = sourceId
+                                ruleEditorSourceId = sourceId
+                                ruleEditorKind = ruleSources.firstOrNull { it.id == sourceId }?.sourceKind
+                                    ?: RuleSourceKind.RemoteUrl
+                                navigateSecondary(AppScreen.AddRuleSource)
+                            },
+                            onToggleEnabled = ::toggleRuleSourceEnabled,
+                            onRefreshSource = ::refreshRuleSource,
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
+                            sharedKeyPrefix = "default",
+                        )
 
-                    AppScreen.RuleSourceDetail -> RuleSourceDetailScreen(
-                        padding = padding,
-                        summary = ruleDetailSummary,
-                        updating = selectedRuleSource?.id?.let { ruleUpdateInFlight[it] == true } == true,
-                        message = ruleMessage,
-                        onBack = ::onBack,
-                        onRefresh = { selectedRuleSource?.id?.let(::refreshRuleSource) },
-                        onEdit = {
-                            ruleEditorSourceId = selectedRuleSource?.id
-                            ruleEditorKind = selectedRuleSource?.sourceKind ?: RuleSourceKind.RemoteUrl
-                            navigateSecondary(AppScreen.AddRuleSource)
-                        },
-                        onDelete = { selectedRuleSource?.id?.let(::deleteRuleSource) },
-                    )
+                        AppScreen.RuleSourceDetail -> RuleSourceDetailScreen(
+                            padding = padding,
+                            summary = ruleDetailSummary,
+                            updating = selectedRuleSource?.id?.let { ruleUpdateInFlight[it] == true } == true,
+                            message = ruleMessage,
+                            onBack = ::onBack,
+                            onRefresh = { selectedRuleSource?.id?.let(::refreshRuleSource) },
+                            onEdit = {
+                                ruleEditorSourceId = selectedRuleSource?.id
+                                ruleEditorKind = selectedRuleSource?.sourceKind ?: RuleSourceKind.RemoteUrl
+                                navigateSecondary(AppScreen.AddRuleSource)
+                            },
+                            onDelete = { selectedRuleSource?.id?.let(::deleteRuleSource) },
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
+                            sharedKeyPrefix = ruleDetailSharedPrefix,
+                        )
 
-                    AppScreen.AddRuleSource -> AddRuleSourceScreen(
-                        padding = padding,
-                        editingSource = ruleSources.firstOrNull { it.id == ruleEditorSourceId },
-                        sourceKind = ruleEditorKind,
-                        servers = servers,
-                        onBack = ::onBack,
-                        onSubmit = { name, content, type, sourceKind, policy ->
-                            saveRuleSourceEdits(ruleEditorSourceId, name, content, type, sourceKind, policy)
-                        },
-                        topPriority = ruleEditorSourceId == RuleSourceManager.TOP_RULE_ID,
-                    )
+                        AppScreen.AddRuleSource -> AddRuleSourceScreen(
+                            padding = padding,
+                            editingSource = ruleSources.firstOrNull { it.id == ruleEditorSourceId },
+                            sourceKind = ruleEditorKind,
+                            servers = servers,
+                            onBack = ::onBack,
+                            onSubmit = { name, content, type, sourceKind, policy ->
+                                saveRuleSourceEdits(ruleEditorSourceId, name, content, type, sourceKind, policy)
+                            },
+                            // W4 item 7: onSubmit is now only reached by an
+                            // exit auto-save (Hiddify autoSave.success), so
+                            // the toast belongs here.
+                            onAutoSaved = {
+                                showAppSnackbar(tr("已自动保存", "Auto-saved", "Автосохранено"))
+                            },
+                            // W4 item 7: delete moved into the editor — the
+                            // detail screen is no longer on the list's path.
+                            onDelete = {
+                                val id = ruleEditorSourceId
+                                val doomed = ruleSources.firstOrNull { source -> source.id == id }
+                                if (id != null && doomed != null) {
+                                    val backToRules = RuleSourceManager.isTopRule(doomed) || doomed.systemDefault
+                                    deleteRuleSource(id)
+                                    if (backToRules) navigateSecondary(AppScreen.Rules) else showCustomRulesAfterSave()
+                                }
+                            },
+                            topPriority = ruleEditorSourceId == RuleSourceManager.TOP_RULE_ID,
+                        )
 
-                    else -> Unit
+                        else -> Unit
                     }
+                    }
+                    } // SharedTransitionLayout
                 }
                 }
             }
+
+                // Root snackbar (M4): sits above the glass tab bar, so it
+                // never covers it; messages are queued through
+                // showAppSnackbar, which replaced the 13 Toast sites.
+                SnackbarHost(
+                    hostState = appSnackbarHostState,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .padding(
+                            start = Spacing.PageMargin,
+                            end = Spacing.PageMargin,
+                            bottom = GlassTabBarHeight + Spacing.XXXLarge,
+                        ),
+                )
 
                 ruleAnalysisReport?.takeIf { screen == AppScreen.Rules }?.let { report ->
                     RuleAnalysisReportOverlay(report = report, onDismiss = { ruleAnalysisReport = null })
@@ -3504,13 +5120,13 @@ LaunchedEffect(Unit) {
                     contentAlignment = Alignment.Center,
                 ) {
                     Surface(
-                        shape = RoundedCornerShape(28.dp),
+                        shape = Radius.XXLargeShape,
                         color = ModalSurfaceColor,
                         tonalElevation = 0.dp,
                     ) {
                         Column(
                             modifier = Modifier
-                                .padding(horizontal = 28.dp, vertical = 24.dp)
+                                .padding(horizontal = 28.dp, vertical = Spacing.XXXLarge)
                                 .widthIn(min = 220.dp, max = 280.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -3541,21 +5157,6 @@ LaunchedEffect(Unit) {
                     }
                 }
             }
-            val promptServer = servers.firstOrNull { it.id == pendingHomeSwitchPromptServerId }
-            if (screen == AppScreen.Servers && promptServer != null) {
-                PendingSwitchBanner(
-                    serverName = promptServer.name,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(horizontal = 20.dp, vertical = 96.dp),
-                    onClick = {
-                        // The banner says "Switch": switch right away instead of
-                        // sending the user to Home to tap a second Switch.
-                        pendingHomeSwitchPromptServerId = null
-                        connectOrSwitchServer(promptServer, navigateHomeAfterStart = true)
-                    },
-                )
-                }
             }
         }
     }
@@ -3566,6 +5167,9 @@ LaunchedEffect(Unit) {
 private const val NOTICE_VISIBLE_MS = 4_000L
 private const val BLOCKING_RECONNECT_TIMEOUT_MS = 20_000L
 
+/** D8: what saving a hand-written config did — the refusal reason (null when the save landed) and whether a reconnect actually started, so the screen's copy is decided by the real reconnect. */
+internal data class CustomConfigSaveOutcome(val error: String?, val reconnected: Boolean)
+
 /**
  * Tests running at once for a whole group. The probe process works through
  * one batch at a time anyway; more callers only make the queue longer, and
@@ -3573,5 +5177,197 @@ private const val BLOCKING_RECONNECT_TIMEOUT_MS = 20_000L
  */
 private const val GROUP_LATENCY_WORKERS = 6
 
-/** Rebuild the node list at most this often while a group test runs. */
-private const val LATENCY_WARM_THROTTLE_MS = 500L
+/** S1: the first sweep's timeout. Dead nodes burn only this long each;
+ * nodes that time out get one retry at the settings timeout. */
+private const val FIRST_PASS_TIMEOUT_SECONDS = 2
+
+/** S8: a batch test skips nodes tested within this window unless the
+ * caller forces a full retest. Shared with the speed-test dialog, which
+ * shows how many of the chosen nodes would be skipped. */
+internal const val LATENCY_RECENT_SKIP_MS = 15 * 60 * 1000L
+
+/**
+ * F-LOCKOUT (2026-12-05): what a latency run does about a download run
+ * already in progress. The old behaviour was REFUSE — the guard in
+ * testGroupLatency turned the tap away with a toast — which left both
+ * speed-test buttons dead for the whole serial download run (up to
+ * ~11 min for 20 nodes) and read as "speed test can never be tapped
+ * again". Latency is the fast check, so it preempts: the download is
+ * stopped and the latency run starts once the download's current node
+ * finishes. Pure decision — no state, no I/O — so the unit test pins
+ * the behaviour.
+ */
+internal enum class LatencyStartAction {
+    /** No download running: start the latency run at once. */
+    START,
+
+    /** A download run is in progress: stop it, wait for it to end, then start. */
+    PREEMPT_DOWNLOAD,
+}
+
+internal fun latencyStartAction(downloadJobActive: Boolean): LatencyStartAction =
+    if (downloadJobActive) LatencyStartAction.PREEMPT_DOWNLOAD else LatencyStartAction.START
+
+/**
+ * How long a preempting latency run waits for the download run to end
+ * before its probes start. One node finishes within ~20 s (the Go
+ * download context: 8 s header + 10 s duration + 2 s); past that the
+ * probe is wedged and the wait gives up — the latency probes fall back
+ * to the direct test, which needs no probe lock.
+ */
+internal const val DOWNLOAD_PREEMPT_WAIT_MS = 25_000L
+
+/**
+ * T2-1: which speed test is being started (mutual exclusion). The probe
+ * lock (coreServerMu) is shared, so two tests at once contend and the
+ * loser times out (33 s client timeout) into a false failure. Before this
+ * fix the guards only covered batch-vs-batch (B3/B6): a single test could
+ * start under a batch run (and vice versa).
+ */
+internal enum class SpeedTestKind {
+    /** One node's download test (node detail page). */
+    SingleDownload,
+
+    /** One node's latency test (node detail page). */
+    SingleLatency,
+
+    /** A whole group's download test (speed-test dialog / top bar). */
+    GroupDownload,
+
+    /** A whole group's latency test (lightning button / dialog). */
+    GroupLatency,
+}
+
+/** What blocks a speed test from starting (T2-1), or [None]. */
+internal enum class SpeedTestBlocker {
+    None,
+    Latency,
+    SingleDownload,
+    GroupDownload,
+}
+
+/**
+ * T2-1: the mutual-exclusion policy. Returns the blocker for starting
+ * [kind] given the tests already running, or [SpeedTestBlocker.None].
+ * Group latency is the one exception to "refuse": it preempts a group
+ * download (F-LOCKOUT) instead of being blocked by it, so a running
+ * group download does not block it — but a single download does (it has
+ * no Job to join, and it finishes within ~33 s, so waiting is right).
+ * A single download on another node does not block a single download
+ * (out of scope: only the same-node check in beginDownloadTest covers
+ * that, as before).
+ */
+internal fun speedTestBlocker(
+    kind: SpeedTestKind,
+    latencyRunning: Boolean,
+    singleDownloadRunning: Boolean,
+    groupDownloadRunning: Boolean,
+): SpeedTestBlocker = when (kind) {
+    SpeedTestKind.SingleDownload -> when {
+        latencyRunning -> SpeedTestBlocker.Latency
+        groupDownloadRunning -> SpeedTestBlocker.GroupDownload
+        else -> SpeedTestBlocker.None
+    }
+    SpeedTestKind.SingleLatency -> when {
+        singleDownloadRunning -> SpeedTestBlocker.SingleDownload
+        groupDownloadRunning -> SpeedTestBlocker.GroupDownload
+        else -> SpeedTestBlocker.None
+    }
+    SpeedTestKind.GroupDownload -> when {
+        latencyRunning -> SpeedTestBlocker.Latency
+        singleDownloadRunning -> SpeedTestBlocker.SingleDownload
+        groupDownloadRunning -> SpeedTestBlocker.GroupDownload
+        else -> SpeedTestBlocker.None
+    }
+    SpeedTestKind.GroupLatency -> when {
+        singleDownloadRunning -> SpeedTestBlocker.SingleDownload
+        else -> SpeedTestBlocker.None
+    }
+}
+
+/**
+ * T2-2: whether tapping a node may change the selection right now. While
+ * the connection is transitioning (Connecting or Disconnecting) the tap
+ * must be a no-op: the in-flight connection still completes for the old
+ * node, so a selection change would only move the highlight and set a
+ * spurious manual pause (via stopAutoSelectForManualChoice), then snap
+ * back when the connection lands.
+ */
+internal fun canSelectServerNow(status: ConnectionStatus): Boolean =
+    status != ConnectionStatus.Connecting && status != ConnectionStatus.Disconnecting
+
+/**
+ * T2-3: the end-of-run summary for a group latency test. A node that
+ * requires disconnect to test (UDP-like protocols, gRPC/KCP, Hysteria /
+ * QUIC while connected) is rejected by beginLatencyTest before it ever
+ * reaches the run, so without [requiresDisconnectCount] it vanished from
+ * the summary entirely — the user saw "检测完成：N 个节点" with no hint
+ * that M more nodes were skipped for this reason.
+ */
+internal fun latencySummaryMessage(tested: Int, failed: Int, skippedRecentCount: Int, requiresDisconnectCount: Int): String = buildString {
+    append(
+        if (failed > 0) {
+            tr("检测完成：$tested 个节点，$failed 个失败。", "Test done: $tested nodes, $failed failed.", "Проверка завершена: узлов — $tested, неудач — $failed.")
+        } else {
+            tr("检测完成：$tested 个节点。", "Test done: $tested nodes.", "Проверка завершена: узлов — $tested.")
+        },
+    )
+    // S8: say how many were skipped, so "检测完成：0 个节点"
+    // can never hide a run that tested nothing.
+    if (skippedRecentCount > 0) {
+        append(tr("另跳过 $skippedRecentCount 个（15 分钟内已测）。", " Skipped $skippedRecentCount more (tested in the last 15 min).", " Пропущено ещё $skippedRecentCount (проверялись за последние 15 мин)."))
+    }
+    if (requiresDisconnectCount > 0) {
+        append(tr("另跳过 $requiresDisconnectCount 个（连接中无法检测，断开 VPN 后再测）。", " Skipped $requiresDisconnectCount more (cannot test while connected; disconnect the VPN and test again).", " Пропущено ещё $requiresDisconnectCount (нельзя проверить при подключении; отключите VPN и повторите)."))
+    }
+}
+
+/**
+ * T3-1 (2026-12-05): whether a runtimeMessage should be routed to the
+ * root snackbar. Blank messages are no-ops. The "official Xray core is
+ * ready" startup notice is filtered out — the detail page's NoteBox
+ * already filters it (MainScreens.kt), and it is not an action result
+ * worth surfacing on every screen. Pure decision — no state, no I/O —
+ * so the unit test pins the behaviour.
+ */
+internal fun shouldShowRuntimeMessageAsSnackbar(message: String?): Boolean {
+    return !message.isNullOrBlank() && message != "官方 Xray 内核已就绪"
+}
+
+/**
+ * S5: fastest-first test order, from the cached latencies already in the
+ * node store (no S2 needed: latencyMs/latencyTestedAtMs persist with the
+ * node). Tested nodes go fastest-first; untested nodes are interleaved
+ * evenly through them instead of all piling up at the end; failed nodes
+ * go last. Pure function — no state, no I/O.
+ */
+private fun orderNodesForLatencyTest(nodes: List<ServerNode>): List<ServerNode> {
+    val tested = nodes.filter { it.latencyMs > 0 }.sortedBy { it.latencyMs }
+    val untested = nodes.filter { it.latencyTestedAtMs == 0L }
+    val failed = nodes.filter { it.latencyMs <= 0 && it.latencyTestedAtMs > 0L }
+    if (untested.isEmpty()) return tested + failed
+    if (tested.isEmpty()) return untested + failed
+    val total = tested.size + untested.size
+    // The k-th untested node lands at index ((k+1) * (total+1) /
+    // (untested+1)) - 1, so untested nodes spread evenly through the
+    // tested order instead of bunching at either end. The step
+    // (total+1)/(untested+1) is > 1 while any node is tested, so the
+    // slots are distinct and inside [0, total).
+    val untestedSlots = untested.indices
+        .map { k -> ((k + 1) * (total + 1) / (untested.size + 1)) - 1 }
+        .toSet()
+    val merged = ArrayList<ServerNode>(total)
+    var testedIndex = 0
+    var untestedIndex = 0
+    for (index in 0 until total) {
+        if (index in untestedSlots) merged += untested[untestedIndex++] else merged += tested[testedIndex++]
+    }
+    return merged + failed
+}
+
+/** Rebuild the node list at most this often while a group test runs.
+ * S6: 500 ms -> 200 ms. Still batched (one state edit per batch, at most
+ * five a second), so the 12:46 result-storm fix still holds — only the
+ * refresh rhythm is quicker. The download warm update shares this
+ * constant, so it quickens too. */
+private const val LATENCY_WARM_THROTTLE_MS = 200L

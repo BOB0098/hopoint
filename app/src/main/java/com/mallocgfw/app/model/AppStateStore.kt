@@ -22,14 +22,31 @@ object AppStateStore {
         if (settings.geoRoutingRegion != AppGeoRoutingRegion.English || !automatic) return state
         return state.copy(settings = settings.copy(geoRoutingRegion = AppGeoRoutingRegion.China))
     }
+
+    /**
+     * E2: dailyAutoUpdate was baked on (no switch) but a phone that stored
+     * false keeps false forever — "on by default" was false for those
+     * users, with no way to discover or fix it. Move stored false to true
+     * once, like the region migration above.
+     */
+    private const val DAILY_AUTO_UPDATE_MIGRATION = "migration_daily_auto_update_true_v1"
+
+    internal fun migrateDailyAutoUpdate(state: PersistedAppState): PersistedAppState {
+        if (state.settings.dailyAutoUpdate) return state
+        return state.copy(settings = state.settings.copy(dailyAutoUpdate = true))
+    }
     private const val STATE_KEY = "persisted_app_state_v1"
     private val stateLock = Any()
 
     fun defaultSettings(): AppSettings {
         return AppSettings(
-            autoConnectOnLaunch = false,
-            autoReconnect = false,
-            dailyAutoUpdate = false,
+            // Baked on (simplify/settings, research §7b items 2–3): a proxy
+            // app that does not restore the last line on launch, reconnect
+            // after a drop, or refresh subscriptions on its own is a broken
+            // default, not a preference — so there is no switch for these.
+            autoConnectOnLaunch = true,
+            autoReconnect = true,
+            dailyAutoUpdate = true,
             showUpdateNotifications = false,
             lightThemeEnabled = false,
             followSystemTheme = true,
@@ -54,6 +71,13 @@ object AppStateStore {
             tailscaleAlwaysUseDerp = false,
             proxyQuicEnabled = false,
             fallbackDirect = false,
+            delayTestUrl = DEFAULT_DELAY_TEST_URL,
+            delayTestTimeoutSeconds = DEFAULT_DELAY_TEST_TIMEOUT_SECONDS,
+            webDavServerUrl = "",
+            webDavUsername = "",
+            webDavPassword = "",
+            webDavAutoBackup = false,
+            webDavLastBackupMs = 0L,
         )
     }
 
@@ -63,15 +87,22 @@ object AppStateStore {
 
     fun loadWithStartupCleanup(context: Context): LoadedAppState {
         return synchronized(stateLock) {
+            // getSharedPreferences never returns null on a real device, but a
+            // torn-down test context can: bail to defaults instead of NPEing.
             val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                ?: return@synchronized LoadedAppState(defaults())
             val raw = prefs.getString(STATE_KEY, null)
             if (raw == null) {
                 // A fresh install already has the current defaults: the one-time
                 // migration must not undo what this user changes later.
-                prefs.edit()
-                    .putBoolean(RuleSourceManager.DIRECT_DEFAULTS_MIGRATION, true)
-                    .putBoolean(REGION_DEFAULT_MIGRATION, true)
-                    .apply()
+                // NOTE: never chain putX().apply() — a null-returning Editor
+                // (e.g. the Paparazzi/Robolectric mock) NPEs on the second call.
+                // Write through a named editor and discard putX() results.
+                val editor = prefs.edit()
+                editor.putBoolean(RuleSourceManager.DIRECT_DEFAULTS_MIGRATION, true)
+                editor.putBoolean(REGION_DEFAULT_MIGRATION, true)
+                editor.putBoolean(DAILY_AUTO_UPDATE_MIGRATION, true)
+                editor.apply()
                 return@synchronized LoadedAppState(defaults())
             }
             val parsed = runCatching {
@@ -80,17 +111,29 @@ object AppStateStore {
                 // Starting over must not silently destroy the user's nodes:
                 // keep the unreadable copy so it can be recovered.
                 android.util.Log.e("AppStateStore", "Saved state is unreadable; starting from defaults", error)
-                prefs.edit().putString(UNREADABLE_STATE_BACKUP_KEY, raw).apply()
+                val backupEditor = prefs.edit()
+                backupEditor.putString(UNREADABLE_STATE_BACKUP_KEY, raw)
+                backupEditor.apply()
                 defaults()
             }
             var normalized = parsed.normalized()
             if (!prefs.getBoolean(RuleSourceManager.DIRECT_DEFAULTS_MIGRATION, false)) {
                 normalized = normalized.copy(ruleSources = RuleSourceManager.enableDirectDefaults(normalized.ruleSources))
-                prefs.edit().putBoolean(RuleSourceManager.DIRECT_DEFAULTS_MIGRATION, true).apply()
+                val migrationEditor = prefs.edit()
+                migrationEditor.putBoolean(RuleSourceManager.DIRECT_DEFAULTS_MIGRATION, true)
+                migrationEditor.apply()
             }
             if (!prefs.getBoolean(REGION_DEFAULT_MIGRATION, false)) {
                 normalized = migrateEnglishRegion(normalized).normalized()
-                prefs.edit().putBoolean(REGION_DEFAULT_MIGRATION, true).apply()
+                val regionEditor = prefs.edit()
+                regionEditor.putBoolean(REGION_DEFAULT_MIGRATION, true)
+                regionEditor.apply()
+            }
+            if (!prefs.getBoolean(DAILY_AUTO_UPDATE_MIGRATION, false)) {
+                normalized = migrateDailyAutoUpdate(normalized).normalized()
+                val dailyEditor = prefs.edit()
+                dailyEditor.putBoolean(DAILY_AUTO_UPDATE_MIGRATION, true)
+                dailyEditor.apply()
             }
             val newlyHiddenUnsupportedNodeCount = normalized.servers.count { normalizedNode ->
                 normalizedNode.hiddenUnsupported &&
@@ -119,6 +162,7 @@ object AppStateStore {
 
     private fun readState(context: Context): PersistedAppState {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            ?: return defaults()
         val raw = prefs.getString(STATE_KEY, null) ?: return defaults()
         return runCatching {
             parseState(JSONObject(raw)).normalized()
@@ -126,8 +170,14 @@ object AppStateStore {
     }
 
     private fun writeState(context: Context, state: PersistedAppState) {
+        // The 500ms debounced save can fire after a test session's context is
+        // torn down (getSharedPreferences then returns null). Dropping that
+        // save is correct: nothing on a real device ever takes this path.
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putString(STATE_KEY, serializeState(state.normalized()).toString()).apply()
+            ?: return
+        val editor = prefs.edit()
+        editor.putString(STATE_KEY, serializeState(state.normalized()).toString())
+        editor.apply()
     }
 
     private fun defaults(): PersistedAppState {
@@ -299,6 +349,8 @@ object AppStateStore {
             recentImports = json.optJSONArray("recentImports").toStrings(),
             protectedApps = json.optJSONArray("protectedApps").toProtectedApps(),
             selectedServerId = json.optString("selectedServerId"),
+            currentServerGroupId = json.optString("currentServerGroupId"),
+            lastRefreshAllAtMs = json.optLong("lastRefreshAllAtMs", 0L).takeIf { it > 0L },
             proxyMode = json.optString("proxyMode").toEnumOrDefault(ProxyMode.Smart),
             settings = json.optJSONObject("settings").toSettings(),
         )
@@ -345,6 +397,8 @@ object AppStateStore {
                         put("latencyTestedAtMs", server.latencyTestedAtMs)
                         put("downloadBps", server.downloadBps)
                         put("downloadTestedAtMs", server.downloadTestedAtMs)
+                        put("latencyError", server.latencyError)
+                        put("qualityHistory", server.qualityHistory.toJson())
                     })
                 }
             })
@@ -362,6 +416,7 @@ object AppStateStore {
                         put("autoUpdate", subscription.autoUpdate)
                         putOpt("sourceUrl", subscription.sourceUrl)
                         putOpt("webPageUrl", subscription.webPageUrl)
+                        putOpt("configOverrideJson", subscription.configOverrideJson.takeIf { it.isNotBlank() })
                         subscription.usage?.let { usage ->
                             put("usage", JSONObject().apply {
                                 putOpt("upload", usage.uploadBytes)
@@ -410,6 +465,8 @@ object AppStateStore {
                 }
             })
             put("selectedServerId", state.selectedServerId)
+            put("currentServerGroupId", state.currentServerGroupId)
+            put("lastRefreshAllAtMs", state.lastRefreshAllAtMs ?: 0L)
             put("proxyMode", state.proxyMode.name)
             put("settings", JSONObject().apply {
                 put("autoConnectOnLaunch", state.settings.autoConnectOnLaunch)
@@ -443,6 +500,21 @@ object AppStateStore {
                 put("fallbackDirect", state.settings.fallbackDirect)
                 put("speedTestSizeMb", state.settings.speedTestSizeMb)
                 put("speedTestServer", state.settings.speedTestServer)
+                put("delayTestUrl", state.settings.delayTestUrl)
+                put("delayTestTimeoutSeconds", state.settings.delayTestTimeoutSeconds)
+                put("monitorIntervalMinutes", state.settings.monitorIntervalMinutes)
+                put("keepTopEnabled", state.settings.keepTopEnabled)
+                put("keepTopCount", state.settings.keepTopCount)
+                put("loadBalanceStrategy", state.settings.loadBalanceStrategy.name)
+                put("hideTimeoutProxies", state.settings.hideTimeoutProxies)
+                put("customConfigEnabled", state.settings.customConfigEnabled)
+                put("customConfigText", state.settings.customConfigText)
+                put("webDavServerUrl", state.settings.webDavServerUrl)
+                put("webDavUsername", state.settings.webDavUsername)
+                put("webDavPassword", state.settings.webDavPassword)
+                put("webDavAutoBackup", state.settings.webDavAutoBackup)
+                put("webDavLastBackupMs", state.settings.webDavLastBackupMs)
+                put("developerMode", state.settings.developerMode)
                 put("autoSelect", state.settings.autoSelect.toJson())
                 put("streamingSelections", JSONArray().apply {
                     state.settings.streamingSelections.forEach { selection ->
@@ -498,17 +570,71 @@ object AppStateStore {
                 .takeIf { it in SpeedTestSizeOptionsMb } ?: defaults.speedTestSizeMb,
             speedTestServer = optString("speedTestServer", defaults.speedTestServer)
                 .takeIf { SpeedTestServers.isPreset(it) || SpeedTestServers.isValidCustomUrl(it) } ?: defaults.speedTestServer,
+            delayTestUrl = optString("delayTestUrl", defaults.delayTestUrl)
+                .takeIf { SpeedTestServers.isValidCustomUrl(it) } ?: defaults.delayTestUrl,
+            delayTestTimeoutSeconds = optInt("delayTestTimeoutSeconds", defaults.delayTestTimeoutSeconds)
+                .takeIf { it in 1..15 } ?: defaults.delayTestTimeoutSeconds,
+            monitorIntervalMinutes = optInt("monitorIntervalMinutes", defaults.monitorIntervalMinutes)
+                .takeIf { it in 1..60 } ?: defaults.monitorIntervalMinutes,
+            keepTopEnabled = optBoolean("keepTopEnabled", defaults.keepTopEnabled),
+            keepTopCount = optInt("keepTopCount", defaults.keepTopCount)
+                .takeIf { it in 1..10 } ?: defaults.keepTopCount,
+            loadBalanceStrategy = optString("loadBalanceStrategy").toEnumOrDefault(defaults.loadBalanceStrategy),
+            hideTimeoutProxies = optBoolean("hideTimeoutProxies", defaults.hideTimeoutProxies),
+            customConfigEnabled = optBoolean("customConfigEnabled", defaults.customConfigEnabled),
+            customConfigText = optString("customConfigText", defaults.customConfigText),
+            webDavServerUrl = optString("webDavServerUrl", defaults.webDavServerUrl),
+            webDavUsername = optString("webDavUsername", defaults.webDavUsername),
+            webDavPassword = optString("webDavPassword", defaults.webDavPassword),
+            webDavAutoBackup = optBoolean("webDavAutoBackup", defaults.webDavAutoBackup),
+            webDavLastBackupMs = optLong("webDavLastBackupMs", defaults.webDavLastBackupMs),
+            developerMode = optBoolean("developerMode", defaults.developerMode),
             autoSelect = AutoSelectSettings.fromJson(optJSONObject("autoSelect")),
         )
     }
 
-    private fun JSONArray?.toServerGroups(): List<ServerGroup> {
+    /**
+     * T1-3: parses a JSON array one entry at a time, skipping entries that
+     * are unreadable instead of failing the whole list. Before this, a
+     * single entry missing its id threw out of the List builder, which the
+     * single runCatching in loadWithStartupCleanup turned into "discard
+     * the entire saved state to defaults" — one bad node cost the user
+     * every node, subscription, rule and setting. An entry is only skipped
+     * when it is not an object or has no usable id; every other field
+     * falls back to its opt default, so identifiable entries survive even
+     * when a newer field is missing. [logSkip] is test-safe: android.util
+     * .Log throws "Stub!" under plain JVM unit tests.
+     */
+    private fun logSkip(kind: String, index: Int, reason: String) {
+        runCatching {
+            android.util.Log.w("AppStateStore", "Skipping $kind at index $index: $reason")
+        }
+    }
+
+    private inline fun <T> JSONArray?.parseEntries(kind: String, crossinline build: (item: JSONObject, id: String) -> T): List<T> {
         if (this == null) return emptyList()
-        return List(length()) { index ->
-            val item = getJSONObject(index)
+        return (0 until length()).mapNotNull { index ->
+            val item = optJSONObject(index)
+            if (item == null) {
+                logSkip(kind, index, "not an object")
+                return@mapNotNull null
+            }
+            val id = item.optString("id")
+            if (id.isBlank()) {
+                logSkip(kind, index, "missing id")
+                return@mapNotNull null
+            }
+            runCatching { build(item, id) }.onFailure { error ->
+                logSkip(kind, index, "unreadable (${error.message})")
+            }.getOrNull()
+        }
+    }
+
+    private fun JSONArray?.toServerGroups(): List<ServerGroup> {
+        return parseEntries("server group") { item, id ->
             ServerGroup(
-                id = item.getString("id"),
-                name = item.getString("name"),
+                id = id,
+                name = item.optString("name"),
                 type = item.optString("type").toEnumOrDefault(ServerGroupType.Local),
                 sourceUrl = item.optNullableString("sourceUrl"),
                 updatedAt = item.optString("updatedAt", "刚刚"),
@@ -517,15 +643,13 @@ object AppStateStore {
     }
 
     private fun JSONArray?.toServerNodes(): List<ServerNode> {
-        if (this == null) return emptyList()
-        return List(length()) { index ->
-            val item = getJSONObject(index)
+        return parseEntries("server node") { item, id ->
             ServerNode(
-                id = item.getString("id"),
-                groupId = item.getString("groupId"),
-                name = item.getString("name"),
-                code = item.getString("code"),
-                subscription = item.getString("subscription"),
+                id = id,
+                groupId = item.optString("groupId"),
+                name = item.optString("name"),
+                code = item.optString("code"),
+                subscription = item.optString("subscription"),
                 region = item.optString("region", "未知"),
                 latencyMs = item.optInt("latencyMs", 0),
                 protocol = item.optString("protocol", "vless"),
@@ -546,17 +670,19 @@ object AppStateStore {
                 latencyTestedAtMs = item.optLong("latencyTestedAtMs", 0L),
                 downloadBps = item.optLong("downloadBps", 0L),
                 downloadTestedAtMs = item.optLong("downloadTestedAtMs", 0L),
+                // Missing on saves from before F3: no failure recorded yet.
+                latencyError = item.optString("latencyError", "").takeIf { it.isNotBlank() },
+                // Missing on saves from before scoring: nothing learned yet.
+                qualityHistory = NodeQualityHistory.fromJson(item.optJSONArray("qualityHistory")),
             )
         }
     }
 
     private fun JSONArray?.toSubscriptions(): List<SubscriptionItem> {
-        if (this == null) return emptyList()
-        return List(length()) { index ->
-            val item = getJSONObject(index)
+        return parseEntries("subscription") { item, id ->
             SubscriptionItem(
-                id = item.getString("id"),
-                name = item.getString("name"),
+                id = id,
+                name = item.optString("name"),
                 type = item.optString("type", "订阅"),
                 nodes = item.optInt("nodes", 0),
                 updatedAt = item.optString("updatedAt", "刚刚"),
@@ -570,17 +696,17 @@ object AppStateStore {
                     SubscriptionUsage(field("upload"), field("download"), field("total"), field("expire"))
                 },
                 webPageUrl = item.optNullableString("webPageUrl"),
+                // Missing on saves from before a3: no override.
+                configOverrideJson = item.optString("configOverrideJson", ""),
             )
         }
     }
 
     private fun JSONArray?.toProtectedApps(): List<ProtectedApp> {
-        if (this == null) return emptyList()
-        return List(length()) { index ->
-            val item = getJSONObject(index)
+        return parseEntries("protected app") { item, id ->
             ProtectedApp(
-                id = item.getString("id"),
-                name = item.getString("name"),
+                id = id,
+                name = item.optString("name"),
                 category = item.optString("category", ""),
                 enabled = item.optBoolean("enabled", false),
                 serverId = item.optString("serverId", ""),
@@ -589,11 +715,9 @@ object AppStateStore {
     }
 
     private fun JSONArray?.toRuleSources(): List<RuleSourceItem> {
-        if (this == null) return emptyList()
-        return List(length()) { index ->
-            val item = getJSONObject(index)
+        return parseEntries("rule source") { item, id ->
             RuleSourceItem(
-                id = item.getString("id"),
+                id = id,
                 name = item.optString("name", "规则源"),
                 url = item.optString("url", ""),
                 type = item.optString("type").toEnumOrDefault(RuleSourceType.Auto),
@@ -620,8 +744,13 @@ object AppStateStore {
 
     private fun JSONArray?.toStreamingSelections(): List<StreamingRouteSelection> {
         if (this == null) return emptyList()
-        return List(length()) { index ->
-            val item = getJSONObject(index)
+        // T1-3 (same class): getJSONObject throws on a non-object entry,
+        // which used to discard the whole saved state.
+        return (0 until length()).mapNotNull { index ->
+            val item = optJSONObject(index) ?: run {
+                logSkip("streaming selection", index, "not an object")
+                return@mapNotNull null
+            }
             StreamingRouteSelection(
                 serviceId = item.optString("serviceId", ""),
                 serverId = item.optString("serverId", ""),

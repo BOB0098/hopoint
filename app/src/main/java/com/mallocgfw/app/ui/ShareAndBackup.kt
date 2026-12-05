@@ -15,10 +15,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudDownload
@@ -85,7 +85,7 @@ internal fun NodeShareDialog(server: ServerNode, onDismiss: () -> Unit) {
         val qrMatrix = remember(shared.text) { qrMatrixOf(shared.text) }
         if (qrMatrix != null) {
             QrImage(qrMatrix)
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(Spacing.ContentPadding))
         }
         Text(
             text = when (shared.kind) {
@@ -109,7 +109,7 @@ internal fun NodeShareDialog(server: ServerNode, onDismiss: () -> Unit) {
             fontSize = TypeScale.Meta,
             lineHeight = TypeScale.MetaLine,
         )
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(Spacing.Medium))
         Text(
             text = shared.text,
             color = TextSecondary,
@@ -119,12 +119,12 @@ internal fun NodeShareDialog(server: ServerNode, onDismiss: () -> Unit) {
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(Radius.MediumShape)
                 .background(SurfaceLow)
-                .padding(10.dp),
+                .padding(Spacing.ContentPadding),
         )
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Spacer(modifier = Modifier.height(Spacing.ContentPadding))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
             CompactOutlinedActionButton(
                 text = uiText("复制", "Copy", "Копировать"),
                 onClick = { copySensitiveText(context, shared.text) },
@@ -164,7 +164,7 @@ internal fun SubscriptionLinkDialog(name: String, url: String, onDismiss: () -> 
     ) {
         if (qrMatrix != null) {
             QrImage(qrMatrix)
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(Spacing.Medium))
             Text(
                 text = uiText("用其他设备上的客户端扫码即可导入。", "Scan it with a client on another device to import.", "Отсканируйте клиентом на другом устройстве, чтобы импортировать."),
                 color = TextSecondary,
@@ -173,7 +173,21 @@ internal fun SubscriptionLinkDialog(name: String, url: String, onDismiss: () -> 
                 modifier = Modifier.fillMaxWidth(),
                 textAlign = TextAlign.Center,
             )
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(Spacing.ContentPadding))
+        } else {
+            // FlClash showQrCode shows qrcodeTooLongTip when the data does
+            // not fit; the node-share dialog already says the same thing
+            // ("内容较长，不生成二维码。") — the link dialog silently
+            // dropped the QR before, with no explanation.
+            Text(
+                text = uiText("链接较长，不生成二维码，可复制或发送。", "The link is too long for a QR code — copy or send it instead.", "Ссылка слишком длинна для QR-кода — скопируйте или отправьте её."),
+                color = TextSecondary,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(Spacing.ContentPadding))
         }
         SelectionContainer {
             Text(
@@ -183,13 +197,13 @@ internal fun SubscriptionLinkDialog(name: String, url: String, onDismiss: () -> 
                 lineHeight = TypeScale.MetaLine,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(Radius.MediumShape)
                     .background(SurfaceLow)
-                    .padding(12.dp),
+                    .padding(Spacing.ContentPadding),
             )
         }
-        Spacer(modifier = Modifier.height(12.dp))
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Spacer(modifier = Modifier.height(Spacing.ContentPadding))
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
             CompactOutlinedActionButton(
                 text = uiText("复制", "Copy", "Копировать"),
                 onClick = { copySensitiveText(context, url) },
@@ -216,10 +230,15 @@ private fun qrMatrixOf(text: String): BitMatrix? =
 @Composable
 private fun QrImage(matrix: BitMatrix) {
     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        // QR stays pure black on white: scanners need the contrast, and
+        // the white margin is the required quiet zone (L2 / 2.30). No
+        // QrCodeLight/QrCodeDark token exists yet — see the batch log.
         Canvas(
             modifier = Modifier
-                .size(220.dp)
-                .clip(RoundedCornerShape(12.dp))
+                .fillMaxWidth(0.62f)
+                .aspectRatio(1f)
+                .sizeIn(maxWidth = 220.dp)
+                .clip(Radius.MediumShape)
                 .background(Color.White),
         ) {
             val cell = size.minDimension / matrix.width

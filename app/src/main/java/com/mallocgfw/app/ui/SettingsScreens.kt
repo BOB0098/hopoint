@@ -1,6 +1,13 @@
 package com.mallocgfw.app.ui
 
+import android.annotation.SuppressLint
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.graphics.drawable.Icon
+import android.net.Uri
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -19,8 +26,10 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -29,15 +38,22 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.ripple
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
@@ -53,13 +69,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.mallocgfw.app.model.AppDnsMode
+import kotlin.math.roundToInt
 import com.mallocgfw.app.model.AppLanguage
 import com.mallocgfw.app.model.AppLogLevel
 import com.mallocgfw.app.model.AppSettings
+import com.mallocgfw.app.model.AutoRegionMode
 import com.mallocgfw.app.model.ConnectionStatus
 import com.mallocgfw.app.model.DiagnosticStep
 import com.mallocgfw.app.model.ImportParser
@@ -79,12 +98,24 @@ import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.Primary
 import com.mallocgfw.app.ui.theme.Secondary
 import com.mallocgfw.app.ui.theme.Success
+import com.mallocgfw.app.ui.theme.SurfaceHigh
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
 import com.mallocgfw.app.xray.XrayCoreStatus
 
 private const val PER_APP_TAB_INSTALLED = "__installed__"
 private const val PER_APP_TAB_ALL = "__all__"
+
+/**
+ * FlClash grouped-list row container (FLCLASH-SETTINGS.md §6): rows sit
+ * flush inside the 28dp-corner container with hairline dividers between
+ * them — no 16dp vertical dead space at the top/bottom of the group.
+ * Text-content groups (licences, release notes) keep the default 16dp.
+ */
+internal val SettingsRowGroupPadding = PaddingValues(horizontal = Spacing.XLarge, vertical = 0.dp)
+
+/** Tabular figures for live-changing values (better-typography). */
+private val tabularNums = TextStyle(fontFeatureSettings = "tnum")
 
 private fun installedPackageIds(context: android.content.Context, apps: List<ProtectedApp>): Set<String> =
     apps.mapNotNull { app ->
@@ -121,7 +152,10 @@ internal fun PerAppScreen(
     val language = LocalAppLanguage.current
     val context = LocalContext.current
     // Which presets are on this phone (visible through <queries> in the manifest).
-    var installedIds by remember { mutableStateOf(installedPackageIds(context, apps)) }
+    // Keyed on the app list (scan 3.34): a fresh list recomputes the set
+    // instead of serving the once-computed cache. The resume effect
+    // below still refreshes it for installs while backgrounded.
+    var installedIds by remember(apps) { mutableStateOf(installedPackageIds(context, apps)) }
     LifecycleResumeEffect(apps.size) {
         installedIds = installedPackageIds(context, apps)
         onPauseOrDispose { }
@@ -166,13 +200,16 @@ internal fun PerAppScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        // Kept at 16dp, not SectionGap: this is a long app list, and 24dp
+        // between every app card would waste scroll. The section headers
+        // below carry the grouping here instead.
+        verticalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
-        item {
+        item(key = "perapp-topbar") {
             AppTopBar(title = "分应用代理", subtitle = "应用选择", onBack = onBack)
         }
         if (lockdownActive && (proxyMode == ProxyMode.PerApp || bypassMode)) {
-            item {
+            item(key = "perapp-lockdown") {
                 SurfaceCard {
                     Text(
                         text = uiText(
@@ -188,7 +225,7 @@ internal fun PerAppScreen(
             }
         }
         if (globalProxyEnabled && proxyMode == ProxyMode.PerApp) {
-            item {
+            item(key = "perapp-global-note") {
                 NoteBox(
                     text = uiText(
                         "全局代理模式下，所有应用都经过 VPN，下方的应用选择暂不生效；给应用单独指定的节点仍然有效。",
@@ -198,9 +235,9 @@ internal fun PerAppScreen(
                 )
             }
         }
-        item {
+        item(key = "perapp-mode") {
             // Two ways, at most one on: only the picked apps use the VPN, or all but the picked ones.
-            SettingsGroup(title = "模式") {
+            SettingsGroup(title = "模式", contentPadding = SettingsRowGroupPadding) {
                 SettingToggleRow(
                     title = "只代理选中的应用",
                     subtitle = "仅选中的应用进入 VPN，其余应用直接联网。",
@@ -209,7 +246,7 @@ internal fun PerAppScreen(
                         onModeChange(if (proxyMode == ProxyMode.PerApp) ProxyMode.Smart else ProxyMode.PerApp)
                     },
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                GroupDivider(startIndent = 0.dp)
                 SettingToggleRow(
                     title = "选中的应用不走 VPN",
                     subtitle = "适合银行、支付和游戏等应用：选中的应用直接联网，其余应用照常代理。全局代理下也生效。",
@@ -221,10 +258,10 @@ internal fun PerAppScreen(
         // Only while connected with changes not yet applied: otherwise the next
         // connection picks them up and there is nothing to press.
         if (applyEnabled) {
-            item { PendingApplyCard(onApply = onApplyChanges) }
+            item(key = "perapp-apply") { PendingApplyCard(onApply = onApplyChanges) }
         }
         if (bypassMode) {
-            item {
+            item(key = "perapp-search-bypass") {
                 SearchField(
                     search = search,
                     placeholder = "搜索应用名称或分类…",
@@ -233,7 +270,7 @@ internal fun PerAppScreen(
             }
             bypassAppItems(launchableApps, bypassApps, search, onToggleBypassApp)
         } else {
-        item {
+        item(key = "perapp-search") {
             Box(modifier = listModifier) {
                 SearchField(
                     search = search,
@@ -242,12 +279,12 @@ internal fun PerAppScreen(
                 )
             }
         }
-        item {
+        item(key = "perapp-tabs") {
             Row(
                 modifier = listModifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
             ) {
                 val tabs = buildList {
                     if (installedIds.isNotEmpty()) add(PER_APP_TAB_INSTALLED to installedIds.size)
@@ -265,19 +302,21 @@ internal fun PerAppScreen(
                     }
                     ChoiceChip(text = "$label $count", selected = tab == id && normalizedSearch.isBlank(), onClick = { tab = id })
                 }
+                // Trailing peek (scan 3.41): the last tab can run past the edge.
+                Spacer(Modifier.width(Spacing.XLarge))
             }
         }
-        item {
+        item(key = "perapp-hint") {
             Row(
                 modifier = listModifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(Radius.MediumShape)
                     .background(Primary.copy(alpha = 0.10f))
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = Spacing.Large, vertical = Spacing.Large),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
             ) {
-                Icon(Icons.Rounded.TouchApp, contentDescription = null, tint = Primary, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.TouchApp, contentDescription = null, tint = Primary, modifier = Modifier.size(IconSize.Standard))
                 Text(
                     text = uiText(
                         "点应用可单独选择节点；右侧开关决定是否代理。",
@@ -299,14 +338,28 @@ internal fun PerAppScreen(
             item(key = "header_$category") {
                 val allOn = sectionApps.all { it.enabled }
                 Row(
-                    modifier = listModifier.fillMaxWidth().padding(top = 4.dp),
+                    modifier = listModifier.fillMaxWidth().padding(top = Spacing.XSmall),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
                         text = "${uiText(category)} · ${sectionApps.count { it.enabled }}/${sectionApps.size}",
                         color = TextSecondary,
+                        // 13sp SemiBold (was the ~16sp default): section
+                        // headers now sit a clear step below the 16sp app
+                        // names (better-typography "Heading sizes
+                        // descend"). Tabular digits keep the "n/m" count
+                        // from shifting; weight + ellipsis keep a long
+                        // category name from pushing the action off at
+                        // 320dp (adaptive "Hold structure until it
+                        // breaks").
+                        fontSize = TypeScale.Meta,
+                        lineHeight = TypeScale.MetaLine,
                         fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                        style = tabularNums,
                     )
                     TextAction(
                         text = if (allOn) "全部关闭" else "全部开启",
@@ -314,7 +367,7 @@ internal fun PerAppScreen(
                     )
                 }
             }
-            items(sectionApps, key = { it.id }) { app ->
+            items(sectionApps, key = { it.id }, contentType = { "app" }) { app ->
                 val installed = app.id in installedIds
                 val route = when {
                     !app.enabled -> uiText("不代理", "Not proxied", "Без прокси")
@@ -331,24 +384,35 @@ internal fun PerAppScreen(
                         Row(
                             modifier = Modifier.weight(1f),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
                         ) {
                             GlassBadge(
                                 icon = Icons.Rounded.Apps,
                                 modifier = Modifier.size(44.dp),
-                                innerPadding = 10.dp,
+                                // Glyph 22dp (IconSize.Standard) in the
+                                // 44dp badge (was 12dp): the icon now fills
+                                // half its badge instead of looking lost in
+                                // it (better-ui icon sizing / optical
+                                // alignment).
+                                innerPadding = IconSize.Standard,
                             )
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(Spacing.XSmall)) {
                                 Text(
                                     text = app.name,
                                     fontSize = TypeScale.ListTitle,
                                     lineHeight = TypeScale.ListTitleLine,
                                     fontWeight = FontWeight.Bold,
                                     color = if (installed) TextPrimary else TextSecondary,
+                                    // One line, ellipsized (was unbounded):
+                                    // a long app name wraps and stretches
+                                    // the row instead of clipping the
+                                    // toggle at 320dp.
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
                                 ) {
                                     Text(
                                         text = if (installed) uiText("已安装") else uiText("未安装"),
@@ -363,7 +427,7 @@ internal fun PerAppScreen(
                                             .weight(1f, fill = false)
                                             .clip(CircleShape)
                                             .background(if (app.enabled) Primary.copy(alpha = 0.14f) else ControlSurfaceStrongColor)
-                                            .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                                            .padding(start = Spacing.Large, end = Spacing.XSmall, top = Spacing.XSmall, bottom = Spacing.XSmall),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
@@ -378,9 +442,9 @@ internal fun PerAppScreen(
                                         )
                                         Icon(
                                             Icons.Rounded.ChevronRight,
-                                            contentDescription = null,
+                                            contentDescription = uiText("选择节点", "Choose a node", "Выбрать узел"),
                                             tint = if (app.enabled) Primary else TextSecondary,
-                                            modifier = Modifier.size(16.dp),
+                                            modifier = Modifier.size(IconSize.Small),
                                         )
                                     }
                                 }
@@ -392,7 +456,7 @@ internal fun PerAppScreen(
             }
         }
         if (filteredApps.isEmpty()) {
-            item {
+            item(key = "perapp-empty") {
                 NoteBox(text = "没有匹配到应用。")
             }
         }
@@ -416,15 +480,15 @@ internal fun DiagnosticsScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
-        item {
+        item(key = "diag-topbar") {
             AppTopBar(title = "系统诊断", subtitle = "故障分析", onBack = onBack)
         }
-        items(steps, key = { it.key }) { step ->
+        items(steps, key = { it.key }, contentType = { "diagnostic-step" }) { step ->
             DiagnosticCard(step = step)
         }
-        item {
+        item(key = "diag-actions") {
             ButtonRow(
                 primaryText = "重新测试",
                 onPrimary = onRerun,
@@ -434,7 +498,7 @@ internal fun DiagnosticsScreen(
                 onTertiary = onCopySummary,
             )
         }
-        item {
+        item(key = "diag-note") {
             NoteBox(
                 text = connectionStatus.diagnosticsSummary(),
             )
@@ -445,69 +509,345 @@ internal fun DiagnosticsScreen(
 @Composable
 internal fun SettingsScreen(
     padding: PaddingValues,
-    settings: AppSettings,
-    coreVersion: String?,
-    coreAbi: String?,
-    coreStatus: XrayCoreStatus,
-    systemVersion: String,
-    appVersion: String,
-    syncInFlight: Boolean,
-    message: String?,
     onBack: () -> Unit,
-    onAutoConnectChange: (Boolean) -> Unit,
-    onAutoReconnectChange: (Boolean) -> Unit,
-    onLanguageChange: (AppLanguage) -> Unit,
-    onHeartbeatIntervalChange: (Int) -> Unit,
-    onVpnMtuChange: (Int) -> Unit,
-    onProxyQuicChange: (Boolean) -> Unit,
-    onDailyAutoUpdateChange: (Boolean) -> Unit,
-    onUpdateNotificationsChange: (Boolean) -> Unit,
-    onSubscriptionRemindersChange: (Boolean) -> Unit,
-    updateBadge: Boolean = false,
-    onSyncNow: () -> Unit,
-    onDnsChange: (AppDnsMode, String) -> Unit,
-    onLogLevelChange: (AppLogLevel) -> Unit,
-    onAddQuickSettingsTile: () -> Unit,
-    onViewLogs: () -> Unit,
-    onOpenAbout: () -> Unit,
-    onOpenMcp: () -> Unit,
-    onOpenWifiRules: () -> Unit = {},
-    onOpenSystemVpnSettings: () -> Unit = {},
+    onOpenGeneral: () -> Unit,
+    onOpenAdvanced: () -> Unit,
+    onViewLogs: () -> Unit = {},
+    onOpenRequestLog: () -> Unit = {},
+    /** G3: full-backup export / restore, the same callbacks Advanced's backup group uses (second entry to the same capability). */
     onExportBackup: () -> Unit = {},
     onImportBackup: () -> Unit = {},
-    onSpeedTestOptionsChange: (Int, String) -> Unit = { _, _ -> },
-    /** The pre-1.0 app's version when it is still installed; null hides the offer. */
-    legacyVersion: String? = null,
-    onOpenLegacyMigration: () -> Unit = {},
+    /** G3: settings reset (StateOps.resetSettings); the coordinator wires it with the running-VPN guard. */
+    onResetSettings: () -> Unit = {},
 ) {
-    var showAlwaysOnDialog by remember { mutableStateOf(false) }
-    var showSpeedTestDialog by remember { mutableStateOf(false) }
-    var showExportDialog by remember { mutableStateOf(false) }
-    var showDnsDialog by remember { mutableStateOf(false) }
-    var showLogLevelDialog by remember { mutableStateOf(false) }
-    var showLanguageDialog by remember { mutableStateOf(false) }
-    var showHeartbeatDialog by remember { mutableStateOf(false) }
-    var showMtuDialog by remember { mutableStateOf(false) }
-    var showQuickTileDialog by remember { mutableStateOf(false) }
-
+    var showResetConfirm by rememberSaveable { mutableStateOf(false) }
+    // Two doors only (FlClash-style, research §3.2 / §7 item 3): the landing
+    // shows 通用 and 高级 plus one plain-language line each. The one
+    // exception is Logs (b5, FlClash navigation.dart:51 puts Logs in the
+    // nav "more" menu instead of burying it in settings): the two log
+    // rows moved up here from Settings → 高级 → 诊断, so a user chasing
+    // "打不开" reaches them in two taps from the tab bar. No subtitle —
+    // the old "偏好与高级" (research §7 item 10) is gone, and no row here
+    // points at a deleted setting.
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
-        item {
-            AppTopBar(title = uiText("设置"), subtitle = uiText("偏好与高级"), onBack = onBack)
+        item(key = "settings-topbar") {
+            AppTopBar(title = uiText("设置"), onBack = onBack)
+        }
+        item(key = "settings-doors") {
+            // One section mechanism, same as General/Advanced: untitled
+            // group (FlClash Tools' first group has no header), two
+            // navigation rows — the only rows in Settings that carry
+            // leading icons, because they navigate to sub-pages
+            // (FLCLASH-SETTINGS.md §7.3). The divider starts at the title
+            // edge, past the icon badge.
+            SettingsGroup(title = null, contentPadding = PaddingValues(0.dp)) {
+                ListRow(
+                    title = uiText("通用", "General", "Общие"),
+                    subtitle = uiText("语言、深色模式、关于", "Language, theme, about", "Язык, тема, о приложении"),
+                    icon = Icons.Rounded.Tune,
+                    onClick = onOpenGeneral,
+                )
+                GroupDivider(startIndent = ListRowIconTitleIndent)
+                ListRow(
+                    title = uiText("高级", "Advanced", "Расширенные"),
+                    subtitle = uiText("网络、路由、分应用代理", "Network, routing, per-app proxy", "Сеть, маршрутизация, прокси по приложениям"),
+                    icon = Icons.Rounded.Build,
+                    onClick = onOpenAdvanced,
+                )
+            }
+        }
+        item(key = "settings-logs") {
+            // Moved up from 高级 → 诊断 (b5): the log viewer and the
+            // request log are the first thing a user needs when a site
+            // won't open, so they live one tap from the tab bar. The
+            // Advanced 诊断 group keeps 系统诊断 / VPN 权限 / 核心资产;
+            // the two log rows live in exactly one place, here.
+            SettingsGroup(title = uiText("日志", "Logs", "Журналы"), contentPadding = SettingsRowGroupPadding) {
+                SettingActionRow(
+                    title = uiText("查看日志", "View logs", "Просмотр журналов"),
+                    subtitle = uiText("本机保存的运行日志。", "Logs saved on this phone.", "Журналы, сохранённые на телефоне."),
+                    actionText = uiText("查看", "Open", "Открыть"),
+                    onAction = onViewLogs,
+                )
+                GroupDivider(startIndent = 0.dp)
+                SettingActionRow(
+                    title = uiText("请求日志", "Request log", "Журнал запросов"),
+                    subtitle = uiText("每次请求的去向与出口。", "Where each request went, and via which outbound.", "Куда ушёл каждый запрос и через какой выход."),
+                    actionText = uiText("查看", "Open", "Открыть"),
+                    onAction = onOpenRequestLog,
+                )
+            }
+        }
+        item(key = "settings-data") {
+            // G3 (Hiddify settings_page.dart:146-173): import / export /
+            // reset at the root, not buried in Advanced. Import/export
+            // reuse the full-backup capability (same callbacks as the
+            // Advanced backup group — a second entry, not a second
+            // implementation). Reset restores settings defaults only.
+            SettingsGroup(title = uiText("导入 / 导出 / 重置", "Import / export / reset", "Импорт / экспорт / сброс"), contentPadding = SettingsRowGroupPadding) {
+                SettingDualActionRow(
+                    title = uiText("配置备份", "Settings backup", "Копия настроек"),
+                    subtitle = uiText(
+                        "把节点、订阅、规则和设置导出成文件，或从文件恢复。",
+                        "Export nodes, subscriptions, rules and settings to a file, or restore from one.",
+                        "Экспорт узлов, подписок, правил и настроек в файл или восстановление из файла.",
+                    ),
+                    primaryActionText = uiText("导出", "Export", "Экспорт"),
+                    onPrimaryAction = onExportBackup,
+                    secondaryActionText = uiText("恢复", "Restore", "Восстановить"),
+                    onSecondaryAction = onImportBackup,
+                )
+                GroupDivider(startIndent = 0.dp)
+                SettingActionRow(
+                    title = uiText("重置设置", "Reset settings", "Сбросить настройки"),
+                    subtitle = uiText("把所有设置恢复成默认值；订阅、节点和规则都不动。", "Restores all settings to their defaults; subscriptions, nodes and rules are untouched.", "Возвращает все настройки к значениям по умолчанию; подписки, узлы и правила не трогаются."),
+                    actionText = uiText("重置", "Reset", "Сбросить"),
+                    onAction = { showResetConfirm = true },
+                )
+            }
+        }
+    }
+
+    if (showResetConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetConfirm = false },
+            title = { Text(uiText("重置设置？", "Reset settings?", "Сбросить настройки?")) },
+            text = {
+                Text(
+                    uiText(
+                        "所有设置恢复成默认值，订阅、节点和规则都不动。这个操作不能撤销。\n\n将被清除的内容包括：Tailscale 密钥、WebDAV 服务器账号和密码（自动备份随之关闭）、以及手写自定义配置文本——这些都没有备份，清除后无法恢复。",
+                        "All settings go back to their defaults. Subscriptions, nodes and rules are untouched. This can't be undone.\n\nThis also clears your Tailscale key, WebDAV server account and password (automatic backup stops with it), and hand-written custom config text — none of these are backed up, and they can't be recovered after clearing.",
+                        "Все настройки вернутся к значениям по умолчанию. Подписки, узлы и правила не трогаются. Отменить нельзя.\n\nПри этом будут удалены ключ Tailscale, учётная запись и пароль сервера WebDAV (автобэкап тоже отключится) и ручная пользовательская конфигурация — их резервной копии нет, восстановить не получится.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showResetConfirm = false
+                        onResetSettings()
+                    },
+                ) {
+                    Text(uiText("重置", "Reset", "Сбросить"), color = Error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetConfirm = false }) {
+                    Text(uiText("取消", "Cancel", "Отмена"))
+                }
+            },
+        )
+    }
+}
+
+/** Host part of a delay-test URL for the settings subtitle; falls back to the raw value when it doesn't parse. */
+private fun delayTestHost(url: String): String =
+    runCatching { java.net.URI(url.trim()).host }.getOrNull().orEmpty().ifBlank { url }
+
+/** G4: whether Android currently ignores battery optimizations for this app — the same value WifiRulesScreen.kt:269 reads. */
+private fun isBatteryUnrestricted(context: Context): Boolean =
+    runCatching {
+        (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .isIgnoringBatteryOptimizations(context.packageName)
+    }.getOrDefault(false)
+
+/** G4: opens the system battery-optimization page for this app (same target as WifiRulesScreen's requestUnrestrictedBattery). */
+@SuppressLint("BatteryLife")
+private fun requestUnrestrictedBattery(context: Context) {
+    val direct = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${context.packageName}"))
+    if (!openSystemSettings(context, direct)) openSystemSettings(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+}
+
+/** G4: start a system settings page from the UI context (mirrors WifiRulesScreen.openSettings). */
+private fun openSystemSettings(context: Context, intent: Intent): Boolean = runCatching {
+    val activity = context.findActivity()
+    if (activity != null) activity.startActivity(intent) else context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+}.isSuccess
+
+/** G4: the UI's context can be a wrapper (the app's language), not the activity itself. */
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is android.content.ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
+/** Outbound-mode labels (same product words as the Home quick-settings sheet's picker). */
+@Composable
+private fun proxyModeTitle(mode: ProxyMode): String = when (mode) {
+    ProxyMode.Smart -> uiText("智能分流", "Smart routing", "Умная маршрутизация")
+    ProxyMode.Global -> uiText("全局代理", "Global proxy", "Глобальный прокси")
+    ProxyMode.PerApp -> uiText("分应用代理", "Per-app proxy", "Прокси по приложениям")
+}
+
+@Composable
+private fun proxyModeDescription(mode: ProxyMode): String = when (mode) {
+    ProxyMode.Smart -> uiText("按规则自动分流", "Routes by rules automatically", "Маршрутизация по правилам автоматически")
+    ProxyMode.Global -> uiText("所有流量都走代理", "All traffic goes through the proxy", "Весь трафик идёт через прокси")
+    ProxyMode.PerApp -> uiText("只代理选中的应用", "Only the picked apps use the proxy", "Только выбранные приложения используют прокси")
+}
+
+/** Outbound-mode picker (settings reorg): the same three modes as the Home quick-settings sheet, picking one applies it at once. */
+@Composable
+private fun ProxyModeDialog(
+    selected: ProxyMode,
+    onDismiss: () -> Unit,
+    onSelect: (ProxyMode) -> Unit,
+) {
+    ChoiceDialogFrame(
+        icon = Icons.Rounded.Tune,
+        title = uiText("出站模式", "Outbound mode", "Исходящий режим"),
+        subtitle = uiText("流量怎么走代理。", "How traffic goes through the proxy.", "Как трафик идёт через прокси."),
+        note = null,
+        // Tapping a card applies it at once (like the quick-settings
+        // sheet's picker); the only button closes the dialog.
+        canSave = true,
+        onDismiss = onDismiss,
+        onSave = onDismiss,
+        saveText = uiText("完成", "Done", "Готово"),
+        dismissText = null,
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.Medium)) {
+            ChoiceOptionCard(
+                icon = Icons.Rounded.Tune,
+                title = proxyModeTitle(ProxyMode.Smart),
+                subtitle = proxyModeDescription(ProxyMode.Smart),
+                selected = selected == ProxyMode.Smart,
+                onClick = { onSelect(ProxyMode.Smart) },
+            )
+            ChoiceOptionCard(
+                icon = Icons.Rounded.Public,
+                title = proxyModeTitle(ProxyMode.Global),
+                subtitle = proxyModeDescription(ProxyMode.Global),
+                selected = selected == ProxyMode.Global,
+                onClick = { onSelect(ProxyMode.Global) },
+            )
+            ChoiceOptionCard(
+                icon = Icons.Rounded.Apps,
+                title = proxyModeTitle(ProxyMode.PerApp),
+                subtitle = proxyModeDescription(ProxyMode.PerApp),
+                selected = selected == ProxyMode.PerApp,
+                onClick = { onSelect(ProxyMode.PerApp) },
+            )
+        }
+    }
+}
+
+@Composable
+internal fun GeneralSettingsScreen(
+    padding: PaddingValues,
+    settings: AppSettings,
+    lightThemeEnabled: Boolean,
+    appVersion: String,
+    updateBadge: Boolean = false,
+    message: String?,
+    onBack: () -> Unit,
+    onLanguageChange: (AppLanguage) -> Unit,
+    onToggleTheme: () -> Unit,
+    onOpenAbout: () -> Unit,
+    onOpenAutoSelect: () -> Unit = {},
+    onOpenSystemVpnSettings: () -> Unit = {},
+    onDelayTestChange: (String, Int) -> Unit = { _, _ -> },
+    /** Settings reorg: canonical home for the two auto-connect switches that used to live only in the Home quick-settings sheet (same value, two entries). */
+    onAutoReconnectChange: (Boolean) -> Unit = {},
+    onAutoConnectChange: (Boolean) -> Unit = {},
+    /** G1: opens the speed-test dialog (B track's settingsMode; the coordinator wires it at merge — this call must not depend on that parameter existing). */
+    onOpenSpeedTest: () -> Unit = {},
+    /** G5: background test interval slider (writes settings.monitorIntervalMinutes; the scheduler is E track's). */
+    onMonitorIntervalChange: (Int) -> Unit = {},
+    /**
+     * F7 anchor: when non-null, scrolls once to the item with this key
+     * (e.g. "general-speed-test"); the caller clears it via
+     * [onScrollTargetConsumed].
+     */
+    scrollToItemKey: String? = null,
+    onScrollTargetConsumed: () -> Unit = {},
+) {
+    var showAlwaysOnDialog by rememberSaveable { mutableStateOf(false) }
+    var showLanguageDialog by rememberSaveable { mutableStateOf(false) }
+    var showDelayTestDialog by rememberSaveable { mutableStateOf(false) }
+
+    // G4: battery-optimization status, refreshed whenever the page resumes
+    // (the user comes back from the system page with it changed).
+    val context = LocalContext.current
+    var batteryUnrestricted by remember { mutableStateOf(isBatteryUnrestricted(context)) }
+    LifecycleResumeEffect(Unit) {
+        batteryUnrestricted = isBatteryUnrestricted(context)
+        onPauseOrDispose { }
+    }
+
+    // Auto-select state for the nav row below (moved here from the Nodes
+    // page: it is a connection-behaviour setting, not a node-list action).
+    val autoSelectSubtitle = when {
+        !settings.autoSelect.enabled -> uiText(
+            "已关闭，手动选择节点。",
+            "Off — pick a node by hand.",
+            "Выкл. — узел выбирается вручную.",
+        )
+        settings.autoSelect.manualPaused -> uiText(
+            "已启用 · 手动选择已暂停切最优",
+            "On · manual choice paused better-switch",
+            "Вкл. · ручной выбор приостановил переход на лучший",
+        )
+        settings.autoSelect.regionMode == AutoRegionMode.Preferred && settings.autoSelect.regions.isNotEmpty() ->
+            uiText(
+                "已启用 · 优先 ${settings.autoSelect.regions.joinToString("、")}",
+                "On · prefer ${settings.autoSelect.regions.joinToString(", ")}",
+                "Вкл. · сначала ${settings.autoSelect.regions.joinToString(", ")}",
+            )
+        settings.autoSelect.regionMode == AutoRegionMode.KeepCurrent -> uiText(
+            "已启用 · 保持当前地区",
+            "On · keep the current region",
+            "Вкл. · текущий регион",
+        )
+        else -> uiText(
+            "已启用 · 全部地区",
+            "On · all regions",
+            "Вкл. · все регионы",
+        )
+    }
+
+    // F7 anchor: the list state is captured so a scroll target (e.g. the
+    // Speed test group) can be jumped to once on entry. The group sits
+    // after topbar, the optional message banner, language, theme and
+    // connection — index 4 without the banner, 5 with it. Keep in sync
+    // with the item order below.
+    val generalListState = rememberRetainedLazyListState()
+    LaunchedEffect(scrollToItemKey) {
+        if (scrollToItemKey == "general-speed-test") {
+            generalListState.scrollToItem(4 + if (!message.isNullOrBlank()) 1 else 0)
+            onScrollTargetConsumed()
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(padding),
+        state = generalListState,
+        contentPadding = screenPadding(),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
+    ) {
+        item(key = "general-topbar") {
+            AppTopBar(title = uiText("通用"), onBack = onBack)
         }
         if (!message.isNullOrBlank()) {
-            item {
+            item(key = "general-message") {
                 NoteBox(text = message)
             }
         }
-        item {
-            SettingsGroup(title = uiText("语言")) {
+        // Everyday items first, grouped by function the way FlClash's
+        // General page groups its rows (FLCLASH-SETTINGS.md §2): language,
+        // appearance, connection behaviour, about last. Headers name the
+        // function, not the single row inside them.
+        item(key = "general-language") {
+            SettingsGroup(title = uiText("语言"), contentPadding = SettingsRowGroupPadding) {
                 SettingActionRow(
                     title = uiText("界面语言"),
                     subtitle = if (settings.language == AppLanguage.System) {
@@ -520,22 +860,34 @@ internal fun SettingsScreen(
                 )
             }
         }
-        item {
-            SettingsGroup(title = "连接设置") {
+        item(key = "general-theme") {
+            SettingsGroup(title = uiText("外观", "Appearance", "Оформление"), contentPadding = SettingsRowGroupPadding) {
                 SettingToggleRow(
-                    title = "启动后自动连接",
-                    subtitle = "打开应用时恢复上次线路。",
-                    checked = settings.autoConnectOnLaunch,
-                    onToggle = { onAutoConnectChange(!settings.autoConnectOnLaunch) },
+                    title = uiText("深色模式", "Dark mode", "Тёмная тема"),
+                    subtitle = uiText(
+                        "没选过就跟随手机；点一下固定为深色或浅色。",
+                        "Follows the phone until you pick one; tap to pin dark or light.",
+                        "Пока не выбрано — как в телефоне; нажмите, чтобы закрепить тёмную или светлую.",
+                    ),
+                    checked = !lightThemeEnabled,
+                    onToggle = onToggleTheme,
                 )
-                Spacer(modifier = Modifier.height(12.dp))
-                SettingToggleRow(
-                    title = "断线自动重连",
-                    subtitle = "断开后重连上次节点。",
-                    checked = settings.autoReconnect,
-                    onToggle = { onAutoReconnectChange(!settings.autoReconnect) },
+            }
+        }
+        item(key = "general-connection") {
+            SettingsGroup(title = uiText("连接", "Connection", "Подключение"), contentPadding = SettingsRowGroupPadding) {
+                // Moved from the Nodes page (ServersScreen): auto-select is
+                // connection behaviour — FlClash General's Connection
+                // section (general.dart:412-417) holds the same kind of
+                // item. First in the section: it affects every connection,
+                // boot connect is set-once. A nav row with no leading icon:
+                // FlClash's General page carries no icons on any row (§7.3).
+                SettingNavRow(
+                    title = uiText("自动选择节点", "Auto-select node", "Автовыбор узла"),
+                    subtitle = autoSelectSubtitle,
+                    onClick = onOpenAutoSelect,
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                GroupDivider(startIndent = 0.dp)
                 SettingActionRow(
                     title = uiText("开机自动连接", "Connect on boot", "Подключение при загрузке"),
                     subtitle = uiText(
@@ -546,63 +898,432 @@ internal fun SettingsScreen(
                     actionText = uiText("设置", "Set up", "Настроить"),
                     onAction = { showAlwaysOnDialog = true },
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                GroupDivider(startIndent = 0.dp)
+                SettingActionRow(
+                    // a8 (FlClash general delayTestTimeout + per-group
+                    // testUrl): the delay-test probe address + timeout.
+                    // The subtitle shows the host, not the full URL — a
+                    // long URL would squeeze the row.
+                    title = uiText("延迟测速", "Latency test", "Проверка задержки"),
+                    subtitle = uiText(
+                        "测速地址 ${delayTestHost(settings.delayTestUrl)} · 超时 ${settings.delayTestTimeoutSeconds} 秒。",
+                        "Test URL ${delayTestHost(settings.delayTestUrl)} · ${settings.delayTestTimeoutSeconds}s timeout.",
+                        "Адрес проверки ${delayTestHost(settings.delayTestUrl)} · тайм-аут ${settings.delayTestTimeoutSeconds} с.",
+                    ),
+                    actionText = uiText("设置", "Set up", "Настроить"),
+                    onAction = { showDelayTestDialog = true },
+                )
+                GroupDivider(startIndent = 0.dp)
+                // Settings reorg: these two switches lived only in the
+                // Home quick-settings sheet. The sheet keeps them as
+                // shortcuts; this is their canonical home. Copy is
+                // post-2026-12-04-13:08: the trigger is boot/update only,
+                // opening the app no longer auto-connects (the sheet's
+                // "打开应用时恢复上次线路" subtitle is stale — flagged in
+                // HIDDIFY-SETTINGS-LOG.md for the coordinator, MainScreens
+                // is C-track's file).
+                SettingToggleRow(
+                    title = uiText("启动后自动连接", "Auto-connect on launch", "Автоподключение"),
+                    subtitle = uiText(
+                        "开机或更新后自动连接上次的节点。",
+                        "Connects to the last node after boot or an update.",
+                        "После загрузки или обновления подключается к последнему узлу.",
+                    ),
+                    checked = settings.autoConnectOnLaunch,
+                    onToggle = { onAutoConnectChange(!settings.autoConnectOnLaunch) },
+                )
+                GroupDivider(startIndent = 0.dp)
+                SettingToggleRow(
+                    title = uiText("断线自动重连", "Auto-reconnect", "Автопереподключение"),
+                    subtitle = uiText(
+                        "断开后重连上次节点。",
+                        "Reconnects to the last node after a drop.",
+                        "После обрыва подключается к последнему узлу.",
+                    ),
+                    checked = settings.autoReconnect,
+                    onToggle = { onAutoReconnectChange(!settings.autoReconnect) },
+                )
+                GroupDivider(startIndent = 0.dp)
+                // G4 (Hiddify BatteryOptimizationWidget): the same system
+                // setting and the same status WifiRulesScreen.kt:269 shows
+                // deep in the diagnostics page — a second entry on purpose
+                // (a1 request-log precedent), so a user whose VPN gets
+                // killed in the background finds it here first.
+                SettingActionRow(
+                    title = uiText("电池优化", "Battery optimization", "Оптимизация батареи"),
+                    subtitle = if (batteryUnrestricted) {
+                        uiText("已设为不受限制，后台连接更可靠。", "Unrestricted: the connection stays up in the background.", "Без ограничений: соединение в фоне надёжнее.")
+                    } else {
+                        uiText("建议设为不受限制，否则系统可能在后台断开 VPN。", "Recommended: otherwise Android may stop the VPN in the background.", "Рекомендуется: иначе Android может отключить VPN в фоне.")
+                    },
+                    actionText = if (batteryUnrestricted) uiText("已设置", "Done", "Готово") else uiText("设置", "Set", "Настроить"),
+                    actionEnabled = !batteryUnrestricted,
+                    onAction = { requestUnrestrictedBattery(context) },
+                )
+            }
+        }
+        item(key = "general-speed-test") {
+            // G1 (Hiddify general_page.dart:119-130): one summary row for
+            // the speed-test defaults, opening the dialog. B track
+            // (merged): the dialog's settingsMode persists the size
+            // default only — test type (latency/download/both) and scope
+            // (fastest N / all) are picked fresh each test and have no
+            // persisted fields — so the row quotes the size only, never a
+            // value that isn't stored. Persisting direction/scope would
+            // need a separate decision + new fields; not invented here.
+            SettingsGroup(title = uiText("测速", "Speed test", "Проверка скорости"), contentPadding = SettingsRowGroupPadding) {
+                SettingNavRow(
+                    title = uiText("测速", "Speed test", "Проверка скорости"),
+                    subtitle = uiText(
+                        "每代理数据量 ${settings.speedTestSizeMb} MB",
+                        "Data per proxy: ${settings.speedTestSizeMb} MB",
+                        "Трафик на прокси: ${settings.speedTestSizeMb} МБ",
+                    ),
+                    onClick = onOpenSpeedTest,
+                )
+                GroupDivider(startIndent = 0.dp)
+                // G5 (Hiddify urlTestInterval slider, 1–60 min, default
+                // 10): only the slider UI — the scheduler reading
+                // settings.monitorIntervalMinutes is E track's. WorkManager
+                // periodic work cannot run more often than every 15 min, so
+                // below 15 the interval only applies while the app is in
+                // the foreground; the subtitle says so. Commits on release,
+                // not on every tick, so dragging doesn't spam persistence.
+                var monitorMinutes by rememberSaveable(settings.monitorIntervalMinutes) {
+                    mutableStateOf(settings.monitorIntervalMinutes)
+                }
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = uiText("后台测试间隔", "Background test interval", "Интервал фоновой проверки"),
+                            color = TextPrimary,
+                            fontSize = TypeScale.CardTitle,
+                            lineHeight = TypeScale.CardTitleLine,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f).padding(end = Spacing.Large),
+                        )
+                        Text(
+                            text = uiText("$monitorMinutes 分钟", "$monitorMinutes min", "$monitorMinutes мин"),
+                            color = Primary,
+                            fontSize = TypeScale.CardTitle,
+                            lineHeight = TypeScale.CardTitleLine,
+                            fontWeight = FontWeight.SemiBold,
+                            style = tabularNums,
+                        )
+                    }
+                    Text(
+                        text = uiText(
+                            "后台每 $monitorMinutes 分钟重测一轮延迟；不到 15 分钟时只在打开应用时生效。",
+                            "Re-tests latency in the background every $monitorMinutes min; below 15 min it only applies while the app is open.",
+                            "Фоновая проверка задержки каждые $monitorMinutes мин; меньше 15 мин — только при открытом приложении.",
+                        ),
+                        color = TextSecondary,
+                        fontSize = TypeScale.Body,
+                        lineHeight = TypeScale.BodyLine,
+                    )
+                    Slider(
+                        value = monitorMinutes.toFloat(),
+                        onValueChange = { monitorMinutes = it.roundToInt().coerceIn(1, 60) },
+                        valueRange = 1f..60f,
+                        steps = 58,
+                        onValueChangeFinished = { onMonitorIntervalChange(monitorMinutes) },
+                        colors = SliderDefaults.colors(
+                            thumbColor = Primary,
+                            activeTrackColor = Primary,
+                            inactiveTrackColor = Primary.copy(alpha = 0.25f),
+                        ),
+                    )
+                }
+            }
+        }
+        item(key = "general-about") {
+            SettingsGroup(title = uiText("关于", "About", "О приложении"), contentPadding = SettingsRowGroupPadding) {
+                SettingActionRow(
+                    title = uiText("关于 $APP_BRAND_NAME", "About $APP_BRAND_NAME", "О $APP_BRAND_NAME"),
+                    subtitle = uiText(
+                        "版本 $appVersion · 检查更新、开源许可",
+                        "Version $appVersion · updates, licenses",
+                        "Версия $appVersion · обновления, лицензии",
+                    ),
+                    actionText = uiText("查看", "Open", "Открыть"),
+                    onAction = onOpenAbout,
+                    badge = updateBadge,
+                )
+            }
+        }
+    }
+
+    if (showAlwaysOnDialog) {
+        AlwaysOnVpnDialog(
+            onDismiss = { showAlwaysOnDialog = false },
+            onOpenSettings = {
+                showAlwaysOnDialog = false
+                onOpenSystemVpnSettings()
+            },
+        )
+    }
+
+    if (showLanguageDialog) {
+        LanguageDialog(
+            selected = settings.language,
+            onDismiss = { showLanguageDialog = false },
+            onConfirm = { language ->
+                onLanguageChange(language)
+                showLanguageDialog = false
+            },
+        )
+    }
+
+    if (showDelayTestDialog) {
+        DelayTestSettingsDialog(
+            initialUrl = settings.delayTestUrl,
+            initialTimeoutSeconds = settings.delayTestTimeoutSeconds,
+            onDismiss = { showDelayTestDialog = false },
+            onConfirm = { url, timeoutSeconds ->
+                showDelayTestDialog = false
+                onDelayTestChange(url, timeoutSeconds)
+            },
+        )
+    }
+}
+
+@Composable
+internal fun AdvancedSettingsScreen(
+    padding: PaddingValues,
+    settings: AppSettings,
+    coreVersion: String?,
+    coreAbi: String?,
+    coreStatus: XrayCoreStatus,
+    systemVersion: String,
+    appVersion: String,
+    syncInFlight: Boolean,
+    mcpRunning: Boolean,
+    message: String?,
+    onBack: () -> Unit,
+    onSyncNow: () -> Unit,
+    onOpenRules: () -> Unit,
+    onOpenPerApp: () -> Unit,
+    onOpenWifiRules: () -> Unit = {},
+    onAddQuickSettingsTile: () -> Unit,
+    onDnsChange: (AppDnsMode, String) -> Unit,
+    onOpenDiagnostics: () -> Unit,
+    onOpenPermission: () -> Unit,
+    onOpenTailscale: () -> Unit,
+    onOpenMcp: () -> Unit,
+    onExportBackup: () -> Unit = {},
+    onImportBackup: () -> Unit = {},
+    onSaveWebDavConfig: (String, String, String) -> Unit = { _, _, _ -> },
+    onClearWebDav: () -> Unit = {},
+    onToggleWebDavAutoBackup: (Boolean) -> Unit = {},
+    onTestWebDav: () -> Unit = {},
+    onBackupToWebDav: () -> Unit = {},
+    onRestoreFromWebDav: () -> Unit = {},
+    /** F6: anonymous settings export / import (ConfigBackup exportSettingsAnonymized / parseSettings); wired by the coordinator. */
+    onExportSettingsAnonymized: () -> Unit = {},
+    onImportSettingsAnonymized: () -> Unit = {},
+    /** Manual (Local-group) nodes; the row opens Settings → 手动节点. */
+    manualNodeCount: Int = 0,
+    onOpenManualNodes: () -> Unit = {},
+    onOpenCustomConfig: () -> Unit = {},
+    onOpenConfigPreview: () -> Unit = {},
+    /** b4: opens the Developer screen; only shown when developer mode is on. */
+    onOpenDeveloper: () -> Unit = {},
+    /** Settings reorg: the outbound-mode picker lived only in the Home quick-settings sheet; this is its canonical home (same value, two entries). Wired by the coordinator to the current proxyMode + updateProxyMode. */
+    proxyMode: ProxyMode = ProxyMode.Smart,
+    onSelectProxyMode: (ProxyMode) -> Unit = {},
+    /** KeepTop moved here from the Nodes page footer (user decision 2026-12-04): the same StateOps value the footer switch wrote — no second copy. Pool size 0 means no fresh results yet. */
+    keepTopEnabled: Boolean = true,
+    keepTopCount: Int = 5,
+    keepTopPoolSize: Int = 0,
+    /** D7: the pool is only "in use" while connected — disconnected, the copy says what the next connect will use. */
+    vpnConnected: Boolean = false,
+    onKeepTopEnabledChange: (Boolean) -> Unit = {},
+    keepTopRetestEnabled: Boolean = false,
+    onRetestKeepTop: () -> Unit = {},
+) {
+    var showDnsDialog by rememberSaveable { mutableStateOf(false) }
+    var showQuickTileDialog by rememberSaveable { mutableStateOf(false) }
+    var showExportDialog by rememberSaveable { mutableStateOf(false) }
+    var showWebDavDialog by rememberSaveable { mutableStateOf(false) }
+    var showProxyModeDialog by rememberSaveable { mutableStateOf(false) }
+    // D6: disconnecting WebDAV wipes the saved server account and
+    // password (unrecoverable) and stops auto-backup — confirm first.
+    var showClearWebDavConfirm by rememberSaveable { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(padding),
+        state = rememberRetainedLazyListState(),
+        contentPadding = screenPadding(),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
+    ) {
+        item(key = "advanced-topbar") {
+            AppTopBar(title = uiText("高级"), onBack = onBack)
+        }
+        if (!message.isNullOrBlank()) {
+            item(key = "advanced-message") {
+                NoteBox(text = message)
+            }
+        }
+        item(key = "advanced-network") {
+            SettingsGroup(title = uiText("网络", "Network", "Сеть"), contentPadding = SettingsRowGroupPadding) {
+                SettingActionRow(
+                    title = "自定义 DNS",
+                    subtitle = uiText("当前 ${settings.dnsSummary()}。", "Current ${uiText(settings.dnsSummary())}.", "Сейчас ${uiText(settings.dnsSummary())}."),
+                    actionText = "编辑",
+                    onAction = { showDnsDialog = true },
+                )
+                GroupDivider(startIndent = 0.dp)
                 SettingActionRow(
                     title = uiText("按 Wi-Fi 自动连接或断开", "Auto by Wi-Fi", "Авто по Wi-Fi"),
                     subtitle = wifiRulesSummary(),
                     actionText = uiText("设置", "Set up", "Настроить"),
                     onAction = onOpenWifiRules,
                 )
-                Spacer(modifier = Modifier.height(12.dp))
-                SettingActionRow(
-                    title = "备用节点心跳",
-                    subtitle = settings.heartbeatSummary(),
-                    actionText = "设置",
-                    onAction = { showHeartbeatDialog = true },
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                SettingActionRow(
-                    title = uiText("下载测速", "Download test", "Проверка загрузки"),
-                    subtitle = uiText(
-                        "每个节点最多下载 ${settings.speedTestSizeMb} MB · ${speedTestServerLabel(settings.speedTestServer)}",
-                        "Up to ${settings.speedTestSizeMb} MB per node · ${speedTestServerLabel(settings.speedTestServer)}",
-                        "До ${settings.speedTestSizeMb} МБ на узел · ${speedTestServerLabel(settings.speedTestServer)}",
-                    ),
-                    actionText = uiText("设置", "Set up", "Настроить"),
-                    onAction = { showSpeedTestDialog = true },
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                SettingActionRow(
-                    title = "VPN MTU",
-                    subtitle = settings.vpnMtuSummary(),
-                    actionText = "设置",
-                    onAction = { showMtuDialog = true },
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                SettingToggleRow(
-                    title = "允许 QUIC 走代理",
-                    subtitle = "适合 Hysteria2、TUIC 节点。关闭时国外 QUIC 改用 TCP，更稳定。",
-                    checked = settings.proxyQuicEnabled,
-                    onToggle = { onProxyQuicChange(!settings.proxyQuicEnabled) },
-                )
-                Spacer(modifier = Modifier.height(12.dp))
+                GroupDivider(startIndent = 0.dp)
                 SettingActionRow(
                     title = "快捷开关",
                     subtitle = "添加到系统下拉菜单。",
                     actionText = "添加",
                     onAction = { showQuickTileDialog = true },
                 )
+                GroupDivider(startIndent = 0.dp)
+                SettingActionRow(
+                    title = "Tailscale",
+                    subtitle = if (settings.tailscaleEnabled) uiText("内网穿透与出口节点。", "Tailnet access and exit nodes.", "Доступ к tailnet и выходные узлы.") else uiText("未启用，点击进入设置。", "Not enabled — tap to set up.", "Не включено — нажмите для настройки."),
+                    actionText = uiText("进入", "Open", "Открыть"),
+                    onAction = onOpenTailscale,
+                )
+                if (mcpRunning) {
+                    GroupDivider(startIndent = 0.dp)
+                    SettingActionRow(
+                        title = uiText("AI 远程控制（MCP）", "AI remote control (MCP)", "Удалённое управление ИИ (MCP)"),
+                        subtitle = mcpSettingsSubtitle(),
+                        actionText = uiText("进入", "Open", "Открыть"),
+                        onAction = onOpenMcp,
+                    )
+                }
             }
         }
-        item {
-            SettingsGroup(title = "订阅与更新") {
-                SettingToggleRow(
-                    title = "每日自动更新",
-                    subtitle = "非计费网络下自动刷新。",
-                    checked = settings.dailyAutoUpdate,
-                    onToggle = { onDailyAutoUpdateChange(!settings.dailyAutoUpdate) },
+        item(key = "advanced-rules") {
+            SettingsGroup(title = uiText("规则", "Rules", "Правила"), contentPadding = SettingsRowGroupPadding) {
+                // Settings reorg: the outbound-mode picker lived only in
+                // the Home quick-settings sheet; the Rules group is its
+                // canonical home (the sheet keeps it as a shortcut).
+                SettingActionRow(
+                    title = uiText("出站模式", "Outbound mode", "Исходящий режим"),
+                    // Already localized by the helpers; no uiText() wrap.
+                    subtitle = "${proxyModeTitle(proxyMode)} · ${proxyModeDescription(proxyMode)}",
+                    actionText = uiText("更改", "Change", "Изменить"),
+                    onAction = { showProxyModeDialog = true },
                 )
-                Spacer(modifier = Modifier.height(12.dp))
+                GroupDivider(startIndent = 0.dp)
+                // KeepTop moved here from the Nodes page footer (user
+                // decision 2026-12-04): the page stays clean, the control
+                // lives with the other outbound/routing behaviour. Same
+                // StateOps value the footer switch wrote — no second copy.
+                // Only Round robin is kept (user decision 2026-12-04), so
+                // there is no strategy picker anymore.
+                SettingToggleRow(
+                    title = uiText(
+                        "只留最快的 $keepTopCount 个在跑",
+                        "Only the fastest $keepTopCount stay running",
+                        "Только $keepTopCount самых быстрых остаются в работе",
+                    ),
+                    subtitle = when {
+                        !keepTopEnabled -> uiText(
+                            "已关：只连当前选中的节点，不分流。",
+                            "Off: only the selected node is used, no balancing.",
+                            "Выкл.: используется только выбранный узел, без балансировки.",
+                        )
+                        keepTopPoolSize >= 2 -> if (vpnConnected) uiText(
+                            "正在用最快的 $keepTopPoolSize 个节点轮流分流；下次连接时按最新测速结果重新选。",
+                            "Balancing across the fastest $keepTopPoolSize nodes in turn; the pool is re-picked on the next connect from the latest results.",
+                            "Балансировка по $keepTopPoolSize самым быстрым узлам по очереди; пул пересобирается при следующем подключении по свежим замерам.",
+                        ) else uiText(
+                            // D7: nothing is running while disconnected —
+                            // the pool size is what the next connect will use.
+                            "下次连接时将用最快的 $keepTopPoolSize 个节点轮流分流；按最新测速结果重新选。",
+                            "The next connect will balance across the fastest $keepTopPoolSize nodes in turn; the pool is re-picked from the latest results.",
+                            "При следующем подключении балансировка пойдёт по $keepTopPoolSize самым быстрым узлам по очереди; пул пересобирается по свежим замерам.",
+                        )
+                        keepTopPoolSize == 1 -> if (vpnConnected) uiText(
+                            "只有 1 个节点有新鲜测速结果，暂用单节点连接；点“重新测试”测一轮，凑够 2 个就开始分流。",
+                            "Only one node has a fresh result, so this runs as a single node for now; tap “Test again” to measure a round — balancing starts once two nodes are measured.",
+                            "Свежий замер есть только у одного узла — пока одиночное подключение; нажмите «Проверить снова» — балансировка начнётся, когда будет измерено два узла.",
+                        ) else uiText(
+                            "只有 1 个节点有新鲜测速结果，下次连接时暂用单节点连接；点“重新测试”测一轮，凑够 2 个就开始分流。",
+                            "Only one node has a fresh result, so the next connect runs as a single node for now; tap “Test again” to measure a round — balancing starts once two nodes are measured.",
+                            "Свежий замер есть только у одного узла — следующее подключение будет одиночным; нажмите «Проверить снова» — балансировка начнётся, когда будет измерено два узла.",
+                        )
+                        else -> uiText(
+                            "暂无新鲜测速结果，测一轮后再看；凑够 2 个就开始分流。",
+                            "No fresh results yet — run a round first; balancing starts once two nodes are measured.",
+                            "Свежих замеров пока нет — сначала проверьте узлы; балансировка начнётся, когда будет измерено два узла.",
+                        )
+                    },
+                    checked = keepTopEnabled,
+                    onToggle = { onKeepTopEnabledChange(!keepTopEnabled) },
+                )
+                if (keepTopEnabled) {
+                    GroupDivider(startIndent = 0.dp)
+                    // "重新测试": the footer's retest path — a batch latency
+                    // run over all subscription nodes (forceRetest, so the
+                    // S8 15-minute skip does not swallow it). The pool is
+                    // rebuilt on the next connect from these results.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .clip(Radius.PillShape)
+                            .background(if (keepTopRetestEnabled) SurfaceHigh else ControlSurfaceColor)
+                            .then(if (keepTopRetestEnabled) Modifier.clickable(onClick = onRetestKeepTop) else Modifier)
+                            .padding(horizontal = Spacing.Large),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.TightGap),
+                        ) {
+                            Icon(
+                                Icons.Rounded.Sync,
+                                contentDescription = null,
+                                tint = if (keepTopRetestEnabled) Primary else TextSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = uiText("重新测试", "Test again", "Проверить снова"),
+                                color = if (keepTopRetestEnabled) TextPrimary else TextSecondary,
+                                fontSize = TypeScale.Body,
+                                lineHeight = TypeScale.BodyLine,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+                GroupDivider(startIndent = 0.dp)
+                SettingActionRow(
+                    title = uiText("路由", "Routing", "Маршрутизация"),
+                    subtitle = uiText("哪些网站直连、哪些走代理。", "Which sites go direct and which use the proxy.", "Какие сайты напрямую, а какие через прокси."),
+                    actionText = uiText("进入", "Open", "Открыть"),
+                    onAction = onOpenRules,
+                )
+                GroupDivider(startIndent = 0.dp)
+                SettingActionRow(
+                    title = uiText("分应用代理", "Per-app proxy", "Прокси по приложениям"),
+                    subtitle = uiText("选哪些应用走代理。", "Choose which apps use the proxy.", "Выберите приложения, которые идут через прокси."),
+                    actionText = uiText("进入", "Open", "Открыть"),
+                    onAction = onOpenPerApp,
+                )
+                GroupDivider(startIndent = 0.dp)
                 SettingActionRow(
                     title = "规则资源同步",
                     subtitle = if (syncInFlight) {
@@ -614,79 +1335,99 @@ internal fun SettingsScreen(
                     onAction = onSyncNow,
                     actionEnabled = !syncInFlight,
                 )
-                Spacer(modifier = Modifier.height(12.dp))
-                SettingToggleRow(
-                    title = "同步完成通知",
-                    subtitle = "订阅和规则同步完成后，在通知栏提示结果。",
-                    checked = settings.showUpdateNotifications,
-                    onToggle = { onUpdateNotificationsChange(!settings.showUpdateNotifications) },
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                SettingToggleRow(
-                    title = "订阅到期提醒",
-                    subtitle = "订阅 3 天内到期或流量用了 90% 时，在通知栏提醒。",
-                    checked = settings.subscriptionReminders,
-                    onToggle = { onSubscriptionRemindersChange(!settings.subscriptionReminders) },
+            }
+        }
+        item(key = "advanced-manual-nodes") {
+            // Manual nodes moved out of the Nodes page (user decision
+            // 2026-12-04): the Nodes page shows subscription groups only,
+            // and hand-added nodes live here as their own entry, so the
+            // page stays clean for subscription-only users. The count
+            // keeps the row honest about what is waiting inside.
+            SettingsGroup(title = uiText("节点", "Nodes", "Узлы"), contentPadding = SettingsRowGroupPadding) {
+                SettingActionRow(
+                    title = uiText("手动节点", "Manual nodes", "Узлы вручную"),
+                    subtitle = if (manualNodeCount > 0) {
+                        uiText("共 $manualNodeCount 个手动节点。", "$manualNodeCount manual nodes.", "Узлов вручную: $manualNodeCount.")
+                    } else {
+                        uiText("还没有手动节点，点进入添加。", "No manual nodes yet — tap to add one.", "Пока нет узлов, добавленных вручную.")
+                    },
+                    actionText = uiText("进入", "Open", "Открыть"),
+                    onAction = onOpenManualNodes,
                 )
             }
         }
-        item {
-            SettingsGroup(title = uiText("备份与恢复", "Backup and restore", "Резервная копия")) {
-                SettingDualActionRow(
-                    title = uiText("配置备份", "Settings backup", "Копия настроек"),
-                    subtitle = uiText(
-                        "把节点、订阅、规则和设置导出成文件，或从文件恢复。",
-                        "Export nodes, subscriptions, rules and settings to a file, or restore from one.",
-                        "Экспорт узлов, подписок, правил и настроек в файл или восстановление из файла.",
-                    ),
-                    primaryActionText = uiText("导出", "Export", "Экспорт"),
-                    onPrimaryAction = { showExportDialog = true },
-                    secondaryActionText = uiText("恢复", "Restore", "Восстановить"),
-                    onSecondaryAction = onImportBackup,
+        // 用户定 2026-12-04：自定义配置对高级用户可见，不进开发者门控；
+        // 只有运行时预览是调试入口，仍只在开发者模式开启时出现。
+        item(key = "advanced-custom-config") {
+            // Hand-written full Xray config + runtime preview (a4, FlClash
+            // custom profile / preview): the editor replaces the generated
+            // config wholesale; the preview shows what the core runs.
+            SettingsGroup(title = uiText("高级配置", "Advanced config", "Расширенная конфигурация"), contentPadding = SettingsRowGroupPadding) {
+                SettingActionRow(
+                    title = uiText("自定义配置", "Custom config", "Пользовательская конфигурация"),
+                    subtitle = if (settings.customConfigEnabled) {
+                        uiText("已启用：核心使用手写配置。", "Enabled: the core uses your hand-written config.", "Включено: ядро использует вашу конфигурацию.")
+                    } else {
+                        uiText("手写完整 Xray 配置，替代自动生成。", "Write the full Xray config yourself, replacing the generated one.", "Напишите полную конфигурацию Xray сами вместо сгенерированной.")
+                    },
+                    actionText = uiText("进入", "Open", "Открыть"),
+                    onAction = onOpenCustomConfig,
                 )
-                if (legacyVersion != null) {
-                    Spacer(modifier = Modifier.height(12.dp))
+                if (settings.developerMode) {
+                    GroupDivider(startIndent = 0.dp)
                     SettingActionRow(
-                        title = uiText("从旧版迁移", "Migrate from the old app", "Перенос из старого приложения"),
-                        subtitle = uiText(
-                            "检测到旧版 $legacyVersion，可把它的节点、订阅和设置搬过来。",
-                            "Old app $legacyVersion found: bring its nodes, subscriptions and settings over.",
-                            "Найдено старое приложение $legacyVersion: перенесите его узлы, подписки и настройки.",
-                        ),
-                        actionText = uiText("开始", "Start", "Начать"),
-                        onAction = onOpenLegacyMigration,
+                        title = uiText("运行时预览", "Runtime preview", "Предпросмотр"),
+                        subtitle = uiText("查看核心实际运行的配置。", "See the config the core is actually running.", "Посмотреть конфигурацию, которую реально выполняет ядро."),
+                        actionText = uiText("查看", "View", "Просмотр"),
+                        onAction = onOpenConfigPreview,
                     )
                 }
             }
         }
-        item {
-            SettingsGroup(title = uiText("AI 远程控制", "AI remote control", "Удалённое управление ИИ")) {
+        item(key = "advanced-diagnostics") {
+            // Was "界面": these rows are diagnostics and core build
+            // info, not interface settings. FlClash's equivalent is the
+            // "Logs and diagnostics" section (general.dart:421). The log
+            // rows used to live here too; b5 moved them up to the
+            // Settings root (one tap from the tab bar), so they are not
+            // duplicated — 查看日志 / 请求日志 live in exactly one place.
+            // The core assets info row stays here rather than moving to
+            // About: FlClash puts core links in About, but Hopoint users
+            // already find the build here, and moving it would change
+            // where it lives.
+            SettingsGroup(title = uiText("诊断", "Diagnostics", "Диагностика"), contentPadding = SettingsRowGroupPadding) {
+                // 用户定 2026-12-04：系统诊断也进开发者门控——它是调试入口，
+                // 不再是新手的“修连接”路径。
+                if (settings.developerMode) {
+                    SettingActionRow(
+                        title = uiText("系统诊断", "System diagnostics", "Системная диагностика"),
+                        subtitle = uiText("故障分析与连接检查。", "Fault analysis and connection checks.", "Анализ неисправностей и проверка соединения."),
+                        actionText = uiText("进入", "Open", "Открыть"),
+                        onAction = onOpenDiagnostics,
+                    )
+                    GroupDivider(startIndent = 0.dp)
+                }
                 SettingActionRow(
-                    title = uiText("AI 远程控制（MCP）", "AI remote control (MCP)", "Удалённое управление ИИ (MCP)"),
-                    subtitle = mcpSettingsSubtitle(),
+                    title = uiText("VPN 权限", "VPN permission", "Разрешение VPN"),
+                    subtitle = uiText("系统 VPN 授权状态。", "System VPN authorization status.", "Статус разрешения системного VPN."),
                     actionText = uiText("进入", "Open", "Открыть"),
-                    onAction = onOpenMcp,
+                    onAction = onOpenPermission,
                 )
-            }
-        }
-        item {
-            SettingsGroup(title = "高级设置") {
-                SettingActionRow(
-                    title = "自定义 DNS",
-                    subtitle = uiText("当前 ${settings.dnsSummary()}。", "Current ${uiText(settings.dnsSummary())}.", "Сейчас ${uiText(settings.dnsSummary())}."),
-                    actionText = "编辑",
-                    onAction = { showDnsDialog = true },
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                SettingDualActionRow(
-                    title = "日志级别",
-                    subtitle = uiText("当前 ${settings.logLevel.displayName}。", "Current ${settings.logLevel.displayName}.", "Сейчас ${settings.logLevel.displayName}."),
-                    primaryActionText = "调整",
-                    onPrimaryAction = { showLogLevelDialog = true },
-                    secondaryActionText = "查看",
-                    onSecondaryAction = onViewLogs,
-                )
-                Spacer(modifier = Modifier.height(12.dp))
+                // b4: the developer entry only exists while developer mode
+                // is on (FlClash tools.dart:57 shows its developer item the
+                // same way). 系统诊断 is gated the same way (user decision
+                // 2026-12-04): it is a debugging entry, not the
+                // beginner's "fix my connection" path.
+                if (settings.developerMode) {
+                    GroupDivider(startIndent = 0.dp)
+                    SettingActionRow(
+                        title = uiText("开发者模式", "Developer mode", "Режим разработчика"),
+                        subtitle = uiText("调试入口：日志级别、运行时预览与系统诊断。", "Debug entry: log level, runtime preview and system diagnostics.", "Отладка: уровень журнала, предпросмотр и системная диагностика."),
+                        actionText = uiText("进入", "Open", "Открыть"),
+                        onAction = onOpenDeveloper,
+                    )
+                }
+                GroupDivider(startIndent = 0.dp)
                 SettingInfoRow(
                     title = "核心资产",
                     subtitle = buildString {
@@ -706,41 +1447,92 @@ internal fun SettingsScreen(
                 )
             }
         }
-        item {
-            SettingsGroup(title = uiText("关于", "About", "О приложении")) {
-                SettingActionRow(
-                    title = uiText("关于 $APP_BRAND_NAME", "About $APP_BRAND_NAME", "О $APP_BRAND_NAME"),
+        item(key = "advanced-backup") {
+            SettingsGroup(title = uiText("备份与恢复", "Backup and restore", "Резервная копия"), contentPadding = SettingsRowGroupPadding) {
+                SettingDualActionRow(
+                    title = uiText("配置备份", "Settings backup", "Копия настроек"),
                     subtitle = uiText(
-                        "版本 $appVersion · 检查更新、开源许可",
-                        "Version $appVersion · updates, licenses",
-                        "Версия $appVersion · обновления, лицензии",
+                        "把节点、订阅、规则和设置导出成文件，或从文件恢复。",
+                        "Export nodes, subscriptions, rules and settings to a file, or restore from one.",
+                        "Экспорт узлов, подписок, правил и настроек в файл или восстановление из файла.",
                     ),
-                    actionText = uiText("查看", "Open", "Открыть"),
-                    onAction = onOpenAbout,
-                    badge = updateBadge,
+                    primaryActionText = uiText("导出", "Export", "Экспорт"),
+                    onPrimaryAction = { showExportDialog = true },
+                    secondaryActionText = uiText("恢复", "Restore", "Восстановить"),
+                    onSecondaryAction = onImportBackup,
                 )
+                GroupDivider(startIndent = 0.dp)
+                // F6 (Hiddify ExportSettingsTile / ImportSettingsTile):
+                // settings only, private values stripped — safe to share
+                // for troubleshooting. The full backup above and WebDAV
+                // below are untouched.
+                SettingDualActionRow(
+                    title = uiText("匿名导出设置", "Anonymous settings export", "Анонимный экспорт настроек"),
+                    subtitle = uiText(
+                        "只导出设置，不含订阅链接、密钥和账号；可以发给别人看或排错。",
+                        "Exports settings only — no subscription links, keys or accounts — safe to share or send for troubleshooting.",
+                        "Только настройки, без ссылок подписок, ключей и аккаунтов: можно показать другим или отправить для разбора.",
+                    ),
+                    primaryActionText = uiText("导出", "Export", "Экспорт"),
+                    onPrimaryAction = onExportSettingsAnonymized,
+                    secondaryActionText = uiText("导入", "Import", "Импорт"),
+                    onSecondaryAction = onImportSettingsAnonymized,
+                )
+                GroupDivider(startIndent = 0.dp)
+                // WebDAV is the same backup over a sync transport (FlClash
+                // parity): the file export above stays the offline base.
+                val webDavConfigured = settings.webDavServerUrl.isNotBlank() &&
+                    settings.webDavUsername.isNotBlank() && settings.webDavPassword.isNotEmpty()
+                val webDavHost = webDavHost(settings.webDavServerUrl)
+                val webDavLastBackup = webDavLastBackupText(settings.webDavLastBackupMs)
+                SettingActionRow(
+                    title = uiText("WebDAV 同步", "WebDAV sync", "Синхронизация WebDAV"),
+                    subtitle = if (webDavConfigured) {
+                        uiText("服务器 $webDavHost · $webDavLastBackup", "Server $webDavHost · $webDavLastBackup", "Сервер $webDavHost · $webDavLastBackup")
+                    } else {
+                        uiText(
+                            "把备份同步到你自己的 WebDAV 服务器（坚果云、Nextcloud 等），换手机直接恢复。",
+                            "Sync backups to your own WebDAV server (Jianguoyun, Nextcloud, …) and restore them on a new phone.",
+                            "Синхронизация копий с вашим сервером WebDAV (Jianguoyun, Nextcloud, …) для восстановления на новом телефоне.",
+                        )
+                    },
+                    actionText = uiText("设置", "Set up", "Настроить"),
+                    onAction = { showWebDavDialog = true },
+                )
+                if (webDavConfigured) {
+                    GroupDivider(startIndent = 0.dp)
+                    SettingActionRow(
+                        title = uiText("测试连接", "Test connection", "Проверка соединения"),
+                        subtitle = uiText("检查服务器是否连得通、备份目录是否可读写。", "Checks that the server answers and the backup folder is readable.", "Проверяет, отвечает ли сервер и доступна ли папка копий."),
+                        actionText = uiText("测试", "Test", "Проверить"),
+                        onAction = onTestWebDav,
+                    )
+                    GroupDivider(startIndent = 0.dp)
+                    SettingDualActionRow(
+                        title = uiText("WebDAV 备份", "WebDAV backup", "Копия WebDAV"),
+                        subtitle = uiText("上传当前配置，或从服务器下载备份恢复。", "Upload the current settings, or download a backup from the server to restore.", "Загрузка текущих настроек или скачивание копии с сервера для восстановления."),
+                        primaryActionText = uiText("备份", "Back up", "Сохранить"),
+                        onPrimaryAction = onBackupToWebDav,
+                        secondaryActionText = uiText("恢复", "Restore", "Восстановить"),
+                        onSecondaryAction = onRestoreFromWebDav,
+                    )
+                    GroupDivider(startIndent = 0.dp)
+                    SettingToggleRow(
+                        title = uiText("每天自动备份", "Daily auto-backup", "Ежедневный автобэкап"),
+                        subtitle = uiText("每天在 Wi-Fi 下充电时，自动把最新配置备份到 WebDAV。", "Automatically backs up the latest settings to WebDAV once a day, on Wi-Fi while charging.", "Автоматически сохраняет последние настройки в WebDAV раз в день, по Wi-Fi во время зарядки."),
+                        checked = settings.webDavAutoBackup,
+                        onToggle = { onToggleWebDavAutoBackup(!settings.webDavAutoBackup) },
+                    )
+                    GroupDivider(startIndent = 0.dp)
+                    SettingActionRow(
+                        title = uiText("断开 WebDAV", "Disconnect WebDAV", "Отключить WebDAV"),
+                        subtitle = uiText("清除已保存的服务器地址和账号，自动备份也会关闭。", "Clears the saved server address and account, and turns off auto-backup.", "Очищает сохранённый адрес сервера и аккаунт и выключает автобэкап."),
+                        actionText = uiText("断开", "Disconnect", "Отключить"),
+                        onAction = { showClearWebDavConfirm = true },
+                    )
+                }
             }
         }
-    }
-
-    if (showExportDialog) {
-        ExportBackupDialog(
-            onDismiss = { showExportDialog = false },
-            onContinue = {
-                showExportDialog = false
-                onExportBackup()
-            },
-        )
-    }
-
-    if (showAlwaysOnDialog) {
-        AlwaysOnVpnDialog(
-            onDismiss = { showAlwaysOnDialog = false },
-            onOpenSettings = {
-                showAlwaysOnDialog = false
-                onOpenSystemVpnSettings()
-            },
-        )
     }
 
     if (showDnsDialog) {
@@ -752,6 +1544,51 @@ internal fun SettingsScreen(
             onConfirm = { dnsMode, customDns ->
                 onDnsChange(dnsMode, customDns)
                 showDnsDialog = false
+            },
+        )
+    }
+
+    // D6: the row already says what disconnecting does; this is the
+    // confirmation before the password is wiped (unrecoverable) and
+    // auto-backup stops.
+    if (showClearWebDavConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearWebDavConfirm = false },
+            title = { Text(uiText("断开 WebDAV？", "Disconnect WebDAV?", "Отключить WebDAV?")) },
+            text = {
+                Text(
+                    uiText(
+                        "将清除已保存的 WebDAV 服务器地址、账号和密码，并关闭每天自动备份。密码清除后无法找回，需要重新填写才能再用。",
+                        "This clears the saved WebDAV server address, account and password, and turns off daily auto-backup. The password can't be recovered after clearing; you'll have to enter it again to use WebDAV.",
+                        "Будут удалены сохранённый адрес сервера WebDAV, учётная запись и пароль, а ежедневный автобэкап выключится. Пароль восстановить не получится — чтобы снова пользоваться WebDAV, придётся ввести его заново.",
+                    ),
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearWebDavConfirm = false
+                        onClearWebDav()
+                    },
+                ) {
+                    Text(uiText("断开", "Disconnect", "Отключить"), color = Error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearWebDavConfirm = false }) {
+                    Text(uiText("取消", "Cancel", "Отмена"))
+                }
+            },
+        )
+    }
+
+    if (showProxyModeDialog) {
+        ProxyModeDialog(
+            selected = proxyMode,
+            onDismiss = { showProxyModeDialog = false },
+            onSelect = { mode ->
+                showProxyModeDialog = false
+                onSelectProxyMode(mode)
             },
         )
     }
@@ -768,61 +1605,45 @@ internal fun SettingsScreen(
         )
     }
 
-    if (showLanguageDialog) {
-        LanguageDialog(
-            selected = settings.language,
-            onDismiss = { showLanguageDialog = false },
-            onConfirm = { language ->
-                onLanguageChange(language)
-                showLanguageDialog = false
+    if (showExportDialog) {
+        ExportBackupDialog(
+            onDismiss = { showExportDialog = false },
+            onContinue = {
+                showExportDialog = false
+                onExportBackup()
             },
         )
     }
 
-    if (showLogLevelDialog) {
-        LogLevelDialog(
-            selected = settings.logLevel,
-            onDismiss = { showLogLevelDialog = false },
-            onConfirm = { level ->
-                onLogLevelChange(level)
-                showLogLevelDialog = false
+    if (showWebDavDialog) {
+        WebDavSettingsDialog(
+            initialServerUrl = settings.webDavServerUrl,
+            initialUsername = settings.webDavUsername,
+            initialPassword = settings.webDavPassword,
+            onDismiss = { showWebDavDialog = false },
+            onConfirm = { serverUrl, username, password ->
+                showWebDavDialog = false
+                onSaveWebDavConfig(serverUrl, username, password)
             },
         )
     }
+}
 
-    if (showSpeedTestDialog) {
-        SpeedTestOptionsDialog(
-            sizeMb = settings.speedTestSizeMb,
-            server = settings.speedTestServer,
-            onDismiss = { showSpeedTestDialog = false },
-            onSave = { size, server ->
-                showSpeedTestDialog = false
-                onSpeedTestOptionsChange(size, server)
-            },
-        )
-    }
+/** Host part of a WebDAV server URL for the settings row; falls back to the raw value when it doesn't parse. */
+private fun webDavHost(serverUrl: String): String =
+    runCatching { java.net.URI(serverUrl.trim()).host }.getOrNull().orEmpty().ifBlank { serverUrl.trim() }
 
-    if (showHeartbeatDialog) {
-        HeartbeatIntervalDialog(
-            selectedMinutes = settings.heartbeatIntervalMinutes,
-            onDismiss = { showHeartbeatDialog = false },
-            onConfirm = { minutes ->
-                onHeartbeatIntervalChange(minutes)
-                showHeartbeatDialog = false
-            },
-        )
+@Composable
+private fun webDavLastBackupText(lastBackupMs: Long): String {
+    if (lastBackupMs <= 0L) return uiText("还没有备份过", "No backup yet", "Пока нет копий")
+    val minutes = ((System.currentTimeMillis() - lastBackupMs) / 60_000L).coerceAtLeast(0L)
+    val ago = when {
+        minutes < 1 -> uiText("刚刚", "just now", "только что")
+        minutes < 60 -> uiText("$minutes 分钟前", "$minutes min ago", "$minutes мин назад")
+        minutes < 60 * 24 -> uiText("${minutes / 60} 小时前", "${minutes / 60} h ago", "${minutes / 60} ч назад")
+        else -> uiText("${minutes / (60 * 24)} 天前", "${minutes / (60 * 24)} d ago", "${minutes / (60 * 24)} дн назад")
     }
-
-    if (showMtuDialog) {
-        VpnMtuDialog(
-            selectedMtu = settings.vpnMtu,
-            onDismiss = { showMtuDialog = false },
-            onConfirm = { mtu ->
-                onVpnMtuChange(mtu)
-                showMtuDialog = false
-            },
-        )
-    }
+    return uiText("上次备份：$ago", "Last backup: $ago", "Последняя копия: $ago")
 }
 
 @Composable
@@ -836,7 +1657,7 @@ internal fun OpenSourceLicensesScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item {
             AppTopBar(title = "开源许可", subtitle = "Third-party notices", onBack = onBack)
@@ -922,13 +1743,13 @@ internal fun UpdateScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item {
             AppTopBar(title = "检查更新", subtitle = "GitHub Release", onBack = onBack)
         }
         state.message?.takeIf { it.isNotBlank() }?.let { message ->
-            item {
+            item(key = "update-message") {
                 NoteBox(text = message)
             }
         }
@@ -990,7 +1811,7 @@ private fun UpdateStatusContent(
         },
     )
     if (state.status == AppUpdateStatus.Downloading) {
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(Modifier.height(Spacing.Large))
         val total = state.totalBytes.takeIf { it > 0L } ?: state.info?.apkSizeBytes ?: 0L
         LinearProgressIndicator(
             progress = {
@@ -1003,10 +1824,17 @@ private fun UpdateStatusContent(
             modifier = Modifier.fillMaxWidth(),
             color = Primary,
         )
-        Spacer(modifier = Modifier.height(8.dp))
+        Spacer(Modifier.height(Spacing.Medium))
         Text(
             text = "${formatByteCount(state.downloadedBytes)} / ${formatByteCount(total)}",
             color = TextSecondary,
+            // 13sp tabular (was the ~16sp default): a changing byte
+            // count, so its digits must not shift as it updates.
+            fontSize = TypeScale.Meta,
+            lineHeight = TypeScale.MetaLine,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = tabularNums,
         )
     }
 }
@@ -1034,12 +1862,15 @@ private fun ReleaseNotes(
                 }
             },
         )
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(Modifier.height(Spacing.Large))
         SelectionContainer {
             Text(
                 text = info.body.ifBlank { emptyReleaseNotes },
                 color = TextPrimary,
                 fontFamily = FontFamily.Default,
+                // On the type scale (was the ~16sp Material default).
+                fontSize = TypeScale.Body,
+                lineHeight = TypeScale.BodyLine,
             )
         }
     }
@@ -1098,8 +1929,8 @@ private fun PendingApplyCard(
             .fillMaxWidth()
             .clip(RoundedCornerShape(CardRadius))
             .background(PendingBannerColor)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(Spacing.PageMargin),
+        verticalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
         Text(
             text = title,
@@ -1134,7 +1965,7 @@ internal fun MediaRoutingScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item {
             AppTopBar(title = "流媒体分流", subtitle = "按服务指定出口", onBack = onBack)
@@ -1170,7 +2001,7 @@ internal fun MediaRoutingScreen(
         val connected = connectionStatus == ConnectionStatus.Connected
         val retryable = enabled && unappliedServiceIds.isNotEmpty()
         if (connected && hasPendingChanges) {
-            item { PendingApplyCard(onApply = onApplyChanges) }
+            item(key = "media-apply") { PendingApplyCard(onApply = onApplyChanges) }
         } else if (connected && retryable) {
             item {
                 PendingApplyCard(
@@ -1194,7 +2025,7 @@ internal fun MediaRoutingScreen(
                     modifier = listModifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
                 ) {
                     ChoiceChip(
                         text = "${uiText("全部", "All", "Все")} ${services.size}",
@@ -1211,8 +2042,10 @@ internal fun MediaRoutingScreen(
                             )
                         }
                     }
+                    // Trailing peek (scan 3.41): the last region can run past the edge.
+                    Spacer(Modifier.width(Spacing.XLarge))
                 }
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(Modifier.height(Spacing.Large))
                 shown.forEachIndexed { index, service ->
                     MediaRoutingServiceRow(
                         modifier = listModifier,
@@ -1227,7 +2060,7 @@ internal fun MediaRoutingScreen(
                         onClick = { onOpenService(service.id) },
                     )
                     if (index != shown.lastIndex) {
-                        Spacer(modifier = Modifier.height(12.dp))
+                        Spacer(Modifier.height(Spacing.Large))
                     }
                 }
             }
@@ -1272,7 +2105,7 @@ internal fun MediaRoutingNodePickerScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item {
             AppTopBar(
@@ -1298,7 +2131,7 @@ internal fun MediaRoutingNodePickerScreen(
         }
         item {
             SettingsGroup(title = uiText("基本", "Basics", "Основное")) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                     MediaRoutingNodeRow(
                         title = uiText("默认节点", "Default node", "Узел по умолчанию"),
                         subtitle = currentServer?.name?.let { uiText("当前：$it", "Now: $it", "Сейчас: $it") } ?: uiText("当前还没有选中线路"),
@@ -1323,7 +2156,7 @@ internal fun MediaRoutingNodePickerScreen(
                 if (sections.isEmpty()) {
                     Text(uiText("当前还没有 Local 或订阅节点可选。"), color = TextSecondary)
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                         sections.forEach { section ->
                             MediaRoutingGroupCard(
                                 section = section,
@@ -1377,7 +2210,7 @@ internal fun PerAppNodePickerScreen(
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item {
             AppTopBar(title = app?.name ?: uiText("选择节点"), subtitle = uiText("分应用代理", "Per-app proxy", "Прокси по приложениям"), onBack = onBack)
@@ -1394,7 +2227,7 @@ internal fun PerAppNodePickerScreen(
         }
         item {
             SettingsGroup(title = uiText("基本", "Basics", "Основное")) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                     MediaRoutingNodeRow(
                         title = uiText("默认节点", "Default node", "Узел по умолчанию"),
                         subtitle = currentServer?.name?.let { uiText("当前：$it", "Now: $it", "Сейчас: $it") } ?: uiText("当前还没有选中线路"),
@@ -1415,7 +2248,7 @@ internal fun PerAppNodePickerScreen(
                 if (sections.isEmpty()) {
                     Text(uiText("当前还没有 Local 或订阅节点可选。"), color = TextSecondary)
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                         sections.forEach { section ->
                             MediaRoutingGroupCard(
                                 section = section,
@@ -1451,7 +2284,10 @@ internal fun MediaRoutingGroupCard(
     onToggleGroup: () -> Unit,
     onSelectServer: (String) -> Unit,
 ) {
-    val headerShape = RoundedCornerShape(24.dp)
+    // Ripple clip matches the card's own 20dp corner (was 28dp): the
+    // pressed ripple no longer rounds past the card edge (better-ui
+    // "Outer radius = inner radius + padding").
+    val headerShape = RoundedCornerShape(CardRadius)
     val interactionSource = remember { MutableInteractionSource() }
     SurfaceCard {
         Box(modifier = Modifier.fillMaxWidth()) {
@@ -1467,6 +2303,10 @@ internal fun MediaRoutingGroupCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    // 48dp hit area (was content height, ~25dp: pill +
+                    // title only) so the group header is a real touch
+                    // target (better-accessibility "Minimum hit area").
+                    .heightIn(min = TouchTarget.Min)
                     .clickable(
                         interactionSource = interactionSource,
                         indication = null,
@@ -1478,7 +2318,7 @@ internal fun MediaRoutingGroupCard(
                 Column(modifier = Modifier.weight(1f)) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
                     ) {
                         StatusPill(
                             text = if (section.group.type == ServerGroupType.Subscription) "订阅" else "Local",
@@ -1499,7 +2339,16 @@ internal fun MediaRoutingGroupCard(
                     Text(
                         text = uiText("${section.servers.size} 个节点"),
                         color = TextSecondary,
-                        modifier = Modifier.padding(top = 8.dp),
+                        // 13sp (was the ~16sp default): the count is
+                        // metadata under the 16sp ExtraBold group name, not
+                        // a second title (better-typography "Heading sizes
+                        // descend"). Tabular digits; tighter 4dp gap above.
+                        fontSize = TypeScale.Meta,
+                        lineHeight = TypeScale.MetaLine,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(top = Spacing.XSmall),
+                        style = tabularNums,
                     )
                 }
                 Icon(
@@ -1511,8 +2360,8 @@ internal fun MediaRoutingGroupCard(
         }
 
         if (expanded) {
-            Spacer(modifier = Modifier.height(14.dp))
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Spacer(Modifier.height(Spacing.Large))
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                 section.servers.forEach { node ->
                     MediaRoutingNodeRow(
                         title = node.name,
@@ -1533,13 +2382,32 @@ internal fun LogViewerScreen(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
 ) {
+    // The log level lives here now, as a display filter (research §7b item
+    // 8; Hiddify: "only next to the logs does it make sense"). The Xray
+    // level itself is set on the Developer screen (updateLogLevel) and by
+    // the Request Log screen's recording switch (Info/Warning) — it is not
+    // baked at Warning. Xray error lines carry a bracketed level
+    // ("[Warning]", "[Error]" …); plain app lines carry none and only
+    // show under 全部.
+    var filterName by rememberSaveable { mutableStateOf<String?>(null) }
+    val filter = filterName?.let { runCatching { AppLogLevel.valueOf(it) }.getOrNull() }
+    val shownLogs = remember(logs, filter) {
+        if (filter == null) {
+            logs
+        } else {
+            val marker = "[${filter.wireValue}]"
+            logs.lines().filter { line ->
+                line.isBlank() || line.startsWith("=====") || line.contains(marker, ignoreCase = true)
+            }.joinToString("\n")
+        }
+    }
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(padding),
         state = rememberRetainedLazyListState(),
         contentPadding = screenPadding(),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
     ) {
         item {
             AppTopBar(
@@ -1550,11 +2418,40 @@ internal fun LogViewerScreen(
                 actionIcon = Icons.Rounded.Sync,
             )
         }
+        item(key = "logviewer-filter") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Medium),
+            ) {
+                ChoiceChip(
+                    text = uiText("全部", "All", "Все"),
+                    selected = filter == null,
+                    onClick = { filterName = null },
+                )
+                AppLogLevel.entries.forEach { level ->
+                    val label = when (level) {
+                        AppLogLevel.Error -> uiText("错误", "Error", "Ошибки")
+                        AppLogLevel.Warning -> uiText("警告", "Warning", "Предупреждения")
+                        AppLogLevel.Info -> uiText("信息", "Info", "Информация")
+                        AppLogLevel.Debug -> uiText("调试", "Debug", "Отладка")
+                    }
+                    ChoiceChip(
+                        text = label,
+                        selected = filter == level,
+                        onClick = { filterName = level.name },
+                    )
+                }
+                // Trailing peek: the last chip can run past the edge.
+                Spacer(Modifier.width(Spacing.XLarge))
+            }
+        }
         item {
             SurfaceCard {
                 SelectionContainer {
                     Text(
-                        text = logs.ifBlank { "暂无日志。" },
+                        text = shownLogs.ifBlank { "暂无日志。" },
                         color = TextPrimary,
                         fontFamily = FontFamily.Monospace,
                         fontSize = TypeScale.Code,
@@ -1564,10 +2461,4 @@ internal fun LogViewerScreen(
             }
         }
     }
-}
-
-internal fun speedTestServerLabel(value: String): String = when (value) {
-    com.mallocgfw.app.model.SpeedTestServers.CLOUDFLARE -> "Cloudflare"
-    com.mallocgfw.app.model.SpeedTestServers.CACHEFLY -> "CacheFly"
-    else -> runCatching { java.net.URI(value).host }.getOrNull() ?: value
 }
