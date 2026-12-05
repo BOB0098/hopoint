@@ -759,6 +759,8 @@ internal fun GeneralSettingsScreen(
     onAutoConnectChange: (Boolean) -> Unit = {},
     /** G1: opens the speed-test dialog (B track's settingsMode; the coordinator wires it at merge — this call must not depend on that parameter existing). */
     onOpenSpeedTest: () -> Unit = {},
+    /** 2026-12-05: the hide-timeout-nodes switch moved here from the Nodes top bar, into the Speed test group next to the test defaults. */
+    onHideTimeoutChange: (Boolean) -> Unit = {},
     /** G5: background test interval slider (writes settings.monitorIntervalMinutes; the scheduler is E track's). */
     onMonitorIntervalChange: (Int) -> Unit = {},
     /**
@@ -964,22 +966,51 @@ internal fun GeneralSettingsScreen(
         }
         item(key = "general-speed-test") {
             // G1 (Hiddify general_page.dart:119-130): one summary row for
-            // the speed-test defaults, opening the dialog. B track
-            // (merged): the dialog's settingsMode persists the size
-            // default only — test type (latency/download/both) and scope
-            // (fastest N / all) are picked fresh each test and have no
-            // persisted fields — so the row quotes the size only, never a
-            // value that isn't stored. Persisting direction/scope would
-            // need a separate decision + new fields; not invented here.
+            // the speed-test defaults, opening the dialog. Since
+            // 2026-12-05 the dialog's settingsMode persists size, scope
+            // and the retest switch (the whole adjustment page moved
+            // into Settings), so the row quotes size + scope — both
+            // stored values, never a value that isn't stored.
             SettingsGroup(title = uiText("测速", "Speed test", "Проверка скорости"), contentPadding = SettingsRowGroupPadding) {
                 SettingNavRow(
                     title = uiText("测速", "Speed test", "Проверка скорости"),
                     subtitle = uiText(
-                        "每代理数据量 ${settings.speedTestSizeMb} MB",
-                        "Data per proxy: ${settings.speedTestSizeMb} MB",
+                        "每代理数据量 ${settings.speedTestSizeMb} MB · ${
+                            when (settings.speedTestScope) {
+                                com.mallocgfw.app.model.SpeedTestScope.Top5 -> "最快 5 个"
+                                com.mallocgfw.app.model.SpeedTestScope.Top10 -> "最快 10 个"
+                                com.mallocgfw.app.model.SpeedTestScope.Top20 -> "最快 20 个"
+                                com.mallocgfw.app.model.SpeedTestScope.All -> "全部"
+                            }
+                        }",
+                        "Data per proxy: ${settings.speedTestSizeMb} MB · ${
+                            when (settings.speedTestScope) {
+                                com.mallocgfw.app.model.SpeedTestScope.Top5 -> "fastest 5"
+                                com.mallocgfw.app.model.SpeedTestScope.Top10 -> "fastest 10"
+                                com.mallocgfw.app.model.SpeedTestScope.Top20 -> "fastest 20"
+                                com.mallocgfw.app.model.SpeedTestScope.All -> "all"
+                            }
+                        }",
                         "Трафик на прокси: ${settings.speedTestSizeMb} МБ",
                     ),
                     onClick = onOpenSpeedTest,
+                )
+                GroupDivider(startIndent = 0.dp)
+                // 2026-12-05 (user decision): the hide-timeout switch
+                // moved here from the Nodes top bar, in the same group
+                // as the speed-test defaults above. Same stored value
+                // (settings.hideTimeoutProxies) and same semantics —
+                // display filter only, nodes stay stored, untested
+                // nodes still show.
+                SettingToggleRow(
+                    title = uiText("隐藏超时节点", "Hide timed-out nodes", "Скрывать узлы с таймаутом"),
+                    subtitle = uiText(
+                        "延迟测速超时的节点不在列表里显示；未测过的照常显示。",
+                        "Nodes whose latency test timed out are hidden from the list; untested nodes still show.",
+                        "Узлы, чья проверка задержки истекла по тайм-ауту, скрываются из списка; непроверенные показываются.",
+                    ),
+                    checked = settings.hideTimeoutProxies,
+                    onToggle = { onHideTimeoutChange(!settings.hideTimeoutProxies) },
                 )
                 GroupDivider(startIndent = 0.dp)
                 // G5 (Hiddify urlTestInterval slider, 1–60 min, default

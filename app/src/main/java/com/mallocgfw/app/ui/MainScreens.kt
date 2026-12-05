@@ -1538,35 +1538,34 @@ internal fun ServersScreen(
      * "暂无结果" on the card instead of the pre-test bolt). */
     latencyProvisionalIds: Set<String> = emptySet(),
     onTestLatency: (String) -> Unit,
-    /** S8: the Boolean is forceRetest — the dialog's "重测已测节点". */
+    /** S8: the Boolean is forceRetest — the Settings "重测已测节点" default. */
     onTestGroupLatency: (List<String>, Boolean) -> Unit,
     downloadGroupId: String?,
     speedTestSizeMb: Int,
     onTestGroupDownload: (groupId: String, nodeIds: List<String>, forceRetest: Boolean) -> Unit,
     /** True until the first warmServerSections() lands (MallocGfwApp). */
     serversLoading: Boolean = false,
-    onSpeedTestSizeChange: (Int) -> Unit = {},
-    onClearTestResults: (() -> Unit)? = null,
     /**
-     * F7 (Hiddify HISTORY.md v5.9.9): long-press the dialog title or the
-     * top-bar download button to open the speed-test settings.
-     * Default no-op keeps the screenshot tests compiling.
+     * The persisted download-run defaults from Settings → General →
+     * Speed test (user decision 2026-12-05: the adjustment page moved
+     * to Settings; the top-bar download button runs directly with
+     * these and no longer opens a dialog). Defaults are the out-of-box
+     * defaults, keeping the screenshot tests compiling.
      */
-    onOpenSpeedTestSettings: () -> Unit = {},
+    speedTestScope: com.mallocgfw.app.model.SpeedTestScope = com.mallocgfw.app.model.SpeedTestScope.Top10,
+    speedTestForceRetest: Boolean = false,
     /**
      * Top-bar action triggers, hoisted to MallocGfwApp (user feedback
      * 2026-12-04): the top bar is rendered by the scaffold, outside
-     * this screen, so locate / one-tap latency arrive as nonces and the
-     * speed-test dialog's open state lives above. Observed with
-     * LaunchedEffect below — the same nonce pattern the one-tap latency
-     * trigger already used locally. Defaults keep the screenshot tests
-     * compiling (no top bar there: the buttons never fire).
+     * this screen, so locate / one-tap latency / download test arrive
+     * as nonces. Observed with LaunchedEffect below — the same nonce
+     * pattern the one-tap latency trigger already used locally.
+     * Defaults keep the screenshot tests compiling (no top bar there:
+     * the buttons never fire).
      */
     locateNonce: Int = 0,
     oneTapLatencyNonce: Int = 0,
-    speedTestDialogOpen: Boolean = false,
-    /** Dismiss the speed-test dialog (the top bar opens it). */
-    onSpeedTestDialogDismiss: () -> Unit = {},
+    downloadTestNonce: Int = 0,
     /**
      * Hide timed-out proxies (FlClash parity): when true, nodes whose
      * latency test failed are filtered out of the grid below.
@@ -1597,11 +1596,11 @@ internal fun ServersScreen(
     val allNodes = remember(subscriptionSections) { subscriptionSections.flatMap { it.servers } }
 
     // ---- Local controls ----
-    // The speed-test dialog's open state and the locate / one-tap
-    // latency triggers live in MallocGfwApp now (2026-12-04: the three
-    // actions moved into the fixed top bar next to "+", and the top bar
-    // is rendered by the scaffold, outside this screen). They arrive as
-    // parameters above and are observed with LaunchedEffect below.
+    // The locate / one-tap latency / download-test triggers live in
+    // MallocGfwApp now (2026-12-04: the three actions moved into the
+    // fixed top bar next to "+", and the top bar is rendered by the
+    // scaffold, outside this screen). They arrive as nonce parameters
+    // above and are observed with LaunchedEffect below.
     // bulkTestingActive still gates the Hiddify pin release (below) —
     // the results panel it used to auto-open is gone (user feedback
     // 2026-12-04: results are read straight off the cards).
@@ -1687,7 +1686,35 @@ internal fun ServersScreen(
     LaunchedEffect(oneTapLatencyNonce) {
         val allIds = currentSection?.servers.orEmpty().map { it.id }
         if (oneTapLatencyNonce > 0 && allIds.isNotEmpty()) {
-            onTestGroupLatency(allIds, false)
+            // The retest switch is a persisted Settings default now
+            // (2026-12-05), shared by the group latency and download
+            // runs — off by default, so a repeat tap skips nodes tested
+            // in the last 15 minutes instead of re-running the group.
+            onTestGroupLatency(allIds, speedTestForceRetest)
+        }
+    }
+    // Direct download run (2026-12-05): the top-bar download button no
+    // longer opens the adjustment dialog — that page moved to Settings.
+    // A tap runs the current group at once with the persisted defaults
+    // (scope + size + retest switch): out of the box the fastest 10 at
+    // 5 MB, skipping nodes download-tested in the last 15 minutes, so a
+    // repeat tap after a full run never re-tests the whole group.
+    // Selection is the pure [selectSpeedTestScope]; the engine
+    // (testGroupDownload) partitions recently-tested / unsupported
+    // nodes itself and reports when nothing will run, exactly as it
+    // did for the dialog's Start.
+    LaunchedEffect(downloadTestNonce) {
+        if (downloadTestNonce > 0) {
+            val section = currentSection
+            val chosen = selectSpeedTestScope(
+                section?.servers.orEmpty(),
+                speedTestScope,
+                freshMs,
+                System.currentTimeMillis(),
+            )
+            if (section != null && chosen.isNotEmpty()) {
+                onTestGroupDownload(section.group.id, chosen.map { it.id }, speedTestForceRetest)
+            }
         }
     }
     // Per-group scroll memory (FlClash ProxiesTabView PageStorageKey):
@@ -1921,33 +1948,13 @@ internal fun ServersScreen(
         }
     }
 
-    if (speedTestDialogOpen) {
-        NodesSpeedTestDialog(
-            // The dialog tests the current group's FULL list (B1: same
-            // rule as the one-tap bolt above — the hide-timeout switch
-            // filters rendering only, never the test input, so a hidden
-            // timed-out node can be re-tested and come back). The dialog
-            // still only counts the nodes that will actually run.
-            // Opened only from the top-bar download button; download-only
-            // since 2026-12-04 (latency is the top-bar bolt's one tap).
-            nodes = currentSection?.servers.orEmpty(),
-            sizeMb = speedTestSizeMb,
-            freshMs = freshMs,
-            onSizeChange = onSpeedTestSizeChange,
-            onClearResults = onClearTestResults,
-            // Start dismisses the dialog (the ChoiceDialogFrame pattern:
-            // every other caller dismisses in onSave; this one never did,
-            // so after "开始测试" the dialog played its exit animation and
-            // then stayed mounted invisible, with back/outside-tap
-            // swallowed by the frame's exit guard).
-            onTestDownload = { groupId, ids, forceRetest ->
-                onSpeedTestDialogDismiss()
-                onTestGroupDownload(groupId, ids, forceRetest)
-            },
-            onOpenSpeedTestSettings = onOpenSpeedTestSettings,
-            onDismiss = onSpeedTestDialogDismiss,
-        )
-    }
+    // No speed-test dialog here anymore (2026-12-05): the adjustment
+    // page moved to Settings → General → Speed test, and the top-bar
+    // download button runs directly — see the downloadTestNonce effect
+    // above. The run input is still the current group's FULL list
+    // before scope selection (B1: the hide-timeout switch filters
+    // rendering only, never the test input, so a hidden timed-out node
+    // can be re-tested and come back).
 }
 
 /**
