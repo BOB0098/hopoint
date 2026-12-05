@@ -572,6 +572,21 @@ object ManualNodeFactory {
                 require(draft.realityPublicKey.trim().isNotBlank()) { tr("REALITY 需要填写公钥。", "REALITY needs a public key.", "Для REALITY нужен открытый ключ.") }
             }
         }
+
+        // Combination gate, same rule set as the stored-outbound gate: build
+        // the outbound this draft would save and run NodeCompatibility's
+        // combination checks over it, so an illegal REALITY × transport or
+        // Vision pairing, or a malformed REALITY parameter, is refused at
+        // save time instead of at connect time. Protocols whose outbound
+        // can't be built here (SSR) skip the check; their own requires above
+        // have already run.
+        runCatching {
+            buildOutboundConfig(draft, address, parsePort(draft.port, field = tr("端口", "Port", "Порт")))
+        }.getOrNull()?.let { outbound ->
+            NodeCompatibility.combinationReasonFor(outbound)?.let { reason ->
+                throw IllegalArgumentException(reason)
+            }
+        }
     }
 
     fun exampleName(protocol: LocalNodeProtocol): String {

@@ -1,15 +1,10 @@
 package com.mallocgfw.app.model
 
 /**
- * A deterministic configuration problem with this node (or its chain):
- * the generated config can never run as-is, so retrying the same node is
- * pointless — the failure must be recorded against the node, shown to the
- * user, and never fed into an automatic retry / failover loop.
- *
- * NOTE (sub-task B placeholder): sub-task A owns this type and raises it
- * from the config-generation layer. It is defined here, with exactly the
- * agreed name / package / supertype, so the failure classification in
- * `xray/CoreFailure.kt` can compile against the contract before A's code
- * lands; the integration pass deduplicates it if A ships its own copy.
+ * A deterministic configuration failure: the node (or its pre-proxy chain)
+ * can never run as configured, so retrying or auto-reconnecting is pointless.
+ * Thrown by the config factory at the points where a node incompatibility or
+ * chain problem previously surfaced as a plain [IllegalStateException], so
+ * failure classification can tell "fix the node" apart from network errors.
  */
 class NodeIncompatibleException(message: String) : IllegalStateException(message)
