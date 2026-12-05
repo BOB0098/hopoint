@@ -31,7 +31,7 @@ internal val PendingBannerColor: Color get() = if (IsLightTheme) Color(0xFFDFF5E
 internal val SelectedTabBackgroundColor: Color get() = Primary.copy(alpha = if (IsLightTheme) 0.12f else 0.20f)
 internal val SelectedTabForegroundColor: Color get() = Primary
 internal val BottomBarSurfaceColor: Color get() = if (IsLightTheme) Color(0xF7FFFFFF) else Color(0xF20C1730)
-internal val FixedTopBarSurfaceColor: Color get() = if (IsLightTheme) Color(0xF2FFFFFF) else Color(0xF2070D1F)
+internal val FixedTopBarSurfaceColor: Color get() = if (IsLightTheme) Color(0xF2FAF9F7) else Color(0xF2070D1F)
 internal val CardOutlineColor: Color get() = if (IsLightTheme) Color(0x0F0A1530) else Color(0x14FFFFFF)
 /** Shade under a group's node rows, so they read as its contents. */
 // Redesign phase 1 (DESIGN.md §2/§3.6): the group card is the lavender

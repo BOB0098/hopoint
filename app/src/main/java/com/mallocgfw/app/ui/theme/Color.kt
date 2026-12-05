@@ -45,21 +45,23 @@ internal val DarkTextPrimaryColor = Color(0xFFF5F7FF)
 internal val DarkTextSecondaryColor = Color(0xFFA3AED0)
 internal val DarkOutlineColor = Color(0x24FFFFFF)
 
-// Light: reference values. Background and Surface are both pure white;
-// the stepped surfaces are warm paper greys, not navy tints, so grouped
-// cards read as paper notes on a white desk.
-internal val LightBackgroundColor = Color(0xFFFFFFFF)
+// Light: reference values. The background is a warm paper white (pure
+// white read as glaring); cards stay pure white Surface, so they layer
+// off the page instead of melting into it. The stepped surfaces are
+// warm paper greys, not navy tints.
+internal val LightBackgroundColor = Color(0xFFFAF9F7)
 internal val LightSurfaceColor = Color(0xFFFFFFFF)
-internal val LightSurfaceLowColor = Color(0xFFF7F6F3)
-internal val LightSurfaceHighColor = Color(0xFFEFEEEB)
-internal val LightSurfaceBrightColor = Color(0xFFE8E6E1)
+internal val LightSurfaceLowColor = Color(0xFFF4F3EF)
+internal val LightSurfaceHighColor = Color(0xFFECEAE4)
+internal val LightSurfaceBrightColor = Color(0xFFE3E0D8)
 internal val LightPrimaryColor = Color(0xFF5645D4)
 internal val LightPrimaryStrongColor = Color(0xFF4636B8)
 internal val LightSecondaryColor = Color(0xFF7C6FE8)
 internal val LightTextPrimaryColor = Color(0xFF0A1530)
-// 0xFF47536E: 7.69:1 on white, 7.12:1 on SurfaceLow 0xFFF7F6F3,
-// 6.63:1 on SurfaceHigh 0xFFEFEEEB, 6.17:1 on SurfaceBright 0xFFE8E6E1
-// — passes AA on every light surface. White text on LightSecondary
+// 0xFF47536E: 7.31:1 on the warm paper background 0xFFFAF9F7, 7.69:1 on
+// white Surface, 6.93:1 on SurfaceLow 0xFFF4F3EF, 6.39:1 on SurfaceHigh
+// 0xFFECEAE4, 5.83:1 on SurfaceBright 0xFFE3E0D8 — passes AA on every
+// light surface. White text on LightSecondary
 // 0xFF7C6FE8 is only 3.97:1, so in light the secondary is for icons and
 // decorative fills, never body text (dark carries ink on it at 9.22:1).
 internal val LightTextSecondaryColor = Color(0xFF47536E)
