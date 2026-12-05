@@ -353,13 +353,14 @@ internal fun ListRow(
  * list_row.dart): min 44dp, single-line 53dp (22 title + 2×15.5),
  * two-line 62dp (22 + 20 + 2×10). Hopoint's type scale already holds both
  * sizes: title 17sp/22 ([TypeScale.CardTitle]), subtitle 15sp/20
- * ([TypeScale.Body]). Rows carry 10dp vertical padding; the min heights
- * centre single-line content at exactly 15.5dp top/bottom. The 44dp
+ * ([TypeScale.Body]). Rows carry 12dp vertical padding (Spacing.Large, layout audit
+ * 2026-12-05: was the off-scale 10dp literal); the min heights
+ * centre single-line content. The 44dp
  * minimum is subsumed by the 53/62dp heights.
  */
 private val SettingRowOneLineMinHeight = 53.dp
 private val SettingRowTwoLineMinHeight = 62.dp
-private val SettingRowVerticalPadding = 10.dp
+private val SettingRowVerticalPadding = Spacing.Large
 
 /**
  * One FlClash grouped-list section: a 17sp semibold header in
@@ -607,7 +608,7 @@ internal fun MediaRoutingServiceRow(
             .clip(Radius.MediumShape)
             .background(ControlSurfaceColor)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = Spacing.Large),
+            .padding(horizontal = Spacing.XLarge, vertical = Spacing.Large),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
@@ -656,7 +657,7 @@ internal fun MediaRoutingNodeRow(
             .clip(Radius.MediumShape)
             .background(if (enabled) ControlSurfaceColor else ControlSurfaceColor.copy(alpha = 0.5f))
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = Spacing.Large),
+            .padding(horizontal = Spacing.XLarge, vertical = Spacing.Large),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
@@ -759,7 +760,7 @@ internal fun SearchField(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = null,
                     tint = iconTint,
-                    modifier = Modifier.size(19.dp),
+                    modifier = Modifier.size(IconSize.Small),
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Box(
@@ -847,8 +848,8 @@ internal fun <T> SegmentedControl(
             .fillMaxWidth()
             .clip(Radius.MediumShape)
             .background(trackColor)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(3.dp),
+            .padding(Spacing.XSmall),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.XSmall),
     ) {
         options.forEach { (value, label) ->
             val active = value == selected
@@ -871,7 +872,7 @@ internal fun <T> SegmentedControl(
                         role = Role.RadioButton
                         if (disabled) disabled()
                     }
-                    .padding(vertical = 9.dp),
+                    .padding(vertical = Spacing.Medium),
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
@@ -1085,7 +1086,7 @@ internal fun flattenJsonParameters(
 internal fun NoteBox(text: String, onClick: (() -> Unit)? = null) {
     val base = Modifier
         .fillMaxWidth()
-        .padding(top = 10.dp)
+        .padding(top = Spacing.Large)
         .clip(Radius.MediumShape)
         .background(ControlSurfaceColor)
     Text(
@@ -1096,7 +1097,7 @@ internal fun NoteBox(text: String, onClick: (() -> Unit)? = null) {
         // Tappable only when onClick is supplied (the "失败 N 项" banner);
         // plain text elsewhere. The banner text itself says to tap it.
         modifier = (if (onClick != null) base.clickable(onClick = onClick) else base)
-            .padding(horizontal = Spacing.Large, vertical = 10.dp),
+            .padding(horizontal = Spacing.Large, vertical = Spacing.Large),
     )
 }
 
@@ -1111,7 +1112,7 @@ internal fun ButtonRow(
 ) {
     // Three buttons in one row truncate their labels; give the primary
     // action its own full-width row and pair the secondary ones below.
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
         CompactPrimaryActionButton(
             text = primaryText,
             enabled = true,
@@ -1120,7 +1121,7 @@ internal fun ButtonRow(
         )
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
         ) {
             CompactOutlinedActionButton(
                 text = secondaryText,
@@ -1148,7 +1149,7 @@ internal fun CompactButtonRow(
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
         CompactPrimaryActionButton(
             text = primaryText,
@@ -1302,7 +1303,7 @@ internal fun StatusPill(
         modifier = Modifier
             .clip(CircleShape)
             .background(background)
-            .padding(horizontal = if (compact) Spacing.Medium else 10.dp, vertical = if (compact) 3.dp else 5.dp),
+            .padding(horizontal = if (compact) Spacing.Medium else Spacing.Large, vertical = if (compact) Spacing.XSmall else Spacing.Small),
     )
 }
 
@@ -1499,7 +1500,7 @@ internal fun CompactIconAction(
             icon,
             contentDescription = contentDescription,
             tint = if (enabled) tint else tint.copy(alpha = tint.alpha * 0.35f),
-            modifier = Modifier.size(19.dp),
+            modifier = Modifier.size(IconSize.Small),
         )
     }
 }

@@ -223,13 +223,13 @@ internal fun ChoiceDialogFrame(
                         Text(subtitle, color = TextSecondary, fontSize = TypeScale.Meta, lineHeight = TypeScale.MetaLine)
                     }
                 }
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(Spacing.XLarge))
                 content()
                 if (note != null) {
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(Spacing.Large))
                     Text(note, color = TextSecondary, fontSize = TypeScale.Tiny, lineHeight = TypeScale.TinyLine, modifier = Modifier.padding(start = Spacing.XSmall))
                 }
-                Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(Spacing.Large))
                 Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                     if (dismissText != null) {
                         Box(
@@ -281,7 +281,7 @@ internal fun DnsSettingsDialog(
         onDismiss = onDismiss,
         onSave = { onConfirm(mode, if (mode == AppDnsMode.Custom) DnsInput.normalize(custom) else custom) },
     ) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                     ChoiceOptionCard(
                         icon = Icons.Rounded.Smartphone,
                         title = uiText("系统 DNS", "System DNS", "Системный DNS"),
@@ -311,7 +311,7 @@ internal fun DnsSettingsDialog(
                 }
 
                 if (mode == AppDnsMode.Custom) {
-                    Spacer(modifier = Modifier.height(14.dp))
+                    Spacer(modifier = Modifier.height(Spacing.Large))
                     OutlinedTextField(
                         value = custom,
                         // A Chinese input method types 。 and ： for . and :; show and keep ASCII.
@@ -323,7 +323,7 @@ internal fun DnsSettingsDialog(
                         placeholder = { CompactInputPlaceholder("8.8.8.8 / https://… / tls://… / quic://…") },
                         isError = custom.isNotBlank() && !customValid,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                        shape = RoundedCornerShape(14.dp),
+                        shape = Radius.MediumShape,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedContainerColor = SurfaceLow,
                             unfocusedContainerColor = SurfaceLow,
@@ -384,7 +384,7 @@ internal fun DnsSettingsDialog(
                         color = TextSecondary,
                         fontSize = TypeScale.Meta,
                         lineHeight = TypeScale.MetaLine,
-                        modifier = Modifier.padding(top = 10.dp, bottom = Spacing.Medium, start = Spacing.XSmall),
+                        modifier = Modifier.padding(top = Spacing.Large, bottom = Spacing.Medium, start = Spacing.XSmall),
                     )
                     DnsPresetRow(DnsInput.encryptedPresets, custom) { custom = it }
                 }
@@ -443,7 +443,7 @@ internal fun DelayTestSettingsDialog(
                 textStyle = compactInputTextStyle(),
                 label = { CompactInputLabel(uiText("测速地址", "Test URL", "Адрес проверки")) },
                 trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = presetMenuExpanded) },
-                shape = RoundedCornerShape(14.dp),
+                shape = Radius.MediumShape,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = SurfaceLow,
                     unfocusedContainerColor = SurfaceLow,
@@ -496,7 +496,7 @@ internal fun DelayTestSettingsDialog(
             }
         }
         if (preset == DELAY_TEST_URL_CUSTOM) {
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(Spacing.Large))
             OutlinedTextField(
                 value = url,
                 onValueChange = { url = it },
@@ -507,7 +507,7 @@ internal fun DelayTestSettingsDialog(
                 placeholder = { CompactInputPlaceholder("http://www.gstatic.com/generate_204") },
                 isError = url.isNotBlank() && !urlValid,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                shape = RoundedCornerShape(14.dp),
+                shape = Radius.MediumShape,
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedContainerColor = SurfaceLow,
                     unfocusedContainerColor = SurfaceLow,
@@ -530,7 +530,7 @@ internal fun DelayTestSettingsDialog(
                 )
             }
         }
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(Spacing.Large))
         Text(
             text = uiText("超时", "Timeout", "Тайм-аут"),
             color = TextSecondary,
@@ -605,7 +605,7 @@ internal fun LanguageDialog(
         onDismiss = onDismiss,
         onSave = { onConfirm(pending) },
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
             AppLanguage.entries.forEach { language ->
                 ChoiceOptionCard(
                     icon = if (language == AppLanguage.System) Icons.Rounded.Smartphone else Icons.Rounded.Translate,
@@ -698,14 +698,14 @@ internal fun QuickTileDialog(
                 .fillMaxWidth()
                 .clip(Radius.XLargeShape)
                 .background(SurfaceLow)
-                .padding(vertical = 18.dp),
+                .padding(vertical = Spacing.XLarge),
             contentAlignment = Alignment.Center,
         ) {
             Row(
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(Primary)
-                    .padding(start = Spacing.XLarge, end = 26.dp, top = Spacing.Large, bottom = Spacing.Large),
+                    .padding(start = Spacing.XLarge, end = Spacing.XXXLarge, top = Spacing.Large, bottom = Spacing.Large),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
             ) {
@@ -716,7 +716,7 @@ internal fun QuickTileDialog(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(Spacing.Large))
         val steps = if (canRequest) {
             listOf(
                 uiText("点“继续”后，系统会弹出确认框。", "Tap Continue and Android shows a confirmation.", "Нажмите «Продолжить» — Android покажет подтверждение."),
@@ -729,9 +729,9 @@ internal fun QuickTileDialog(
                 uiText("找到“落点 VPN”，按住拖到上方。", "Find \"Hopoint VPN\" and drag it up.", "Найдите «Hopoint VPN» и перетащите наверх."),
             )
         }
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
             steps.forEachIndexed { index, step ->
-                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                     Box(
                         modifier = Modifier
                             .size(22.dp)
@@ -769,7 +769,7 @@ internal fun ChoiceOptionCard(
             .background(if (selected) Primary.copy(alpha = if (IsLightTheme) 0.10f else 0.16f) else SurfaceLow)
             .border(1.5.dp, if (selected) Primary.copy(alpha = 0.7f) else Color.Transparent, shape)
             .clickable(role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = Spacing.Large),
+            .padding(horizontal = Spacing.XLarge, vertical = Spacing.Large)
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
@@ -876,7 +876,7 @@ internal fun WebDavSettingsDialog(
                 placeholder = { CompactInputPlaceholder("https://dav.example.com/backups") },
                 isError = serverUrl.isNotBlank() && !urlValid,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
-                shape = RoundedCornerShape(14.dp),
+                shape = Radius.MediumShape,
                 colors = fieldColors,
             )
             OutlinedTextField(
@@ -887,7 +887,7 @@ internal fun WebDavSettingsDialog(
                 textStyle = compactInputTextStyle(),
                 label = { CompactInputLabel(uiText("账号", "Username", "Имя пользователя")) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Text),
-                shape = RoundedCornerShape(14.dp),
+                shape = Radius.MediumShape,
                 colors = fieldColors,
             )
             OutlinedTextField(
@@ -899,7 +899,7 @@ internal fun WebDavSettingsDialog(
                 label = { CompactInputLabel(uiText("密码", "Password", "Пароль")) },
                 visualTransformation = PasswordVisualTransformation(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                shape = RoundedCornerShape(14.dp),
+                shape = Radius.MediumShape,
                 colors = fieldColors,
             )
             if (!canSave) {
