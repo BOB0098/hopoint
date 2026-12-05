@@ -226,7 +226,8 @@ internal fun ServerGridCard(
     val isStaleLatency = server.latencyMs > 0 &&
         System.currentTimeMillis() - server.latencyTestedAtMs > NodeLatencyStaleAfterMs
     SurfaceCard(
-        shape = Radius.LargeShape,
+        // Cards on the 8dp tier (DESIGN.md §3.3, phase 2 radius consolidation).
+        shape = Radius.MediumShape,
         border = if (selected) BorderStroke(1.dp, Primary) else null,
         contentPadding = PaddingValues(horizontal = Spacing.ContentPadding, vertical = Spacing.Medium),
         modifier = modifier
@@ -236,7 +237,7 @@ internal fun ServerGridCard(
             // + 21 protocol/latency row + 4+15 meta line + 4+15
             // download line, rounded up 3 for font-metric slack.
             .height(120.dp)
-            .clip(Radius.LargeShape)
+            .clip(Radius.MediumShape)
             // TalkBack action label: tap selects an unselected card and
             // opens the detail of the already-selected one; the label
             // says which (same as the old list row).

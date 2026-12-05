@@ -88,33 +88,31 @@ internal object Spacing {
 }
 
 /**
- * Radius tokens (P1, P0 H3). Canonical scale: the existing AppShapes
- * 8/12/16/22/28dp plus ExtraSmall for hairline chips and Pill for
- * full-bleed/pill shapes. Every [RoundedCornerShape] call site should use
- * one of these [RoundedCornerShape] values (or CircleShape for circles).
+ * Radius tokens (P1, P0 H3). Every [RoundedCornerShape] call site should
+ * use one of these [RoundedCornerShape] values (or CircleShape for
+ * circles).
  *
- * Migration map for the literals found in the codebase (counts are
- * RoundedCornerShape occurrences at P1 time):
- * 14.dp x30 -> [Medium] 12.dp (nearest canonical; dominant off-scale value)
- * 18.dp x5  -> [Large] 16.dp
- * 20.dp x3  -> [XLarge] 22.dp
- * 24.dp x4  -> [XXLarge] 28.dp
- * 10.dp x3  -> [Medium] 12.dp
- * 9.dp x1   -> [Small] 8.dp
- * 6.dp x4   -> [Small] 8.dp
- * 3.dp x3, 2.dp x1 -> [ExtraSmall] 4.dp
- * 999.dp x1 -> [Pill]; `50%` shapes -> [Pill] or CircleShape as before
- * 8/12/16/22/28.dp -> Small/Medium/Large/XLarge/XXLarge (no change)
- * P2: verify the 14.dp -> 12.dp and 18.dp -> 16.dp steps visually; they are
- * the only down-steps larger than 2dp.
+ * Phase 2 consolidation (DESIGN.md §3.3, layout audit §2): the old
+ * 4/8/12/16/22/28 scale is retired onto the approved squared system —
+ * the same five tiers as AppShapes in Theme.kt (6/8/8/12/12). Roles:
+ * chips and hairline surfaces -> [ExtraSmall] 6; buttons and cards ->
+ * [Small]/[Medium] 8 (DESIGN.md: 卡片统一收至 8dp 方角); dialogs,
+ * sheets and large panels -> [Large]/[XLarge]/[XXLarge] 12. The tier
+ * names are kept so call sites did not need to move; only the values
+ * above the 8dp line collapsed (16/22/28 -> 12) and the two lowest
+ * tiers aligned (4 -> 6, 12 -> 8). [Pill] is unchanged.
+ *
+ * Historical P1 migration map (literals at P1 time, for reference):
+ * 14.dp -> Medium, 18.dp -> Large, 20.dp -> XLarge, 24.dp -> XXLarge,
+ * 10.dp -> Medium, 9/6.dp -> Small, 3/2.dp -> ExtraSmall, 999.dp -> Pill.
  */
 internal object Radius {
-    val ExtraSmall = 4.dp
+    val ExtraSmall = 6.dp
     val Small = 8.dp
-    val Medium = 12.dp
-    val Large = 16.dp
-    val XLarge = 22.dp
-    val XXLarge = 28.dp
+    val Medium = 8.dp
+    val Large = 12.dp
+    val XLarge = 12.dp
+    val XXLarge = 12.dp
     /** Full-bleed / pill radius (replaces the 999.dp literal). */
     val Pill = 999.dp
 

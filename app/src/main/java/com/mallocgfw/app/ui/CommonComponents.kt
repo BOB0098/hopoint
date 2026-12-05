@@ -905,7 +905,9 @@ internal fun <T> SegmentedControl(
  * are text/rows and pills, not inset rounded rects, so the rule's
  * "separate surfaces" escape applies there.
  */
-internal val CardRadius = Radius.XXLarge
+// Phase 2: cards sit on the 8dp tier (DESIGN.md §3.3: 卡片统一收至
+// 8dp 方角); this was Radius.XXLarge (28dp) before the consolidation.
+internal val CardRadius = Radius.Medium
 
 /**
  * Plain card: solid surface on the neutral canvas. [background] is only for
@@ -1180,7 +1182,7 @@ internal fun CompactPrimaryActionButton(
         // (a11y) min-height, not fixed height: at large system font
         // scale the label grows past 48dp and a fixed height clips it.
         modifier = modifier.heightIn(min = ButtonHeight.Medium),
-        shape = Radius.XLargeShape,  // 22dp, not the off-token 14dp literal: buttons join the large-radius family with the 28dp cards (better-ui, converge onto the token set; 12dp would be an invisible -2dp step),
+        shape = Radius.SmallShape,  // 8dp: buttons sit on the squared 8dp tier with the cards (DESIGN.md §3.3, phase 2 radius consolidation),
         colors = ButtonDefaults.buttonColors(
             containerColor = containerColor,
             contentColor = AccentContentColor,
@@ -1211,7 +1213,7 @@ internal fun CompactOutlinedActionButton(
         // (a11y) min-height, not fixed height: at large system font
         // scale the label grows past 48dp and a fixed height clips it.
         modifier = modifier.heightIn(min = ButtonHeight.Medium),
-        shape = Radius.XLargeShape,  // 22dp, not the off-token 14dp literal: buttons join the large-radius family with the 28dp cards (better-ui, converge onto the token set; 12dp would be an invisible -2dp step),
+        shape = Radius.SmallShape,  // 8dp: buttons sit on the squared 8dp tier with the cards (DESIGN.md §3.3, phase 2 radius consolidation),
         colors = ButtonDefaults.buttonColors(
             containerColor = ControlSurfaceStrongColor,
             contentColor = TextPrimary,
@@ -1242,7 +1244,7 @@ internal fun PrimaryActionButton(
             // (a11y) min-height, not fixed height: at large system font
             // scale the label grows past 48dp and a fixed height clips it.
             .heightIn(min = ButtonHeight.Medium),
-        shape = Radius.XLargeShape,  // 22dp, not the off-token 14dp literal: buttons join the large-radius family with the 28dp cards (better-ui, converge onto the token set; 12dp would be an invisible -2dp step),
+        shape = Radius.SmallShape,  // 8dp: buttons sit on the squared 8dp tier with the cards (DESIGN.md §3.3, phase 2 radius consolidation),
         colors = ButtonDefaults.buttonColors(
             // P1 open finding: white on Primary (0xFF0F9D6E) is only 3.46:1.
             // PrimaryStrong (0xFF0B7F59) is 5.01:1; dark 0xFF2CC488 vs the
@@ -1269,7 +1271,7 @@ internal fun OutlinedActionButton(
             // (a11y) min-height, not fixed height: at large system font
             // scale the label grows past 48dp and a fixed height clips it.
             .heightIn(min = ButtonHeight.Medium),
-        shape = Radius.XLargeShape,  // 22dp, not the off-token 14dp literal: buttons join the large-radius family with the 28dp cards (better-ui, converge onto the token set; 12dp would be an invisible -2dp step),
+        shape = Radius.SmallShape,  // 8dp: buttons sit on the squared 8dp tier with the cards (DESIGN.md §3.3, phase 2 radius consolidation),
         colors = ButtonDefaults.buttonColors(
             containerColor = ControlSurfaceStrongColor,
             contentColor = TextPrimary,
