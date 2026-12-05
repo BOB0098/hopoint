@@ -88,11 +88,13 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mallocgfw.app.model.AutoSelectEngine
 import com.mallocgfw.app.model.ConnectionStatus
 import com.mallocgfw.app.model.ProxyMode
@@ -1449,11 +1451,41 @@ private fun CurrentNodeCard(
 /**
  * Round badge for a node: the country flag when one can be told from the name
  * (see NodeFlags), otherwise the first letter / emoji of the name.
+ *
+ * A flag emoji is an opaque square glyph — it can never be made transparent —
+ * so instead of parking it on a tinted chip (whose colour fought both the
+ * flag's own colours and the card), the glyph is drawn oversized inside a
+ * circle clip with nothing behind it: the square corners are cropped away
+ * and the flag itself becomes the round avatar, sitting directly on the
+ * card surface. The initial-letter fallback keeps the tinted chip.
  */
 @Composable
 internal fun NodeAvatar(server: ServerNode, size: androidx.compose.ui.unit.Dp = 40.dp) {
+    val flag = remember(server.name) { NodeFlags.flagFor(server.name) }
+    if (flag != null) {
+        // Oversize factor: the glyph must cover the whole circle so the clip
+        // crops its corners; at 1:1 the emoji's internal bearings leave a
+        // ring of card colour and the square corners still show.
+        val glyphSize = (size.value * 1.55f).sp
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = flag,
+                fontSize = glyphSize,
+                lineHeight = glyphSize,
+                style = TextStyle(platformStyle = PlatformTextStyle(includeFontPadding = false)),
+                softWrap = false,
+                maxLines = 1,
+            )
+        }
+        return
+    }
     val label = remember(server.name) {
-        NodeFlags.flagFor(server.name) ?: server.name.trim().let { name ->
+        server.name.trim().let { name ->
             val codePoint = name.codePointAt(0).takeIf { name.isNotEmpty() }
             when {
                 codePoint == null -> "?"
