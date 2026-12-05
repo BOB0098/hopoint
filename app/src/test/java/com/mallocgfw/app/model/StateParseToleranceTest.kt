@@ -26,8 +26,8 @@ class StateParseToleranceTest {
             put("subscription", "Local")
         }
 
-    private fun stateJson(vararg arrays: Pair<String, JSONArray>): JSONObject =
-        JSONObject().apply { arrays.forEach { (key, arr) -> put(key, arr) } }
+    private fun stateJson(vararg entries: Pair<String, Any>): JSONObject =
+        JSONObject().apply { entries.forEach { (key, value) -> put(key, value) } }
 
     @Test
     fun `node missing id is skipped, other nodes survive`() {
