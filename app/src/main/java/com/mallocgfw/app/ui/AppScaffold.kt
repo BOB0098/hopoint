@@ -15,7 +15,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -39,7 +38,7 @@ import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MyLocation
-import androidx.compose.material.icons.rounded.NightlightRound
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
@@ -145,7 +144,7 @@ internal fun AppScaffold(
     // Everything under the tab bar is recorded so the glass can refract it.
     val backdrop = rememberLayerBackdrop()
     val navigationBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val bottomInset = navigationBottom + GlassTabBarHeight + TabBarBottomMargin + Spacing.Medium
+    val bottomInset = navigationBottom + GlassTabBarHeight + Spacing.Medium
     CompositionLocalProvider(LocalBottomBarInset provides bottomInset) {
         Box(modifier = Modifier.fillMaxSize()) {
             Box(
@@ -185,8 +184,6 @@ internal fun AppScaffold(
         }
     }
 }
-
-private val TabBarBottomMargin = Spacing.Medium
 
 /**
  * The selected-row highlight (P0 L3). One computation for the concept;
@@ -244,14 +241,11 @@ private fun FloatingTabBar(
         selectedIndex = selectedIndex,
         onSelect = { index -> onSelectTab(tabs[index]) },
         backdrop = backdrop,
-        modifier = modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            // 16dp, not 20dp: the pill's edges sit on the shared page
-            // margin (better-layout, "Align to shared edges" +
-            // "Inset buttons from the edges"), so the bar lines up with
-            // the cards and titles above it. Pill grows 8dp wider.
-            .padding(start = Spacing.XLarge, end = Spacing.XLarge, bottom = TabBarBottomMargin),
+        // Docked bar (redesign phase 1, DESIGN.md §3.5): full width,
+        // flush to the bottom edge — no side/bottom margins and no
+        // navigation-bar inset, so the glass surface runs under the
+        // (transparent) system gesture area instead of floating above it.
+        modifier = modifier.fillMaxWidth(),
     )
 }
 
@@ -379,7 +373,7 @@ internal fun MainTopBar(
             modifier = Modifier.weight(1f),
         )
         Row(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             when (screen) {
@@ -555,7 +549,7 @@ internal fun AppTopBar(
 
 /**
  * Display-only staleness rule for a row's latency (research pattern 6):
- * a measured latency older than this is shown faded with a moon icon,
+ * a measured latency older than this is shown faded with a clock icon,
  * never as if it were fresh. No engine freshness window exists for
  * display, and AutoSelect's window is tied to its check-interval setting
  * (AutoSelect.kt: freshMs comes from checkIntervalMinutes), so 24h is the
@@ -719,18 +713,20 @@ internal fun ServerCard(
                 )
                 .heightIn(min = TouchTarget.Min)
                 // Cap: the widest honest values ("9999 ms" at
-                // SectionTitle, "12.5 MB/s" at Tiny) plus the 16.dp
-                // padding fit in 88.dp. Anything wider would squeeze
-                // the node name, so it ellipsizes inside the cap
-                // instead of growing.
-                .widthIn(min = TouchTarget.Min, max = 88.dp)
+                // SectionTitle, "12.5 MB/s" at Tiny) plus the stale
+                // state's clock icon (16.dp + 4.dp gap) and the 16.dp
+                // padding fit in 108.dp — at the old 88.dp the stale
+                // row ran out of width and the icon was squeezed to a
+                // sliver. Anything wider would squeeze the node name,
+                // so it ellipsizes inside the cap instead of growing.
+                .widthIn(min = TouchTarget.Min, max = 108.dp)
                 .padding(horizontal = Spacing.Medium, vertical = Spacing.Small),
             contentAlignment = Alignment.Center,
         ) {
             // Latency states (research patterns 4 and 6): never blank.
             // Testing shows LatencyText's "…" — in progress is honest.
             // Fresh shows the number; stale keeps the last number faded
-            // with a moon; untested shows a bolt + "待测速" (the user's
+            // with a clock; untested shows a bolt + "待测速" (the user's
             // 2026-12-04 11:12 wording, never "--"); failed shows a red
             // "失败". Every state taps through to onTestLatency — the
             // whole trailing box is the tap target (min 48.dp).
@@ -752,7 +748,7 @@ internal fun ServerCard(
                         horizontalArrangement = Arrangement.spacedBy(Spacing.XSmall),
                     ) {
                         // Hiddify resting state: keep the last latency
-                        // at 0.55 alpha + a moon icon beside it.
+                        // at 0.55 alpha + a clock icon beside it.
                         Box(modifier = Modifier.alpha(0.55f)) {
                             LatencyText(
                                 latencyMs = server.latencyMs,
@@ -761,9 +757,9 @@ internal fun ServerCard(
                             )
                         }
                         Icon(
-                            Icons.Rounded.NightlightRound,
+                            Icons.Rounded.Schedule,
                             // Decorative: the faded number is the
-                            // information; the moon only marks it stale.
+                            // information; the clock only marks it stale.
                             contentDescription = null,
                             tint = TextSecondary,
                             modifier = Modifier.size(IconSize.Small),

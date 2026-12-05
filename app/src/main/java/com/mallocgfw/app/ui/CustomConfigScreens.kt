@@ -143,7 +143,7 @@ internal fun CustomConfigScreen(
                 .weight(1f),
             textStyle = TextStyle(
                 fontFamily = FontFamily.Monospace,
-                fontSize = 13.sp,
+                fontSize = TypeScale.Meta,
                 lineHeight = 19.sp,
                 color = TextPrimary,
             ),
@@ -151,11 +151,11 @@ internal fun CustomConfigScreen(
                 Text(
                     text = uiText("粘贴完整的 Xray JSON 配置……", "Paste the full Xray JSON config…", "Вставьте полную JSON-конфигурацию Xray…"),
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 13.sp,
+                    fontSize = TypeScale.Meta,
                     color = TextSecondary,
                 )
             },
-            shape = RoundedCornerShape(14.dp),
+            shape = Radius.MediumShape,
             colors = ruleFieldColors(),
             singleLine = false,
             maxLines = Int.MAX_VALUE,
@@ -336,7 +336,7 @@ internal fun ConfigPreviewScreen(
                         Text(
                             text = shown.json,
                             fontFamily = FontFamily.Monospace,
-                            fontSize = 12.sp,
+                            fontSize = TypeScale.Tiny,
                             lineHeight = 17.sp,
                             color = TextPrimary,
                         )

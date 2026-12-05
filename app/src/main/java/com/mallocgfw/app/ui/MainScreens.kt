@@ -9,6 +9,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -41,7 +43,6 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
-import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Star
@@ -63,10 +64,11 @@ import com.mallocgfw.app.ui.theme.Primary
 import com.mallocgfw.app.ui.theme.PrimaryStrong
 import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.IsLightTheme
-import com.mallocgfw.app.ui.theme.Success
+import com.mallocgfw.app.ui.theme.LatencyFast
+import com.mallocgfw.app.ui.theme.LatencyMid
+import com.mallocgfw.app.ui.theme.LatencySlow
 import com.mallocgfw.app.ui.theme.Surface as SurfaceTone
 import com.mallocgfw.app.ui.theme.TextPrimary
-import com.mallocgfw.app.ui.theme.Warning
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -92,6 +94,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mallocgfw.app.model.AutoSelectEngine
 import com.mallocgfw.app.model.ConnectionStatus
 import com.mallocgfw.app.model.ProxyMode
@@ -148,11 +151,10 @@ internal fun HomeScreen(
     latencyProvisional: Boolean = false,
     onToggleConnection: () -> Unit,
     onRetestLatency: () -> Unit,
-    // F5: connection-health sheet — "use the fastest" goes through the
-    // same select + connect path as tapping a row on the nodes page;
-    // retest reuses the latency test. Null until wired at the call site.
+    // F5: "use the fastest" goes through the same select + connect path
+    // as tapping a row on the nodes page. Null until wired at the call
+    // site.
     onSwitchToFastest: ((String) -> Unit)? = null,
-    onRetestNode: ((String) -> Unit)? = null,
     onOpenNodeDetail: () -> Unit,
     onOpenStats: () -> Unit = {},
     onOpenImport: () -> Unit,
@@ -201,7 +203,6 @@ internal fun HomeScreen(
     var appSettings by AppStateField({ it.settings }) { s, v -> s.copy(settings = v) }
     var showQuickSettings by rememberSaveable { mutableStateOf(false) }
     var showSmartRouting by rememberSaveable { mutableStateOf(false) }
-    var showConnectionHealth by rememberSaveable { mutableStateOf(false) }
     // A4: fastest by the same aperture pickBeforeConnect uses (fresh,
     // stable, in the pool, runnable, unhidden) — not the raw lowest
     // latencyMs, which could be days old or belong to a node the pool
@@ -314,6 +315,9 @@ internal fun HomeScreen(
                     connectionStatus = connectionStatus,
                     proxyMode = proxyMode,
                     connectedAtMs = vpnSnapshot.connectedAtMs,
+                    currentServer = currentServer,
+                    latencyTesting = latencyTesting,
+                    latencyProvisional = latencyProvisional,
                     onToggleConnection = onToggleConnection,
                 )
                 SectionLabel("当前节点")
@@ -328,7 +332,6 @@ internal fun HomeScreen(
                     onSwitchToFastest = onSwitchToFastest,
                     onOpenImport = onOpenImport,
                     onOpenDetail = onOpenNodeDetail,
-                    onOpenConnectionHealth = { showConnectionHealth = true },
                     sharedTransitionScope = sharedTransitionScope,
                     animatedVisibilityScope = animatedVisibilityScope,
                     sharedKeyPrefix = sharedKeyPrefix,
@@ -359,12 +362,11 @@ internal fun HomeScreen(
                     sharedKeyPrefix = sharedKeyPrefix,
                 )
             }
-            item(key = "home-mode") {
-                OutboundModeCard(
-                    proxyMode = proxyMode,
-                    onOpenQuickSettings = { showQuickSettings = true },
-                )
-            }
+            // Feedback round 3 (user, 2026-12-05): the outbound-mode card
+            // left Home — the mode's canonical home is Settings ->
+            // Advanced -> Routing & rules, which already hosts the same
+            // picker (ProxyModeDialog, same persisted value). The Home
+            // quick-settings sheet keeps its picker as a shortcut.
             // a2: live connections (FlClash dashboard ConnectionsTableCard,
             // connections tab): the top 20 active connections by traffic,
             // refreshed every second while this card is composed. The
@@ -434,22 +436,6 @@ internal fun HomeScreen(
             onDismiss = { showSmartRouting = false },
         )
     }
-    if (showConnectionHealth) {
-        ConnectionHealthSheet(
-            currentServer = currentServer,
-            fastestServer = fastestServer,
-            connectionStatus = connectionStatus,
-            activeServerId = vpnSnapshot.activeServerId,
-            latencyTesting = latencyTesting,
-            onRetestCurrent = onRetestLatency,
-            onRetestNode = { id -> onRetestNode?.invoke(id) },
-            onSwitchToFastest = { id ->
-                showConnectionHealth = false
-                onSwitchToFastest?.invoke(id)
-            },
-            onDismiss = { showConnectionHealth = false },
-        )
-    }
 }
 
 @Composable
@@ -457,6 +443,9 @@ private fun ConnectHero(
     connectionStatus: ConnectionStatus,
     proxyMode: ProxyMode,
     connectedAtMs: Long?,
+    currentServer: ServerNode?,
+    latencyTesting: Boolean,
+    latencyProvisional: Boolean = false,
     onToggleConnection: () -> Unit,
 ) {
     val busy = connectionStatus == ConnectionStatus.Connecting ||
@@ -515,29 +504,29 @@ private fun ConnectHero(
             ConnectionStatus.Disconnected -> "Отключено"
         },
     )
-    // The hero is a compact control now, not a poster: the circle was
-    // 212.dp on a 360.dp phone (hero block 318.dp tall, ~45% of the first
-    // viewport) and the node card sat below the fold. The block is now
-    // 220.dp (12 top + 136 circle + 8 + 36 title + 4 + 20 subtitle + 4
-    // bottom), 98.dp shorter, so the node card is reachable without
-    // scrolling on a normal phone. Density, not cramming: the 24.dp group
-    // gaps around it stay.
-    Column(
+    // Phase 2 (DESIGN.md §3.4; layout audit L2): the hero is a horizontal
+    // band now, not a centred poster. The old stack (136.dp circle +
+    // 30.sp title + subtitle, 220.dp) pushed the node card and the speed
+    // card below the fold; the band is ~104.dp tall: the power button at
+    // 96.dp on the left, and on the right the status line (status,
+    // duration and mode merged into one line) over the current node's
+    // name / protocol / latency, so the first screen's golden zone
+    // carries the node itself, not just the button. The full node card
+    // stays directly below (detail entry, fastest-switch offer). The
+    // button still scales with the available width (30%, capped), so a
+    // 320.dp phone gets an ~86.dp button instead of a crowded one; all
+    // inner geometry stays a fraction of heroSize.
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = Spacing.Large, bottom = Spacing.TightGap),
-        horizontalAlignment = Alignment.CenterHorizontally,
+            .padding(top = Spacing.Medium, bottom = Spacing.TightGap),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(Spacing.XLarge),
     ) {
-        // The hero scales with the available width (adaptive: "Hold
-        // structure until it breaks"): 40% of the width, capped at 136.dp,
-        // so at 320.dp it is 128.dp instead of clipping or crowding the
-        // first viewport. All inner geometry is a fraction of heroSize, so
-        // the glow, rings, face and icon shrink in proportion.
         BoxWithConstraints(
-            modifier = Modifier.fillMaxWidth(),
             contentAlignment = Alignment.Center,
         ) {
-            val heroSize = minOf(maxWidth * 0.40f, 136.dp)
+            val heroSize = minOf(maxWidth * 0.30f, 96.dp)
             val heroScale = heroSize / 212.dp
             Box(
                 modifier = Modifier
@@ -624,33 +613,60 @@ private fun ConnectHero(
                 }
             }
         }
-        Text(
-            text = uiText(
-                when (connectionStatus) {
-                    ConnectionStatus.Connected -> "已连接"
-                    ConnectionStatus.Connecting -> "正在连接…"
-                    ConnectionStatus.Disconnecting -> "正在断开…"
-                    ConnectionStatus.Disconnected -> "未连接"
-                },
-            ),
-            color = TextPrimary,
-            fontSize = TypeScale.Hero,
-            lineHeight = TypeScale.HeroLine,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(top = Spacing.Medium),
-        )
-        ConnectionSubtitle(
-            connectionStatus = connectionStatus,
-            proxyMode = proxyMode,
-            connectedAtMs = connectedAtMs,
-        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(Spacing.TightGap),
+        ) {
+            ConnectionStatusLine(
+                connectionStatus = connectionStatus,
+                proxyMode = proxyMode,
+                connectedAtMs = connectedAtMs,
+            )
+            if (currentServer != null) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.ItemGap),
+                ) {
+                    Text(
+                        // Same name treatment as the node card below:
+                        // a leading flag belongs to the avatar, not the text.
+                        text = listOfNotNull(
+                            leadingFlagEmoji(currentServer.name)
+                                ?.let { currentServer.name.removePrefix(it).trimStart().ifBlank { null } }
+                                ?: currentServer.name,
+                            currentServer.protocol.takeIf { it.isNotBlank() }?.let(::protocolDisplayName),
+                        ).joinToString(" · "),
+                        color = TextSecondary,
+                        fontSize = TypeScale.Meta,
+                        lineHeight = TypeScale.MetaLine,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    LatencyText(
+                        latencyMs = currentServer.latencyMs,
+                        testing = latencyTesting,
+                        provisional = latencyProvisional,
+                    )
+                }
+            } else {
+                Text(
+                    text = uiText("轻触按钮开始连接", "Tap to connect"),
+                    color = TextSecondary,
+                    fontSize = TypeScale.Meta,
+                    lineHeight = TypeScale.MetaLine,
+                )
+            }
+        }
     }
 }
 
-/** The hero subtitle. Owns the connected-duration ticker so the 1s tick
- * recomposes only this Text, not the whole HomeScreen (scan 1.1). */
+/** The hero's status line. Owns the connected-duration ticker so the 1s
+ * tick recomposes only this Text, not the whole HomeScreen (scan 1.1).
+ * Status, duration and mode share one line (DESIGN.md §3.4: 状态与时长
+ * 合并一行) instead of the old 30.sp title over a separate subtitle. */
 @Composable
-private fun ConnectionSubtitle(
+private fun ConnectionStatusLine(
     connectionStatus: ConnectionStatus,
     proxyMode: ProxyMode,
     connectedAtMs: Long?,
@@ -672,18 +688,21 @@ private fun ConnectionSubtitle(
             delay(1000)
         }
     }
-    val connected = connectionStatus == ConnectionStatus.Connected
     Text(
-        text = if (connected) {
-            "${formatDuration(liveDurationMs)} · ${uiText(proxyModeText(proxyMode))}"
-        } else {
-            uiText("轻触按钮开始连接", "Tap to connect")
+        text = when (connectionStatus) {
+            ConnectionStatus.Connected ->
+                "${uiText("已连接", "Connected", "Подключено")} · ${formatDuration(liveDurationMs)} · ${uiText(proxyModeText(proxyMode))}"
+            ConnectionStatus.Connecting -> uiText("正在连接…", "Connecting…", "Подключение…")
+            ConnectionStatus.Disconnecting -> uiText("正在断开…", "Disconnecting…", "Отключение…")
+            ConnectionStatus.Disconnected -> uiText("未连接", "Not connected", "Не подключено")
         },
-        color = TextSecondary,
-        fontSize = TypeScale.Body,
-        lineHeight = TypeScale.BodyLine,
+        color = TextPrimary,
+        fontSize = TypeScale.CardTitle,
+        lineHeight = TypeScale.CardTitleLine,
+        fontWeight = FontWeight.Bold,
         style = TabularNumbers,
-        modifier = Modifier.padding(top = Spacing.XSmall),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
     )
 }
 
@@ -721,72 +740,89 @@ private fun HomeStatsCard(
         animationSpec = motionSpec(MotionDuration.Card),
         label = "stats-upload-rate",
     )
-    SurfaceCard(
+    // Feedback round 3 (user, 2026-12-05): download and upload are two
+    // separate cards side by side — equal width, equal height, and the
+    // same three segments (label row, rate, sample subtitle) at the same
+    // offsets in both — instead of two columns inside one card. The
+    // latency-retest control keeps its slot at the end of the download
+    // card's label row; the upload card reserves the identical slot
+    // empty, so the segments line up card-to-card.
+    Row(
         modifier = Modifier
             .sharedElementOrSelf(
                 key = sharedKeyPrefix?.let { "stats-$it" },
                 sharedTransitionScope = sharedTransitionScope,
                 animatedVisibilityScope = animatedVisibilityScope,
             )
-            // TalkBack action label (was just the numbers + "double tap
-            // to activate" with no stated destination).
-            .clickable(
-                onClickLabel = uiText("查看统计", "View statistics", "Статистика"),
-                onClick = onOpenStats,
-            ),
+            .height(IntrinsicSize.Max),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
+        SurfaceCard(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                // TalkBack action label (was just the numbers + "double
+                // tap to activate" with no stated destination).
+                .clickable(
+                    onClickLabel = uiText("查看统计", "View statistics", "Статистика"),
+                    onClick = onOpenStats,
+                ),
         ) {
             StatCell(
                 icon = Icons.Rounded.ArrowDownward,
                 label = "下载",
                 value = downloadRateOverride ?: formatRate(animatedDownloadRate.toLong()),
                 subtitle = downloadSubtitle,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = Spacing.Medium),
+                modifier = Modifier.fillMaxWidth(),
+                trailing = {
+                    // P3-A: the retest control is a real spinner only
+                    // while a latency test is actually in flight
+                    // (latencyTesting); the moment it clears, the
+                    // refresh icon is back.
+                    if (latencyTesting) {
+                        Box(
+                            modifier = Modifier.size(TouchTarget.Min),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(20.dp),
+                                color = Primary,
+                                strokeWidth = 2.dp,
+                            )
+                        }
+                    } else {
+                        CompactIconAction(
+                            icon = Icons.Rounded.Sync,
+                            tint = TextSecondary,
+                            // TalkBack name (was unnamed): retests the
+                            // current node's latency; the spinner
+                            // replaces it while running.
+                            contentDescription = uiText("重新测速", "Retest latency", "Проверить снова"),
+                            onClick = onRefresh,
+                        )
+                    }
+                },
             )
-            Box(
-                modifier = Modifier
-                    .height(40.dp)
-                    .width(1.dp)
-                    .background(DividerColor),
-            )
+        }
+        SurfaceCard(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+                .clickable(
+                    onClickLabel = uiText("查看统计", "View statistics", "Статистика"),
+                    onClick = onOpenStats,
+                ),
+        ) {
             StatCell(
                 icon = Icons.Rounded.ArrowUpward,
                 label = "上传",
                 value = uploadRateOverride ?: formatRate(animatedUploadRate.toLong()),
                 subtitle = uploadSubtitle,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(start = Spacing.Medium),
+                modifier = Modifier.fillMaxWidth(),
+                // Mirror of the download card's retest slot: same size,
+                // left empty so both cards keep identical geometry.
+                trailing = { Spacer(Modifier.size(TouchTarget.Min)) },
             )
-            // P3-A: the retest control is a real spinner only while a
-            // latency test is actually in flight (latencyTesting); the
-            // moment it clears, the refresh icon is back.
-            if (latencyTesting) {
-                Box(
-                    modifier = Modifier.size(TouchTarget.Min),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        color = Primary,
-                        strokeWidth = 2.dp,
-                    )
-                }
-            } else {
-                CompactIconAction(
-                    icon = Icons.Rounded.Sync,
-                    tint = TextSecondary,
-                    // TalkBack name (was unnamed): retests the current
-                    // node's latency; the spinner replaces it while running.
-                    contentDescription = uiText("重新测速", "Retest latency", "Проверить снова"),
-                    onClick = onRefresh,
-                )
-            }
         }
     }
 }
@@ -854,18 +890,44 @@ private fun HomeLiveConnectionsCard(
             onClick = onOpenStats,
         ),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(
-                text = uiText("实时连接", "Live connections", "Соединения"),
-                color = TextPrimary,
-                fontSize = TypeScale.ListTitle,
-                lineHeight = TypeScale.ListTitleLine,
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.weight(1f))
-            if (view.active.isNotEmpty()) {
+        // Feedback round 3 (user, 2026-12-05): the empty state is a
+        // single inline line — title and "no connections" on one
+        // baseline — not a two-line prompt card. The populated state
+        // keeps the header + list exactly as before.
+        if (!connected || view.active.isEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = uiText("实时连接", "Live connections", "Соединения"),
+                    color = TextPrimary,
+                    fontSize = TypeScale.ListTitle,
+                    lineHeight = TypeScale.ListTitleLine,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.alignByBaseline(),
+                )
+                Text(
+                    text = uiText(" · 当前没有连接", " · No connections right now", " · Нет соединений"),
+                    color = TextSecondary,
+                    fontSize = TypeScale.Body,
+                    lineHeight = TypeScale.BodyLine,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.alignByBaseline(),
+                )
+            }
+        } else {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = uiText("实时连接", "Live connections", "Соединения"),
+                    color = TextPrimary,
+                    fontSize = TypeScale.ListTitle,
+                    lineHeight = TypeScale.ListTitleLine,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.weight(1f))
                 Text(
                     text = uiText(
                         "${view.active.size} 个 · TCP $tcpCount · UDP $udpCount",
@@ -879,62 +941,26 @@ private fun HomeLiveConnectionsCard(
                     maxLines = 1,
                 )
             }
-        }
-        when {
-            !connected -> {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(Spacing.Large),
+                modifier = Modifier.padding(top = Spacing.Large),
+            ) {
+                top.forEach { item ->
+                    HomeLiveConnectionRow(item, rates[item.connection.id], nowMs)
+                }
+            }
+            if (view.active.size > MAX_HOME_LIVE_CONNECTIONS) {
                 Text(
-                    text = uiText("当前没有连接", "No connections right now", "Нет соединений"),
-                    color = TextSecondary,
-                    fontSize = TypeScale.Body,
-                    lineHeight = TypeScale.BodyLine,
-                    modifier = Modifier.padding(top = Spacing.Medium),
-                )
-                Text(
-                    text = uiText("VPN 未连接。连接后，这里会实时列出每条连接。", "VPN is off. Once connected, every connection shows here live.", "VPN выключен. После подключения соединения появятся здесь."),
+                    text = uiText(
+                        "共 ${view.active.size} 条，仅显示流量最大的 $MAX_HOME_LIVE_CONNECTIONS 条，点按查看全部。",
+                        "${view.active.size} total, showing the top $MAX_HOME_LIVE_CONNECTIONS by traffic. Tap for all.",
+                        "Всего ${view.active.size}, показаны топ-$MAX_HOME_LIVE_CONNECTIONS по трафику. Нажмите для всех.",
+                    ),
                     color = TextSecondary,
                     fontSize = TypeScale.Meta,
                     lineHeight = TypeScale.MetaLine,
-                    modifier = Modifier.padding(top = Spacing.XSmall),
-                )
-            }
-            view.active.isEmpty() -> {
-                Text(
-                    text = uiText("当前没有连接", "No connections right now", "Нет соединений"),
-                    color = TextSecondary,
-                    fontSize = TypeScale.Body,
-                    lineHeight = TypeScale.BodyLine,
                     modifier = Modifier.padding(top = Spacing.Medium),
                 )
-                Text(
-                    text = uiText("有应用联网时，这里会实时出现。", "Connections appear here live as apps go online.", "Как только приложения выйдут в сеть, соединения появятся здесь."),
-                    color = TextSecondary,
-                    fontSize = TypeScale.Meta,
-                    lineHeight = TypeScale.MetaLine,
-                    modifier = Modifier.padding(top = Spacing.XSmall),
-                )
-            }
-            else -> {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(Spacing.Large),
-                    modifier = Modifier.padding(top = Spacing.Large),
-                ) {
-                    top.forEach { item ->
-                        HomeLiveConnectionRow(item, rates[item.connection.id], nowMs)
-                    }
-                }
-                if (view.active.size > MAX_HOME_LIVE_CONNECTIONS) {
-                    Text(
-                        text = uiText(
-                            "共 ${view.active.size} 条，仅显示流量最大的 $MAX_HOME_LIVE_CONNECTIONS 条，点按查看全部。",
-                            "${view.active.size} total, showing the top $MAX_HOME_LIVE_CONNECTIONS by traffic. Tap for all.",
-                            "Всего ${view.active.size}, показаны топ-$MAX_HOME_LIVE_CONNECTIONS по трафику. Нажмите для всех.",
-                        ),
-                        color = TextSecondary,
-                        fontSize = TypeScale.Meta,
-                        lineHeight = TypeScale.MetaLine,
-                        modifier = Modifier.padding(top = Spacing.Medium),
-                    )
-                }
             }
         }
     }
@@ -1108,25 +1134,34 @@ private fun StatCell(
     value: String,
     subtitle: String,
     modifier: Modifier = Modifier,
+    /** Slot at the end of the label row (the download cell hosts the
+     * latency-retest control; the upload cell passes an equal-size
+     * spacer so the two split cards stay geometrically identical). */
+    trailing: @Composable () -> Unit = {},
 ) {
     Column(modifier = modifier) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             // Decorative: the label text beside it carries the meaning.
             Icon(icon, contentDescription = null, tint = Primary, modifier = Modifier.size(IconSize.Small))
             Eyebrow(label)
+            Spacer(Modifier.weight(1f))
+            trailing()
         }
-        // The rate is the card's metric, not another 17.sp label: 20.sp Bold
-        // (better-typography: "Type scale with semantic names" + "Heading
-        // sizes descend" — status title 30 Bold, rate 20 Bold, node name 16
-        // Bold, section label 13 SemiBold, caption 12). 23.sp was measured
-        // first and rejected: "44.0 KB/s" is ~103.dp at 23.sp and the cell
-        // is only ~96.dp wide at 320.dp, so it would ellipsize; at 20.sp
-        // it is ~90.dp and fits. Tabular figures keep it from jittering.
+        // The rate at CardTitle 17.sp Bold: the split cards are half the
+        // old card's width, and feedback round 3 (user, 2026-12-05)
+        // asked for one notch down from the old 20.sp SectionTitle —
+        // no longer a hero-size number. At 17.sp the longest realistic
+        // rate ("1023.9 MB/s", ~85.dp tabular) still fits the ~126.dp
+        // cell at 360.dp wide. Tabular figures keep it from jittering.
         Text(
             text = value,
             color = TextPrimary,
-            fontSize = TypeScale.SectionTitle,
-            lineHeight = TypeScale.SectionTitleLine,
+            fontSize = TypeScale.CardTitle,
+            lineHeight = TypeScale.CardTitleLine,
             fontWeight = FontWeight.Bold,
             style = TabularNumbers,
             maxLines = 1,
@@ -1140,30 +1175,6 @@ private fun StatCell(
             lineHeight = TypeScale.TinyLine,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-        )
-    }
-}
-
-/**
- * Outbound-mode card (research §7 item 4: FlClash `outboundMode`, third
- * of the five phone-default cards). The mode is a card, not a setting
- * buried in Settings: tapping it opens the quick-settings sheet (§7
- * item 9), where the mode is picked. The descriptions are the app's own
- * words — Global: SettingsScreens "全局代理模式下，所有应用都经过
- * VPN"; PerApp: updateProxyMode "只代理指定应用".
- */
-@Composable
-private fun OutboundModeCard(
-    proxyMode: ProxyMode,
-    onOpenQuickSettings: () -> Unit,
-) {
-    GroupedCard {
-        ListRow(
-            title = uiText("出站模式", "Outbound mode"),
-            subtitle = proxyModeDescription(proxyMode),
-            value = uiText(proxyModeText(proxyMode)),
-            icon = Icons.Rounded.SwapHoriz,
-            onClick = onOpenQuickSettings,
         )
     }
 }
@@ -1319,9 +1330,6 @@ private fun CurrentNodeCard(
     onSwitchToFastest: ((String) -> Unit)? = null,
     onOpenImport: () -> Unit,
     onOpenDetail: () -> Unit,
-    // F5: connection-health entry (Hiddify's connection_health_sheet).
-    // Null until the call site wires it.
-    onOpenConnectionHealth: (() -> Unit)? = null,
     // P3-A: shared-transition scopes + key prefix ("home"), null from any
     // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -1415,8 +1423,7 @@ private fun CurrentNodeCard(
         // one tap to switch to it, on the existing path
         // (onSwitchToFastest → connectOrSwitchServer). The row only
         // mounts when all of it holds, so it takes no space on a normal
-        // day. The "failed" test is the same one the connection-health
-        // sheet uses; the same offer lives there too. A4: both sides must
+        // day. A4: both sides must
         // be fresh — fastestServer is already filtered to fresh results,
         // and the failure here must be inside the same window, so a
         // days-old failure can't raise the offer.
@@ -1433,26 +1440,42 @@ private fun CurrentNodeCard(
                 onClick = { onSwitchToFastest(fastestServer.id) },
             )
         }
-        if (onOpenConnectionHealth != null) {
-            GroupDivider(startIndent = Spacing.XLarge)
-            ListRow(
-                title = uiText("连接健康", "Connection health", "Состояние подключения"),
-                subtitle = uiText("当前 vs 最快", "Current vs fastest", "Текущий и самый быстрый"),
-                icon = Icons.Rounded.Favorite,
-                onClick = onOpenConnectionHealth,
-            )
-        }
     }
 }
 
 /**
- * Round badge for a node: the country flag when one can be told from the name
+ * Badge for a node: the country flag when one can be told from the name
  * (see NodeFlags), otherwise the first letter / emoji of the name.
+ *
+ * A flag emoji is an opaque square glyph — it can never be made transparent.
+ * It is drawn at its natural size and proportions, centred in the same
+ * layout box the fallback chip occupies, with nothing behind it and no
+ * clipping: the flag as it appears in the node name, sitting directly on
+ * the card surface. (An earlier attempt scaled the glyph up inside a
+ * circle clip; that cropped and distorted the flags, so it was reverted.)
+ * The font size is a plain fraction of the box — large enough to read,
+ * small enough never to touch the edges. The initial-letter fallback
+ * keeps the tinted chip.
  */
 @Composable
 internal fun NodeAvatar(server: ServerNode, size: androidx.compose.ui.unit.Dp = 40.dp) {
+    val flag = remember(server.name) { NodeFlags.flagFor(server.name) }
+    if (flag != null) {
+        Box(
+            modifier = Modifier.size(size),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = flag,
+                fontSize = (size.value * 0.6f).sp,
+                softWrap = false,
+                maxLines = 1,
+            )
+        }
+        return
+    }
     val label = remember(server.name) {
-        NodeFlags.flagFor(server.name) ?: server.name.trim().let { name ->
+        server.name.trim().let { name ->
             val codePoint = name.codePointAt(0).takeIf { name.isNotEmpty() }
             when {
                 codePoint == null -> "?"
@@ -1501,9 +1524,9 @@ internal fun LatencyText(
         testing || latencyMs <= 0 -> TextSecondary
         // A real request through the node (handshake included), not a bare
         // TCP connect: a good node is a few hundred milliseconds.
-        latencyMs < 800 -> Success
-        latencyMs < 1500 -> Warning
-        else -> Error
+        latencyMs < 800 -> LatencyFast
+        latencyMs < 1500 -> LatencyMid
+        else -> LatencySlow
     }
     Text(
         text = when {
@@ -1908,9 +1931,10 @@ internal fun ServersScreen(
                 )
             } else {
                 // FlClash proxies tab (tab.dart:260-268): 2 columns,
-                // 8.dp gaps, min 86.dp card height (grows by one line
-                // on cards with a measured download rate), per-group scroll
-                // memory. Cards re-order themselves as results land
+                // 8.dp gaps, fixed 120.dp card height (phase 2: equal
+                // heights, the meta and download lines always keep
+                // their slot), per-group scroll memory. Cards re-order
+                // themselves as results land
                 // (sortSectionNodes, Hiddify default) — no style or sort
                 // menu: one fixed style, one fixed sort (user decision).
                 LazyVerticalGrid(
@@ -2224,7 +2248,7 @@ internal fun NodeDetailScreen(
                 }
                 if (server != null) {
                     if (detailFailed) {
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(Spacing.Large))
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
                                 text = uiText(
@@ -2249,7 +2273,7 @@ internal fun NodeDetailScreen(
                             }
                         }
                     }
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(Spacing.Large))
                     Row(
                         modifier = Modifier
                             .clickable(
