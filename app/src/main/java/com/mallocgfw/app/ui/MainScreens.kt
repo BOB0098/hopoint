@@ -1414,43 +1414,31 @@ private fun CurrentNodeCard(
     }
 }
 
-/** How far a naturally laid-out flag glyph is scaled so it fills the
- * avatar circle and the clip crops its corners (see NodeAvatar). */
-private const val FlagGlyphScale = 1.65f
-
 /**
- * Round badge for a node: the country flag when one can be told from the name
+ * Badge for a node: the country flag when one can be told from the name
  * (see NodeFlags), otherwise the first letter / emoji of the name.
  *
- * A flag emoji is an opaque square glyph — it can never be made transparent —
- * so instead of parking it on a tinted chip (whose colour fought both the
- * flag's own colours and the card), the glyph is drawn oversized inside a
- * circle clip with nothing behind it: the square corners are cropped away
- * and the flag itself becomes the round avatar, sitting directly on the
- * card surface. The initial-letter fallback keeps the tinted chip.
+ * A flag emoji is an opaque square glyph — it can never be made transparent.
+ * It is drawn at its natural size and proportions, centred in the same
+ * layout box the fallback chip occupies, with nothing behind it and no
+ * clipping: the flag as it appears in the node name, sitting directly on
+ * the card surface. (An earlier attempt scaled the glyph up inside a
+ * circle clip; that cropped and distorted the flags, so it was reverted.)
+ * The font size is a plain fraction of the box — large enough to read,
+ * small enough never to touch the edges. The initial-letter fallback
+ * keeps the tinted chip.
  */
 @Composable
 internal fun NodeAvatar(server: ServerNode, size: androidx.compose.ui.unit.Dp = 40.dp) {
     val flag = remember(server.name) { NodeFlags.flagFor(server.name) }
     if (flag != null) {
-        // The glyph is laid out at natural size (where it sits centred and
-        // complete, as the old chip rendering showed) and then scaled up
-        // with a graphics layer. Blowing up the font size instead decentres
-        // the flag: colour-emoji font metrics are not centred on the ink,
-        // so the circle ended up cropping a window below the glyph centre.
         Box(
-            modifier = Modifier
-                .size(size)
-                .clip(CircleShape),
+            modifier = Modifier.size(size),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = flag,
-                fontSize = size.value.sp,
-                modifier = Modifier.graphicsLayer {
-                    scaleX = FlagGlyphScale
-                    scaleY = FlagGlyphScale
-                },
+                fontSize = (size.value * 0.6f).sp,
                 softWrap = false,
                 maxLines = 1,
             )
