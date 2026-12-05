@@ -769,7 +769,7 @@ internal fun ChoiceOptionCard(
             .background(if (selected) Primary.copy(alpha = if (IsLightTheme) 0.10f else 0.16f) else SurfaceLow)
             .border(1.5.dp, if (selected) Primary.copy(alpha = 0.7f) else Color.Transparent, shape)
             .clickable(role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = Spacing.XLarge, vertical = Spacing.Large)
+            .padding(horizontal = Spacing.XLarge, vertical = Spacing.Large),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
     ) {
