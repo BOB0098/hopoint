@@ -293,7 +293,7 @@ internal fun OnboardingScreen(
                     fontSize = TypeScale.Body,
                     lineHeight = TypeScale.BodyLine,
                     textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(top = 10.dp),
+                    modifier = Modifier.padding(top = Spacing.Large),
                 )
             }
         }
@@ -501,7 +501,7 @@ private fun NodesIllustration() {
         IllustrationChip(
             text = "自动测速",
             icon = Icons.Rounded.Speed,
-            modifier = Modifier.align(Alignment.BottomStart).padding(bottom = 10.dp),
+            modifier = Modifier.align(Alignment.BottomStart).padding(bottom = Spacing.Large),
         )
     }
 }

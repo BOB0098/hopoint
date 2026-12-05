@@ -287,7 +287,7 @@ internal fun TailscaleScreen(
                     // No end fade here: the DstIn fade draws a black bar
                     // on light theme on a real phone (2026-12-04); the
                     // cut-off chips still hint that the row scrolls.
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.Large),
                 ) {
                     ModeChip("不使用", settings.tailscaleExitNodeId.isBlank()) { onExitNodeChange("") }
                     snapshot.peers.filter { it.canExit }.forEach { peer ->
