@@ -50,6 +50,11 @@ class SharedPrefsAutoConnectBreakerStorage(context: Context) : AutoConnectBreake
  * or not it succeeds) resets the breaker — the user taking over is the
  * reset. The backoff reconnect budget (the service's 3 attempts) lives
  * here too, with its window anchor, for the same cross-process reason.
+ *
+ * Settings-change reconnects are exempt (see [tryRecordAutoAttempt]):
+ * they are the user changing a setting and the app re-applying it, not
+ * a retry loop, so they are neither counted nor blocked here. Fault
+ * reconnects (backoff, failover, recovery) get no exemption.
  */
 class AutoConnectBreaker(
     private val storage: AutoConnectBreakerStorage,
@@ -63,9 +68,14 @@ class AutoConnectBreaker(
      * window is already full: the caller must stand down (a rejected
      * attempt is not itself recorded, so the window slides from the
      * last real attempt instead of being extended by every refusal).
+     *
+     * [exempt]: a settings-change reconnect — always allowed and never
+     * recorded, so repeated settings changes cannot trip the breaker
+     * or eat the budget fault reconnects need.
      */
     @Synchronized
-    fun tryRecordAutoAttempt(): Boolean {
+    fun tryRecordAutoAttempt(exempt: Boolean = false): Boolean {
+        if (exempt) return true
         val now = nowMs()
         val attempts = loadAttempts(now)
         if (attempts.size >= limit) return false

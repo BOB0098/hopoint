@@ -267,6 +267,7 @@ class XrayVpnService : VpnService() {
                 // watching, so a failed start is retried like a dropped tunnel.
                 systemStarted = flags and START_FLAG_REDELIVERY != 0,
                 automatic = intent.getBooleanExtra(EXTRA_AUTOMATIC, false),
+                settingsChange = intent.getBooleanExtra(EXTRA_SETTINGS_CHANGE, false),
             )
 
             // The system starts the VPN itself for Always-on (at boot, after an
@@ -859,6 +860,8 @@ class XrayVpnService : VpnService() {
         systemStarted: Boolean = false,
         /** Not started by the user tapping something: a rule, a boot restore, or an internal reconnect. */
         automatic: Boolean = false,
+        /** A settings-change reconnect: exempt from breaker accounting, still automatic for every other guard. */
+        settingsChange: Boolean = false,
     ) {
         publishDisconnectedOnDestroy = false
         destroyMessage = null
@@ -900,7 +903,7 @@ class XrayVpnService : VpnService() {
         // automatic request must NOT clear the counters — that reset is
         // what used to make the retry total unbounded.
         if (systemStarted || automatic) {
-            if (!autoConnectBreaker.tryRecordAutoAttempt()) {
+            if (!autoConnectBreaker.tryRecordAutoAttempt(exempt = settingsChange)) {
                 val message = tr(
                     "自动连接失败次数过多，已暂停自动重连，请手动连接。",
                     "Too many automatic connect attempts failed — auto-reconnect is paused. Please connect manually.",
@@ -2064,6 +2067,7 @@ class XrayVpnService : VpnService() {
         private const val EXTRA_KEEP_FAILOVER = "extra_keep_failover"
         private const val EXTRA_AUTO_RETRY = "extra_auto_retry"
         private const val EXTRA_AUTOMATIC = "extra_automatic"
+        private const val EXTRA_SETTINGS_CHANGE = "extra_settings_change"
 
         /** Pauses before each automatic reconnect; their number is the number of attempts. */
         private val AUTO_RECONNECT_DELAYS_MS = listOf(2_000L, 5_000L, 10_000L)
@@ -2143,11 +2147,12 @@ class XrayVpnService : VpnService() {
          * connects stand down when another app's VPN owns the slot (see
          * [XrayVpnService.beginConnect]); manual connects always go through.
          */
-        fun connectIntent(context: Context, serverId: String, automatic: Boolean = false): Intent {
+        fun connectIntent(context: Context, serverId: String, automatic: Boolean = false, settingsChange: Boolean = false): Intent {
             return Intent(context, XrayVpnService::class.java).apply {
                 action = ACTION_CONNECT
                 putExtra(EXTRA_SERVER_ID, serverId)
                 putExtra(EXTRA_AUTOMATIC, automatic)
+                putExtra(EXTRA_SETTINGS_CHANGE, settingsChange)
             }
         }
 

@@ -123,6 +123,19 @@ class AutoConnectBreakerTest {
     }
 
     @Test
+    fun settingsChangeAttemptsAreExemptButFaultAttemptsStillTrip() {
+        val breaker = breaker(limit = 3)
+        // Settings-change reconnects far beyond the limit: all allowed,
+        // none recorded — they cannot trip the breaker or eat its budget.
+        repeat(10) { assertTrue(breaker.tryRecordAutoAttempt(exempt = true)) }
+        assertEquals(0, breaker.autoAttemptsInWindow())
+        // Ordinary (fault) automatic attempts still fill the window and trip.
+        repeat(3) { assertTrue(breaker.tryRecordAutoAttempt()) }
+        assertEquals(3, breaker.autoAttemptsInWindow())
+        assertFalse(breaker.tryRecordAutoAttempt())
+    }
+
+    @Test
     fun productionDefaultsAreTenMinutesAndEightAttempts() {
         assertEquals(10 * 60_000L, AutoConnectBreaker.WINDOW_MS)
         assertEquals(8, AutoConnectBreaker.LIMIT)
