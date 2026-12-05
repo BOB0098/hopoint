@@ -6,6 +6,7 @@ import com.mallocgfw.app.model.KeepTopConfig
 import com.mallocgfw.app.model.KeepTopPool
 import com.mallocgfw.app.model.ManualNodeFactory
 import com.mallocgfw.app.model.NodeCompatibility
+import com.mallocgfw.app.model.NodeIncompatibleException
 import com.mallocgfw.app.model.AppGeoRoutingRegion
 import com.mallocgfw.app.model.AppLanguage
 import com.mallocgfw.app.model.RuleSourceManager
@@ -1059,11 +1060,11 @@ object XrayConfigFactory {
     ): JSONObject {
         // One core: a node it can't run is refused here, with the reason, rather
         // than pointed at a listener that would not exist.
-        NodeCompatibility.coreIncompatibility(node)?.let { reason -> error("${node.name}：$reason。") }
+        NodeCompatibility.coreIncompatibility(node)?.let { reason -> throw NodeIncompatibleException("${node.name}：$reason。") }
         val outbound = ManualNodeFactory.buildOutboundConfig(node)
         return outbound?.apply {
             put("tag", tag)
-        } ?: error(tr("当前节点缺少可用的 Xray 出站配置。", "The current node has no usable Xray outbound config.", "У текущего узла нет пригодной исходящей конфигурации Xray."))
+        } ?: throw NodeIncompatibleException(tr("当前节点缺少可用的 Xray 出站配置。", "The current node has no usable Xray outbound config.", "У текущего узла нет пригодной исходящей конфигурации Xray."))
     }
 
     private fun buildOutboundChain(
@@ -1082,7 +1083,7 @@ object XrayConfigFactory {
     ): List<JSONObject> {
         val chain = preProxyChain(node, availableServers)
         // A loop or an over-long chain never runs with a hop left out.
-        chain.problem?.let { error("${node.name}：$it") }
+        chain.problem?.let { throw NodeIncompatibleException("${node.name}：$it") }
         return buildList {
             var outbound = proxyOutbound(node, tag)
             var outboundTag = tag

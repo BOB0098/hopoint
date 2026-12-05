@@ -1,6 +1,7 @@
 package com.mallocgfw.app.model
 
 import java.net.InetAddress
+import java.util.Base64
 import java.util.Locale
 import org.json.JSONObject
 
@@ -22,6 +23,23 @@ object NodeCompatibility {
     )
     private val VLESS_FLOWS = setOf("", "xtls-rprx-vision", "xtls-rprx-vision-udp443")
     private val REMOVED_TRANSPORTS = setOf("http", "h2", "h3", "quic")
+    private val VISION_FLOWS = setOf("xtls-rprx-vision", "xtls-rprx-vision-udp443")
+
+    /** Networks REALITY may sit on (Xray-core StreamConfig.Build: RAW, XHTTP, gRPC). */
+    private val REALITY_NETWORKS = setOf("tcp", "xhttp", "grpc")
+    private val KNOWN_SECURITY = setOf("none", "tls", "reality")
+
+    /** uTLS fingerprints Xray accepts (the common ClientHelloID names, lower-cased). */
+    private val UTLS_FINGERPRINTS = setOf(
+        "chrome", "firefox", "safari", "ios", "android", "edge", "random", "randomized",
+    )
+
+    /** Shadowsocks 2022 methods and the key length (bytes) each password segment must decode to. */
+    private val SS2022_KEY_LENGTHS = mapOf(
+        "2022-blake3-aes-128-gcm" to 16,
+        "2022-blake3-aes-256-gcm" to 32,
+        "2022-blake3-chacha20-poly1305" to 32,
+    )
 
     /** Shown for nodes saved by a build that ran a second core. */
     const val LEGACY_NODE_REASON = "该节点使用 NodePick 已移除的兼容内核，当前版本仅支持 Xray 原生协议"
@@ -53,6 +71,12 @@ object NodeCompatibility {
         val stream = outbound.optJSONObject("streamSettings")
         val network = stream?.optString("network").orEmpty().lowercase(Locale.ROOT)
         val security = stream?.optString("security").orEmpty().lowercase(Locale.ROOT)
+        // Mux is a top-level outbound field, not part of streamSettings. A stored
+        // outbound that enables it is refused, matching ImportParser's full-config
+        // rule (only mux.enabled=false is allowed there).
+        if (outbound.optJSONObject("mux")?.optBoolean("enabled") == true) {
+            return "该节点启用了 Mux 多路复用，Xray 客户端出站无法运行，请关闭 mux"
+        }
         if (network in REMOVED_TRANSPORTS) {
             return if (network == "quic") "QUIC 传输已被 Xray 内核移除" else "HTTP/2 传输已被 Xray 内核移除，请改用 XHTTP"
         }
@@ -60,6 +84,7 @@ object NodeCompatibility {
         val endpoint = firstEndpoint(settings)
         val user = endpoint?.optJSONArray("users")?.optJSONObject(0) ?: endpoint ?: settings
         if (security == "xtls") return "旧版 XTLS 已被 Xray 内核移除"
+        combinationReasonFor(outbound)?.let { return it }
         val transportSecured = security == "tls" || security == "reality"
         when (protocol) {
             "vless" -> {
@@ -92,9 +117,148 @@ object NodeCompatibility {
                 if (method.isNotBlank() && method !in XRAY_SS_METHODS) {
                     return "Xray 内核不支持 Shadowsocks 加密方式 $method"
                 }
+                // A-F4: 2022 methods take a base64 key of a fixed length as the
+                // password; anything else is refused by the core at load time.
+                SS2022_KEY_LENGTHS[method]?.let { keyLength ->
+                    val password = user.optString("password").ifBlank { settings.optString("password") }
+                    if (!isValidSs2022Password(password, keyLength)) {
+                        return "Shadowsocks 2022 密码不是合法的 $keyLength 字节密钥（需为 Base64 编码）"
+                    }
+                }
+            }
+            "wireguard" -> {
+                // A-F5: WireGuard keys are 32-byte base64; a malformed key is
+                // refused by the core when the outbound is created.
+                if (!isBase64Key32(settings.optString("secretKey"))) {
+                    return "WireGuard 私钥格式不正确（需为 32 字节 Base64 密钥）"
+                }
+                val peers = settings.optJSONArray("peers")
+                if (peers != null) {
+                    for (index in 0 until peers.length()) {
+                        val publicKey = peers.optJSONObject(index)?.optString("publicKey").orEmpty()
+                        if (publicKey.isNotBlank() && !isBase64Key32(publicKey)) {
+                            return "WireGuard 对端公钥格式不正确（需为 32 字节 Base64 密钥）"
+                        }
+                    }
+                }
             }
         }
         return null
+    }
+
+    /**
+     * Combination rules that span fields (security × network × flow × key
+     * material). Shared by [reasonFor] and the manual-draft gate in
+     * ManualNodeFactory.validateDraft — one implementation for both entry
+     * points. Only the combination/format rules live here; single-field rules
+     * stay in [reasonFor].
+     */
+    internal fun combinationReasonFor(outbound: JSONObject): String? {
+        val protocol = outbound.optString("protocol").lowercase(Locale.ROOT)
+        val stream = outbound.optJSONObject("streamSettings")
+        val network = normalizeNetwork(stream?.optString("network").orEmpty())
+        val security = stream?.optString("security").orEmpty().lowercase(Locale.ROOT)
+        // A-F3: an unknown security value is refused by the core at load time
+        // ("Unknown security"); xtls keeps its own message in reasonFor.
+        if (security.isNotBlank() && security !in KNOWN_SECURITY) {
+            return "不支持的传输安全类型 security=$security"
+        }
+        // R15: Hysteria / MASQUE transports only exist over TLS.
+        if (network in setOf("hysteria", "masque") && security != "tls") {
+            return "Hysteria / MASQUE 传输必须搭配 TLS 安全层"
+        }
+        if (security == "reality") {
+            // Baseline §5.3 ③: in the stored path REALITY belongs to VLESS only.
+            if (protocol != "vless") return "REALITY 只能用于 VLESS 协议节点"
+            // R14: the core refuses REALITY on any other transport outright
+            // ("REALITY only supports RAW, XHTTP and gRPC for now").
+            if (network !in REALITY_NETWORKS) {
+                return "REALITY 只能搭配 TCP / XHTTP / gRPC 传输"
+            }
+            realitySettingsReason(stream?.optJSONObject("realitySettings"))?.let { return it }
+        }
+        if (protocol == "vless") {
+            val settings = outbound.optJSONObject("settings") ?: JSONObject()
+            val endpoint = firstEndpoint(settings)
+            val user = endpoint?.optJSONArray("users")?.optJSONObject(0) ?: endpoint ?: settings
+            val encryption = user.optString("encryption").trim().ifBlank { "none" }
+            // R26: hopoint has no VLESS Encryption support — ManualNodeFactory
+            // passes the value through as free text and nothing validates or
+            // generates it — so a non-"none" value must not silently count as
+            // "encryption enabled" and bypass the unencrypted/Vision gates.
+            if (!encryption.equals("none", ignoreCase = true)) {
+                return "暂不支持 VLESS Encryption（encryption=$encryption），请使用 encryption=none 的节点"
+            }
+            val flow = user.optString("flow").lowercase(Locale.ROOT)
+            if (flow in VISION_FLOWS) {
+                // R20: without VLESS Encryption, Vision only runs on raw TCP
+                // with a direct TLS/REALITY layer ("XTLS only supports TLS
+                // and REALITY directly for now").
+                if (network != "tcp" || security !in setOf("tls", "reality")) {
+                    return "Vision 流控（xtls-rprx-vision）只能搭配 TCP 传输 + TLS / REALITY 安全层"
+                }
+            }
+        }
+        return null
+    }
+
+    /** A-F2: REALITY parameters are format-checked, not just non-blank. */
+    private fun realitySettingsReason(reality: JSONObject?): String? {
+        val publicKey = reality?.optString("publicKey").orEmpty().trim()
+        if (publicKey.isBlank() || decodeBase64Url(publicKey)?.size != 32) {
+            return "REALITY 公钥格式不正确（需为 32 字节的 Base64 公钥）"
+        }
+        val shortId = reality?.optString("shortId").orEmpty().trim()
+        if (shortId.isNotBlank() &&
+            (shortId.length > 16 || shortId.length % 2 != 0 ||
+                !shortId.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' })
+        ) {
+            return "REALITY shortId 格式不正确（需为不超过 16 字符的偶数长度十六进制字符串）"
+        }
+        val fingerprint = reality?.optString("fingerprint").orEmpty().trim().lowercase(Locale.ROOT)
+        if (fingerprint.isNotBlank() && fingerprint !in UTLS_FINGERPRINTS) {
+            return "REALITY fingerprint 不受支持（$fingerprint）"
+        }
+        return null
+    }
+
+    /** Stored JSON may still use the old splithttp name, or the new raw name for tcp. */
+    private fun normalizeNetwork(network: String): String {
+        return when (val value = network.trim().lowercase(Locale.ROOT)) {
+            "splithttp" -> "xhttp"
+            "raw" -> "tcp"
+            else -> value
+        }
+    }
+
+    /** Decodes base64url (padded or not), as used by REALITY public keys; null when undecodable. */
+    private fun decodeBase64Url(value: String): ByteArray? {
+        val cleaned = value.trim().filterNot { it.isWhitespace() }
+        if (cleaned.isEmpty()) return null
+        val padded = cleaned + "=".repeat((4 - cleaned.length % 4) % 4)
+        return runCatching { Base64.getUrlDecoder().decode(padded) }.getOrNull()
+    }
+
+    /** Decodes base64 or base64url, padded or not; null when undecodable. */
+    private fun decodeBase64(value: String): ByteArray? {
+        val cleaned = value.trim().filterNot { it.isWhitespace() }
+        if (cleaned.isEmpty()) return null
+        val padded = cleaned + "=".repeat((4 - cleaned.length % 4) % 4)
+        return runCatching { Base64.getUrlDecoder().decode(padded) }
+            .recoverCatching { Base64.getDecoder().decode(padded) }
+            .getOrNull()
+    }
+
+    private fun isBase64Key32(value: String): Boolean = decodeBase64(value)?.size == 32
+
+    /**
+     * SS2022 passwords are base64 keys. The multi-key (iPSK) form joins several
+     * keys with ':' and Xray requires every segment to decode to the method's
+     * key length, so every segment is checked.
+     */
+    private fun isValidSs2022Password(password: String, keyLength: Int): Boolean {
+        if (password.isBlank()) return false
+        return password.split(":").all { segment -> decodeBase64(segment)?.size == keyLength }
     }
 
     private fun firstEndpoint(settings: JSONObject): JSONObject? {
