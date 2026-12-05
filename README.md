@@ -67,8 +67,8 @@
 
 ## 从源码构建
 
-需要 JDK 17 与 Android SDK（compileSdk 37.1、targetSdk 35、minSdk 26）。
-Gradle Wrapper 已内置。
+需要 JDK 21 与 Android SDK（compileSdk 37.1、targetSdk 35、minSdk 26）。
+Paparazzi 截图测试插件要求 JVM 21+，用 JDK 17 会在配置阶段失败。Gradle Wrapper 已内置。
 
 ```bash
 ./gradlew :app:testDebugUnitTest    # 299 个用例
