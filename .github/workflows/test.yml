@@ -15,6 +15,24 @@ permissions:
   contents: read
 
 jobs:
+  # Permanent BUG regression guards. Pure Python stdlib, no JDK/SDK needed,
+  # so this runs on every PR/push even when the Android toolchain is broken.
+  # Each guard maps 1:1 to a confirmed BUG in docs/quality/bug-registry.md.
+  regression-guards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Run release-metadata regression guards
+        run: python3 scripts/qa-regression/check_release_metadata.py
+
   unit-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 45
