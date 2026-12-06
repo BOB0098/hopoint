@@ -65,6 +65,26 @@ object AppStateStore {
      *      did not change, so they are strategy (a) by construction.
      */
     private const val SETTINGS_SUBTRACTION_MIGRATION = "migration_settings_subtraction_v1"
+    private const val DELAY_TEST_CALIBER_MIGRATION = "migration_delay_test_caliber_v1"
+
+    /**
+     * Latency caliber alignment 2026-12-06: the default delay-test URL
+     * changed from the gstatic HTTPS target to the Cloudflare HTTP one
+     * (see [PREVIOUS_DEFAULT_DELAY_TEST_URL]). The store materialises
+     * defaults on save, so a stored value equal to either historical
+     * default (the F2-era https gstatic, or the pre-F2 http gstatic in
+     * [LEGACY_DEFAULT_DELAY_TEST_URL]) is indistinguishable from "never
+     * touched" and moves to the new default; any other stored value is
+     * a deliberate user choice and is kept as-is. parseState applies the
+     * same rule on every load; this gated pass exists so the migration
+     * is named, one-time and unit-testable like the settings-subtraction
+     * one.
+     */
+    internal fun migrateDelayTestCaliber(state: PersistedAppState): PersistedAppState {
+        val url = state.settings.delayTestUrl
+        if (url != PREVIOUS_DEFAULT_DELAY_TEST_URL && url != LEGACY_DEFAULT_DELAY_TEST_URL) return state
+        return state.copy(settings = state.settings.copy(delayTestUrl = DEFAULT_DELAY_TEST_URL))
+    }
     private const val OLD_DELAY_TEST_TIMEOUT_SECONDS = 4
     private const val OLD_AUTO_SELECT_CHECK_INTERVAL_MINUTES = 5
 
@@ -151,6 +171,7 @@ object AppStateStore {
                 editor.putBoolean(REGION_DEFAULT_MIGRATION, true)
                 editor.putBoolean(DAILY_AUTO_UPDATE_MIGRATION, true)
                 editor.putBoolean(SETTINGS_SUBTRACTION_MIGRATION, true)
+                editor.putBoolean(DELAY_TEST_CALIBER_MIGRATION, true)
                 editor.apply()
                 return@synchronized LoadedAppState(defaults())
             }
@@ -189,6 +210,12 @@ object AppStateStore {
                 val subtractionEditor = prefs.edit()
                 subtractionEditor.putBoolean(SETTINGS_SUBTRACTION_MIGRATION, true)
                 subtractionEditor.apply()
+            }
+            if (!prefs.getBoolean(DELAY_TEST_CALIBER_MIGRATION, false)) {
+                normalized = migrateDelayTestCaliber(normalized).normalized()
+                val caliberEditor = prefs.edit()
+                caliberEditor.putBoolean(DELAY_TEST_CALIBER_MIGRATION, true)
+                caliberEditor.apply()
             }
             val newlyHiddenUnsupportedNodeCount = normalized.servers.count { normalizedNode ->
                 normalizedNode.hiddenUnsupported &&
@@ -631,11 +658,18 @@ object AppStateStore {
             speedTestForceRetest = optBoolean("speedTestForceRetest", defaults.speedTestForceRetest),
             speedTestServer = optString("speedTestServer", defaults.speedTestServer)
                 .takeIf { SpeedTestServers.isPreset(it) || SpeedTestServers.isValidCustomUrl(it) } ?: defaults.speedTestServer,
-            // F2: a stored value equal to the old http default was the
-            // default riding along, not a user choice — migrate it to
-            // the new https default. Any other stored value is kept.
+            // F2 + caliber alignment 2026-12-06: a stored value equal to
+            // either historical default (pre-F2 http gstatic, F2-era https
+            // gstatic) was the default riding along, not a user choice —
+            // migrate it to the current default. Any other value is kept.
             delayTestUrl = optString("delayTestUrl", defaults.delayTestUrl)
-                .let { if (it == LEGACY_DEFAULT_DELAY_TEST_URL) defaults.delayTestUrl else it }
+                .let {
+                    if (it == LEGACY_DEFAULT_DELAY_TEST_URL || it == PREVIOUS_DEFAULT_DELAY_TEST_URL) {
+                        defaults.delayTestUrl
+                    } else {
+                        it
+                    }
+                }
                 .takeIf { SpeedTestServers.isValidCustomUrl(it) } ?: defaults.delayTestUrl,
             delayTestTimeoutSeconds = optInt("delayTestTimeoutSeconds", defaults.delayTestTimeoutSeconds)
                 .takeIf { it in 1..15 } ?: defaults.delayTestTimeoutSeconds,

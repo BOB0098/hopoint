@@ -158,18 +158,18 @@ class F2ProbeTruthTest {
     @Test
     fun probeUrlListPutsTheUserUrlFirstAndDeduplicates() {
         assertEquals(
-            listOf("https://example.com/204", "https://www.gstatic.com/generate_204", "https://www.google.com/generate_204", "http://cp.cloudflare.com/"),
+            listOf("https://example.com/204", "http://cp.cloudflare.com/generate_204", "https://www.gstatic.com/generate_204", "https://www.google.com/generate_204", "http://cp.cloudflare.com/"),
             NodeLatencyTester.buildProbeUrls("https://example.com/204"),
         )
         // The default itself is in the fallback list: it appears once, first.
         assertEquals(
-            listOf(DEFAULT_DELAY_TEST_URL, "https://www.google.com/generate_204", "http://cp.cloudflare.com/"),
+            listOf(DEFAULT_DELAY_TEST_URL, "https://www.gstatic.com/generate_204", "https://www.google.com/generate_204", "http://cp.cloudflare.com/"),
             NodeLatencyTester.buildProbeUrls(DEFAULT_DELAY_TEST_URL),
         )
     }
 
     @Test
-    fun storedLegacyHttpDefaultMigratesToTheHttpsDefault() {
+    fun storedLegacyHttpDefaultMigratesToTheCurrentDefault() {
         val json = AppStateStore.serializeState(state(node("a")))
         json.getJSONObject("settings").put("delayTestUrl", LEGACY_DEFAULT_DELAY_TEST_URL)
         assertEquals(DEFAULT_DELAY_TEST_URL, AppStateStore.parseState(json).settings.delayTestUrl)

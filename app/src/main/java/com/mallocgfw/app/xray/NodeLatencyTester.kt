@@ -2,6 +2,7 @@ package com.mallocgfw.app.xray
 
 import android.content.Context
 import android.util.Log
+import com.mallocgfw.app.model.DEFAULT_DELAY_TEST_URL
 import com.mallocgfw.app.model.ServerNode
 import java.net.Proxy
 import java.net.URL
@@ -27,8 +28,18 @@ import com.mallocgfw.app.model.tr
 object NodeLatencyTester {
     private const val TOTAL_TIMEOUT_MS = 10_000L
 
-    /** F2 (peer §7 #1): the ecosystem-wide probe target, over HTTPS. */
-    private const val PROBE_URL = "https://www.gstatic.com/generate_204"
+    /**
+     * The probe target calibre (F2, peer §7 #1; caliber alignment
+     * 2026-12-06): the same single default the settings layer uses —
+     * [DEFAULT_DELAY_TEST_URL], a plain-HTTP generate_204. The A/B audit
+     * showed the old HTTPS gstatic target's full transaction (fresh
+     * connection + node handshake + remote TLS + GET) reads ~2-3x a bare
+     * RTT; peers' lower figures come from HTTP targets, and the same
+     * node over HTTP measured 40-60% of the HTTPS figure. The probe is
+     * still a real request with status-code validation — only the
+     * target protocol changed.
+     */
+    private const val PROBE_URL = DEFAULT_DELAY_TEST_URL
     /** F2 (peer §7 #3): one probe request waits 5 s; the settings layer's own 5 s default rules when it provides one. */
     private const val PROBE_TIMEOUT_SECONDS = 5
 
@@ -72,7 +83,7 @@ object NodeLatencyTester {
      * failure, so one blocked endpoint can't fake a dead pool.
      */
     internal fun buildProbeUrls(testUrl: String): List<String> =
-        (listOf(testUrl, "https://www.gstatic.com/generate_204", "https://www.google.com/generate_204", "http://cp.cloudflare.com/"))
+        (listOf(testUrl, "http://cp.cloudflare.com/generate_204", "https://www.gstatic.com/generate_204", "https://www.google.com/generate_204", "http://cp.cloudflare.com/"))
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .distinct()
@@ -573,8 +584,11 @@ object NodeLatencyTester {
         if (VpnServiceController.isActuallyRunning(context)) {
             error(tr("当前已连接 VPN，这类节点请先断开当前连接后再检测。", "VPN is connected. Disconnect first to test this kind of node.", "VPN подключён. Чтобы проверить такой узел, сначала отключитесь."))
         }
-        val startedAt = System.nanoTime()
         XrayCoreManager.start(context, node).getOrElse { throw it }
+        // Caliber fix 2026-12-06: the stopwatch starts only now, with the
+        // temporary core ready — core start-up time used to be counted
+        // into the reported latency.
+        val startedAt = System.nanoTime()
         // A2: the generation this start produced. The finally below may
         // stop the core only while that generation is still the running
         // instance — if a VPN connect started its own core meanwhile,

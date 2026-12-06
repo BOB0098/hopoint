@@ -670,7 +670,22 @@ enum class SpeedTestScope(val count: Int?) {
 }
 
 /** Delay test defaults (a8): the probe address and per-request timeout. */
-const val DEFAULT_DELAY_TEST_URL = "https://www.gstatic.com/generate_204"
+const val DEFAULT_DELAY_TEST_URL = "http://cp.cloudflare.com/generate_204"
+
+/**
+ * Latency caliber alignment 2026-12-06 (A/B audit): the pre-alignment
+ * default probe URL. Hopoint's old default measured a full HTTPS
+ * transaction (fresh connection + node handshake + remote TLS + GET) to
+ * gstatic, which runs ~2-3x a bare RTT and ~1.7-2.5x the plain-HTTP
+ * calibre peers report (same node, HTTP target measured 40-60% of the
+ * HTTPS figure). A stored settings value equal to this URL was never a
+ * user choice — it is the old default riding along — so the settings
+ * load migrates it to [DEFAULT_DELAY_TEST_URL] (see AppStateStore).
+ * Any other stored value is a real user choice and is kept as-is. The
+ * probe stays a real request with status-code validation (F2); only
+ * the target protocol changed.
+ */
+const val PREVIOUS_DEFAULT_DELAY_TEST_URL = "https://www.gstatic.com/generate_204"
 
 /**
  * F2 (RC1): the pre-F2 default probe URL. A stored settings value equal
@@ -691,10 +706,12 @@ const val DEFAULT_DELAY_TEST_TIMEOUT_SECONDS = 5
 /**
  * Delay-test probe presets (G2, Hiddify `connection-test-url` candidates,
  * `config_option_repository.dart:159-171`, copied verbatim — all public
- * probe addresses). The Hopoint default stays
- * `http://www.gstatic.com/generate_204`; the list only offers choices.
+ * probe addresses). Since the 2026-12-06 caliber alignment the Hopoint
+ * default is `http://cp.cloudflare.com/generate_204` (listed first);
+ * the list only offers choices.
  */
 val DelayTestUrlPresets = listOf(
+    "http://cp.cloudflare.com/generate_204",
     "http://connectivitycheck.gstatic.com/generate_204",
     "http://www.gstatic.com/generate_204",
     "https://www.gstatic.com/generate_204",

@@ -501,7 +501,7 @@ internal fun DelayTestSettingsDialog(
                 singleLine = true,
                 textStyle = compactInputTextStyle(),
                 label = { CompactInputLabel(uiText("自定义测速地址", "Custom test URL", "Свой адрес проверки")) },
-                placeholder = { CompactInputPlaceholder("http://www.gstatic.com/generate_204") },
+                placeholder = { CompactInputPlaceholder("http://cp.cloudflare.com/generate_204") },
                 isError = url.isNotBlank() && !urlValid,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
                 shape = Radius.MediumShape,
