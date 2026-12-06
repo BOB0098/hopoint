@@ -365,11 +365,19 @@ object XrayCoreManager {
             val config = runCatching { XrayConfigFactory.buildPinFetchConfig(front, servers, localProxy) }
                 .onFailure { Log.w(TAG, "Unable to build pin fetch config", it) }
                 .getOrNull() ?: continue
+            val runtimePinConfig = withRuntimeEnv(config, datDir, null)
+            // Same final-config gate as the start path: this invoke is the
+            // one runXray call outside startWithConfig, so it checks its
+            // config itself instead of handing the core a refused one.
+            FinalConfigGate.incompatibility(runtimePinConfig)?.let { reason ->
+                Log.w(TAG, "Pin fetch config refused by the final gate: $reason")
+                continue
+            }
             val response = synchronized(coreLock) {
                 stopInternal()
                 invoke(
                     method = "runXray",
-                    payload = JSONObject().put("xrayJson", withRuntimeEnv(config, datDir, null)),
+                    payload = JSONObject().put("xrayJson", runtimePinConfig),
                 )
             }
             try {
@@ -443,8 +451,27 @@ object XrayCoreManager {
                         failureCategory = null,
                     )
                     val runtimeConfigJson = withRuntimeEnv(configJson, datDir, tunFd)
+                    // Final-config gate: the exact config about to run is
+                    // checked semantically on the app side (FinalConfigGate),
+                    // so a producer that rewrote outbounds after the node
+                    // gates (a subscription override replacing keeptop-0, a
+                    // custom config) cannot hand the core a combination it
+                    // refuses. A hit takes the preflight failure path: a
+                    // deterministic Config failure, core never invoked.
+                    val gateReason = FinalConfigGate.incompatibility(runtimeConfigJson)
+                    // The preflight rejection's raw core text, kept only
+                    // for the log line below: response.error carries the
+                    // user-facing (already mapped) wording instead.
+                    var preflightRawMessage: String? = null
                     val response = synchronized(coreLock) {
                         stopInternal()
+                        if (gateReason != null) {
+                            return@synchronized LibXrayCallResponse(
+                                success = false,
+                                error = FinalConfigGate.failureMessage(gateReason),
+                                preflightFailed = true,
+                            )
+                        }
                         // U2 preflight: testXray refuses to run while a
                         // managed instance is alive, so it must sit inside
                         // this stop-then-start lock hold, after stopInternal
@@ -452,11 +479,14 @@ object XrayCoreManager {
                         // runXray: the failure below reports it as a
                         // preflight failure, not a start failure.
                         when (val preflight = preflightChecker.check(runtimeConfigJson)) {
-                            is PreflightResult.Rejected -> LibXrayCallResponse(
-                                success = false,
-                                error = PreflightConfigChecker.failureMessage(preflight),
-                                preflightFailed = true,
-                            )
+                            is PreflightResult.Rejected -> {
+                                preflightRawMessage = preflight.coreMessage
+                                LibXrayCallResponse(
+                                    success = false,
+                                    error = PreflightConfigChecker.failureMessage(preflight),
+                                    preflightFailed = true,
+                                )
+                            }
                             PreflightResult.Passed -> invoke(
                                 method = "runXray",
                                 payload = JSONObject().put("xrayJson", runtimeConfigJson),
@@ -470,7 +500,7 @@ object XrayCoreManager {
                         // the core's raw text stays in the logs only.
                         val failureMessage = response.error ?: tr("Xray 启动失败。", "Xray failed to start.", "Не удалось запустить Xray.")
                         Log.e(TAG, if (response.preflightFailed) "Xray preflight rejected the config: $failureMessage" else "Unable to start Xray: $failureMessage")
-                        AppLogManager.append(context, TAG, "${if (response.preflightFailed) "配置预检拒绝" else "核心拒绝配置"} [failureCategory=${CoreFailureCategory.Config.name}]，原始信息：$failureMessage")
+                        AppLogManager.append(context, TAG, "${if (response.preflightFailed) "配置预检拒绝" else "核心拒绝配置"} [failureCategory=${CoreFailureCategory.Config.name}]，原始信息：${preflightRawMessage ?: failureMessage}")
                         LocalProxyRuntime.clear()
                         _snapshot.value = _snapshot.value.copy(
                             status = XrayCoreStatus.Failed,
