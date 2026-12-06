@@ -225,6 +225,8 @@ object XrayCoreManager {
         dnsServer: String? = null,
         dnsOverProxy: Boolean = false,
         encryptedDns: com.mallocgfw.app.model.DnsInput.EncryptedDns? = null,
+        /** F1: Custom mode with a plain user-chosen DNS server (see XrayConfigFactory.buildVpn). */
+        dnsCustomPlain: Boolean = false,
         /** The node list the caller decided with (routed outbounds, chain checks); read here if null. */
         servers: List<ServerNode>? = null,
     ): Result<XrayCoreSnapshot> {
@@ -261,6 +263,7 @@ object XrayCoreManager {
                 dnsServer = dnsServer,
                 dnsOverProxy = dnsOverProxy,
                 encryptedDns = encryptedDns,
+                dnsCustomPlain = dnsCustomPlain,
                 localProxy = localProxy,
                 keepTop = keepTop,
                 overrideJson = override,
@@ -767,6 +770,7 @@ object XrayCoreManager {
             dnsOverProxy = dnsServer != null && encryptedDns == null &&
                 DnsInput.needsProxy(dnsServer, settings.geoRoutingRegion),
             encryptedDns = encryptedDns,
+            dnsCustomPlain = settings.dnsMode == AppDnsMode.Custom && encryptedDns == null,
             localProxy = LocalProxyRuntime.current() ?: LocalProxyAllocation.ephemeral(),
             // Same pool the next connect would run (a4 preview is honest
             // about the config, KeepTop included); no log line here — the

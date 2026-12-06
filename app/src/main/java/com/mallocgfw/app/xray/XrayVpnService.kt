@@ -672,6 +672,9 @@ class XrayVpnService : VpnService() {
                 dnsOverProxy = dns.encrypted == null && dns.server != null &&
                     DnsInput.needsProxy(dns.server, settings.geoRoutingRegion),
                 encryptedDns = dns.encrypted,
+                // F1: a plain Custom server is the DNS module's main server
+                // (no Cloudflare fallback behind the user's own choice).
+                dnsCustomPlain = settings.dnsMode == AppDnsMode.Custom && dns.encrypted == null,
             )
         routedFallbackNotice = null
         // Routed nodes whose pre-proxy chain can't run (a loop or an over-long

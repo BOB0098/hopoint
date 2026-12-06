@@ -58,8 +58,14 @@ class MagicDnsConfigTest {
 
         val hosts = config.getJSONObject("dns").getJSONObject("hosts")
         assertEquals("100.64.0.5", hosts.getJSONArray("full:nas.tail1234.ts.net").getString(0))
-        // No upstream: hosts answer every record type, nothing waits on a resolver.
-        assertFalse(config.getJSONObject("dns").has("servers"))
+        // F1: the MagicDNS hosts merge into the unified dns section (tag
+        // dns-module, bootstrap hosts alongside) — the section now always
+        // carries the plain server split too; tailnet names still resolve
+        // from hosts first, so nothing waits on a resolver for them.
+        val dnsSection = config.getJSONObject("dns")
+        assertEquals("dns-module", dnsSection.getString("tag"))
+        assertTrue(dnsSection.has("servers"))
+        assertEquals("104.16.248.249", hosts.getJSONArray("cloudflare-dns.com").getString(0))
     }
 
     @Test
@@ -73,7 +79,10 @@ class MagicDnsConfigTest {
     fun withoutMagicDnsNothingChanges() {
         val config = vpnConfig(upstream = null)
         assertNull(config.outbound("magic-dns-out"))
-        assertFalse(config.has("dns"))
+        // F1: a dns section always exists now; without MagicDNS it simply
+        // carries no tailnet hosts.
+        assertTrue(config.has("dns"))
+        assertFalse(config.getJSONObject("dns").getJSONObject("hosts").has("full:nas.tail1234.ts.net"))
         val rules = config.getJSONObject("routing").getJSONArray("rules").objects()
         assertTrue(rules.none { it.optString("outboundTag") == "magic-dns-out" })
     }
@@ -85,7 +94,10 @@ class MagicDnsConfigTest {
         val config = vpnConfig("10.0.2.3:53", routing = null)
         val rules = config.outbound("magic-dns-out")!!.getJSONObject("settings").getJSONArray("rules").objects()
         assertEquals(listOf("direct"), rules.map { it.getString("action") })
-        assertFalse(config.has("dns"))
+        // F1: the unified dns section exists, but with Tailscale gone it
+        // carries no tailnet hosts.
+        assertTrue(config.has("dns"))
+        assertFalse(config.getJSONObject("dns").getJSONObject("hosts").has("full:nas.tail1234.ts.net"))
     }
 
     @Test

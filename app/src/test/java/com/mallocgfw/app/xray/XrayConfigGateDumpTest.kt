@@ -107,6 +107,14 @@ class XrayConfigGateDumpTest {
         // The KeepTop sample only gates R27 if it really carries the
         // observatory + fallbackTag pair; pin that here so a future
         // refactor can't silently turn the sample back into a plain pool.
+        // F1: the default sample only gates the new DNS data plane if it
+        // really carries the unified dns section and the dns-out hijack.
+        val defaultJson = JSONObject(configs.getValue("vpn-default.json"))
+        assertTrue("vpn-default.json must carry the dns section", defaultJson.has("dns"))
+        assertTrue(
+            "vpn-default.json dns section must be the dns-module",
+            defaultJson.getJSONObject("dns").optString("tag") == "dns-module",
+        )
         val keepTopJson = JSONObject(configs.getValue("vpn-keeptop.json"))
         assertTrue("vpn-keeptop.json must carry an observatory", keepTopJson.has("observatory"))
         assertTrue(
