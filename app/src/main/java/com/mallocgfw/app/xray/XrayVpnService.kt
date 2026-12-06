@@ -60,6 +60,7 @@ import java.io.ByteArrayOutputStream
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.Inet6Address
+import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
@@ -75,6 +76,10 @@ class XrayVpnService : VpnService() {
     private var heartbeatJob: Job? = null
     /** Automatic node selection; runs instead of the fallback heartbeat while it is on. */
     private var autoSelectJob: Job? = null
+    /** F3 (RC3): the session-health checker loop for the node carrying the tunnel. */
+    private var sessionHealthJob: Job? = null
+    @Volatile
+    private var sessionHealthChecker: SessionHealthChecker? = null
     /** When automatic selection last switched in this service (0: never). */
     @Volatile
     private var autoLastSwitchAtMs = 0L
@@ -303,9 +308,22 @@ class XrayVpnService : VpnService() {
                             .onSuccess {
                                 if (recheckInstalledNodes()) return@onSuccess
                                 val server = AppController.load(applicationContext).servers.firstOrNull { it.id == serverId }
-                                val message = routedFallbackNotice
+                                val baseMessage = routedFallbackNotice
                                     ?: server?.let { tr("已切换到 ${it.name}", "Switched to ${it.name}", "Переключено на ${it.name}") }
                                     ?: tr("已切换线路", "Node switched", "Узел переключён")
+                                // F3: a manual switch is never blocked by the
+                                // session dead set (manual switches are not
+                                // limited), but the page state says plainly
+                                // that this node was judged dead this session.
+                                val message = if (server != null && SessionHealthSession.shared.isDead(server.id)) {
+                                    tr(
+                                        "$baseMessage（该节点本会话已被健康检测判死，按手动选择连接）",
+                                        "$baseMessage (this node was judged dead earlier this session; connecting as chosen manually)",
+                                        "$baseMessage (этот узел был признан недоступным в этой сессии; подключение по ручному выбору)",
+                                    )
+                                } else {
+                                    baseMessage
+                                }
                                 AppLogManager.append(applicationContext, TAG, message)
                                 resetFailoverState()
                                 VpnRuntimeStore.updateConnection(
@@ -450,6 +468,9 @@ class XrayVpnService : VpnService() {
         heartbeatJob = null
         autoSelectJob?.cancel()
         autoSelectJob = null
+        sessionHealthJob?.cancel()
+        sessionHealthJob = null
+        sessionHealthChecker = null
         autoCheckedThisConnection = false
         cleanupCompleted = false
         if (!keepFailover || serverId != lastFallbackTargetServerId) resetFailoverState()
@@ -672,6 +693,9 @@ class XrayVpnService : VpnService() {
                 dnsOverProxy = dns.encrypted == null && dns.server != null &&
                     DnsInput.needsProxy(dns.server, settings.geoRoutingRegion),
                 encryptedDns = dns.encrypted,
+                // F1: a plain Custom server is the DNS module's main server
+                // (no Cloudflare fallback behind the user's own choice).
+                dnsCustomPlain = settings.dnsMode == AppDnsMode.Custom && dns.encrypted == null,
             )
         routedFallbackNotice = null
         // Routed nodes whose pre-proxy chain can't run (a loop or an over-long
@@ -756,6 +780,12 @@ class XrayVpnService : VpnService() {
         heartbeatJob = null
         autoSelectJob?.cancel()
         autoSelectJob = null
+        // F3: the session ends here — the checker stops with it and the
+        // session dead set / anti-ping-pong state go with it.
+        sessionHealthJob?.cancel()
+        sessionHealthJob = null
+        sessionHealthChecker = null
+        SessionHealthSession.shared.clear()
         val stopXrayStartedAt = System.currentTimeMillis()
         runCatching { XrayCoreManager.stopNow() }
             .onFailure { Log.w(TAG, "Unable to stop Xray cleanly", it) }
@@ -1319,6 +1349,10 @@ class XrayVpnService : VpnService() {
     private fun startHeartbeatMonitor() {
         heartbeatJob?.cancel()
         heartbeatJob = null
+        // F3 (RC3): the session-health checker now owns the current node's
+        // liveness in both selection modes (through-tunnel probes, two
+        // strikes to dead, session dead set, anti-ping-pong switching).
+        startSessionHealthChecker()
         if (AppController.load(applicationContext).settings.autoSelect.enabled) {
             startAutoSelectMonitor(
                 initialDelayMs = AUTO_SELECT_FIRST_CHECK_MS,
@@ -1326,6 +1360,10 @@ class XrayVpnService : VpnService() {
             )
             return
         }
+        // What remains of the old heartbeat loop: probing the primary node
+        // while running on its fallback, and switching back once it
+        // recovers (probeAndMaybeFailback, unchanged semantics — it still
+        // measures with the real probe in runHeartbeatProbeBatch).
         heartbeatJob = scope.launch {
             while (true) {
                 val state = AppController.load(applicationContext)
@@ -1342,38 +1380,127 @@ class XrayVpnService : VpnService() {
                 if (probeAndMaybeFailback(activeNode, latestState.servers)) {
                     return@launch
                 }
-                val fallbackNode = fallbackNodeFor(
-                    source = activeNode,
-                    servers = latestState.servers,
-                ) ?: continue
-
-                val heartbeatOk = runHeartbeatProbeBatch(activeNode)
-                if (heartbeatOk == false) {
-                    // The phone being offline (a lift, the underground) fails the
-                    // probes just the same: only switch when the fallback can be
-                    // reached, or the VPN would sit on the fallback for a quarter
-                    // of an hour over a few seconds without signal.
-                    if (!hasUnderlyingNetwork()) {
-                        AppLogManager.append(applicationContext, "FALLBACK", "心跳失败，但当前没有可用网络，不切换备用节点")
-                        continue
-                    }
-                    if (runHeartbeatProbeBatch(fallbackNode) == false) {
-                        AppLogManager.append(applicationContext, "FALLBACK", "心跳失败，但备用节点 ${fallbackNode.name} 同样无法连通，不切换")
-                        continue
-                    }
-                    val switching = switchToFallback(
-                        source = activeNode,
-                        fallback = fallbackNode,
-                        reason = tr("心跳连续 3 次检测失败", "3 fallback checks failed in a row", "3 проверки подряд не прошли"),
-                    )
-                    // A switch that went ahead restarts the monitor itself; one
-                    // that was called off (settings changed meanwhile) must not
-                    // end the checks for the rest of the session.
-                    if (switching) return@launch
-                }
             }
         }
     }
+
+    /**
+     * F3 (RC3): (re)starts the session-health checker for the node now
+     * carrying the tunnel. With automatic selection on it runs alongside
+     * the auto-select monitor (the checker only wakes the runner when it
+     * judges the node dead; it never evaluates itself); with it off, a
+     * Dead verdict switches to the node's configured fallback through
+     * [switchToFallback]. Round 0 runs at once, so a connection that
+     * comes up dead is found in seconds, not at the first periodic tick.
+     */
+    private fun startSessionHealthChecker() {
+        sessionHealthJob?.cancel()
+        sessionHealthJob = null
+        sessionHealthChecker = null
+        val runtime = VpnRuntimeStore.snapshot.value
+        if (runtime.status != ConnectionStatus.Connected) return
+        val activeId = runtime.activeServerId?.takeIf { it.isNotBlank() } ?: return
+        val node = AppController.load(applicationContext).servers.firstOrNull { it.id == activeId } ?: return
+        val checker = SessionHealthChecker(
+            nodeId = node.id,
+            nodeName = node.name,
+            session = SessionHealthSession.shared,
+            probe = { probeSessionTunnel() },
+            hasUnderlyingNetwork = { hasUnderlyingNetwork() },
+            autoSelectEnabled = { AppController.load(applicationContext).settings.autoSelect.enabled },
+            hasFallback = {
+                val latest = AppController.load(applicationContext)
+                val source = latest.servers.firstOrNull { it.id == activeId }
+                source != null && fallbackNodeFor(source, latest.servers) != null
+            },
+            effects = sessionHealthEffects(),
+            nowMs = System::currentTimeMillis,
+        )
+        sessionHealthChecker = checker
+        sessionHealthJob = scope.launch { checker.run() }
+    }
+
+    /** The service-side [SessionHealthChecker.Effects]: every write goes through an existing funnel. */
+    private fun sessionHealthEffects(): SessionHealthChecker.Effects = object : SessionHealthChecker.Effects {
+        override fun recordFailure(nodeId: String, errorMessage: String) {
+            // The same chokepoint write as the Config branch of
+            // noteConnectFailureForAutoSelect: a null latency plus the
+            // error text, so the node's saved result is a fresh failure
+            // and automatic selection drops it at once.
+            AppController.edit {
+                com.mallocgfw.app.core.StateOps.setNodeLatencies(
+                    it,
+                    mapOf(nodeId to null),
+                    mapOf(nodeId to errorMessage),
+                )
+            }
+        }
+
+        override fun present(message: String) {
+            // Page state only (the runtime store feeds the home screen);
+            // no toast/snackbar — the NoSnackbarInvariantTest red line.
+            val runtime = VpnRuntimeStore.snapshot.value
+            VpnRuntimeStore.updateConnection(
+                applicationContext,
+                status = ConnectionStatus.Connected,
+                activeServerId = runtime.activeServerId,
+                message = message,
+            )
+            VpnQuickSettingsTileHelper.requestRefresh(applicationContext)
+        }
+
+        override fun log(message: String) {
+            AppLogManager.append(applicationContext, "SESSION_HEALTH", message)
+        }
+
+        override fun requestAutoSelectCheck() {
+            AutoSelectRunner.requestCheck()
+        }
+
+        override suspend fun switchToFallback(nodeId: String) {
+            val latestState = AppController.load(applicationContext)
+            val source = latestState.servers.firstOrNull { it.id == nodeId } ?: return
+            val fallback = fallbackNodeFor(source, latestState.servers) ?: return
+            switchToFallback(
+                source = source,
+                fallback = fallback,
+                reason = tr("会话健康检测连续失败", "Session health checks failed repeatedly", "Проверки сессии не прошли повторно"),
+            )
+        }
+    }
+
+    /**
+     * F3: the checker's probe — real requests through the running tunnel
+     * (the authenticated SOCKS entry [speedTestProxy], the same entry the
+     * download/upload speed tests use), over [DualTargetProbe.TARGETS]:
+     * either target answering 200/204 proves the tunnel alive, both
+     * failing is a failed round. A background arbiter tenant like the old
+     * heartbeat: while a user or auto-select speed test holds the slot,
+     * the round is skipped rather than stacked onto that run.
+     */
+    private suspend fun probeSessionTunnel(): SessionProbeOutcome {
+        if (LocalProxyRuntime.current() == null) return SessionProbeOutcome.Skipped
+        SpeedTestArbiter.bindRuntimeStore(applicationContext)
+        val probed = SpeedTestArbiter.withSlot(SpeedTestOwner.HEARTBEAT, ArbiterKind.LATENCY, background = true) {
+            DualTargetProbe { target -> fetchTunnelTargetStatus(target) }.probe()
+        }
+        return probed ?: SessionProbeOutcome.Skipped
+    }
+
+    /** One real GET through the tunnel; its HTTP status, or null when the request itself failed. */
+    private fun fetchTunnelTargetStatus(target: String): Int? = runCatching {
+        val connection = URL(target).openConnection(speedTestProxy()) as HttpURLConnection
+        connection.connectTimeout = SESSION_HEALTH_TARGET_TIMEOUT_MS
+        connection.readTimeout = SESSION_HEALTH_TARGET_TIMEOUT_MS
+        connection.instanceFollowRedirects = false
+        connection.useCaches = false
+        connection.requestMethod = "GET"
+        try {
+            connection.responseCode
+        } finally {
+            connection.disconnect()
+        }
+    }.getOrNull()
 
     private suspend fun probeAndMaybeFailback(
         activeNode: ServerNode,
@@ -1756,6 +1883,14 @@ class XrayVpnService : VpnService() {
             if (runtime.status != ConnectionStatus.Connected || runtime.activeServerId != expectedActiveId) return false
             val latestState = AppController.load(applicationContext)
             if (!latestState.settings.autoSelect.enabled) return false
+            // F3: a node judged dead this session is never an automatic
+            // switch target again, even if a later probe revived its
+            // saved latency (the runner's candidate filter is the first
+            // line; this guard is the last one before the funnel).
+            if (SessionHealthSession.shared.isDead(target.id)) {
+                AppLogManager.append(applicationContext, "AUTO", "自动选择：目标节点 ${target.name} 本会话已被健康检测判死，跳过切换")
+                return false
+            }
             val latestTarget = latestState.servers.firstOrNull { it.id == target.id && ManualNodeFactory.isRunnable(it) } ?: return false
             AppLogManager.append(applicationContext, "AUTO", "自动选择：$reason，切换到 ${latestTarget.name}")
             VpnRuntimeStore.updateConnection(
@@ -1799,6 +1934,8 @@ class XrayVpnService : VpnService() {
                     // The home screen's speed card measured the previous node.
                     startSpeedMeasurement()
                     if (latestState.settings.autoSelect.notifyOnSwitch) AutoSelectRunner.notifySwitch(applicationContext, message)
+                    // F3: the checker follows the tunnel to the new node.
+                    startSessionHealthChecker()
                     startAutoSelectMonitor(initialDelayMs = latestState.settings.autoSelect.checkIntervalMinutes * AutoSelectEngine.MINUTE_MS, initial = false)
                     retryUnappliedStreamingRules(latestTarget.id, generation)
                 }
@@ -1814,6 +1951,9 @@ class XrayVpnService : VpnService() {
                         message = failureMessage,
                     )
                     VpnQuickSettingsTileHelper.requestRefresh(applicationContext)
+                    // F3: the switch failed and the old node still carries
+                    // the tunnel; its checker restarts with the monitor.
+                    startSessionHealthChecker()
                     startAutoSelectMonitor(initialDelayMs = latestState.settings.autoSelect.checkIntervalMinutes * AutoSelectEngine.MINUTE_MS, initial = false)
                 }
         }
@@ -2130,6 +2270,8 @@ class XrayVpnService : VpnService() {
         private const val STREAMING_RETRY_DELAY_MS = 3_000L
         private const val DEFAULT_HEARTBEAT_INTERVAL_MINUTES = 5
         private const val FAILBACK_SUCCESS_THRESHOLD = 3
+        /** F3: one session-health target gets 5 s (peer calibre #3); two targets bound the round. */
+        private const val SESSION_HEALTH_TARGET_TIMEOUT_MS = 5_000
         private const val SPEED_TEST_CONNECT_TIMEOUT_MS = 6_000
         private const val SPEED_TEST_READ_TIMEOUT_MS = 8_000
         private const val LOG_MAINTENANCE_INTERVAL_MS = 5 * 60 * 1_000L

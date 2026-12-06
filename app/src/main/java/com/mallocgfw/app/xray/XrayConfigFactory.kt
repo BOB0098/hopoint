@@ -31,8 +31,11 @@ object XrayConfigFactory {
     private const val SPEED_TEST_INBOUND_TAG = "speedtest-http-in"
     private const val APP_SOCKS_INBOUND_TAG = "app-socks-in"
     private const val MAGIC_DNS_OUTBOUND_TAG = "magic-dns-out"
-    private const val REMOTE_DNS_OUTBOUND_TAG = "remote-dns-out"
     private const val MAGIC_DNS_PASSTHROUGH_TAG = "magic-dns-pass"
+    /** F1: every port-53 packet in the VPN is hijacked into the core DNS module through this outbound. */
+    private const val DNS_OUT_TAG = "dns-out"
+    /** F1: tag of the direct-side DNS module servers; their own traffic is routed direct. */
+    private const val DOMESTIC_DNS_TAG = "domestic-dns"
     /**
      * Encrypted DNS: the address Android is given (inside the tunnel's /30).
      * Queries to it are answered by Xray's DNS module, which asks the
@@ -213,12 +216,29 @@ object XrayConfigFactory {
         proxyQuicEnabled: Boolean = false,
         /** Rule mode: send traffic no rule matched direct instead of through the proxy. */
         fallbackDirect: Boolean = false,
-        /** The DNS server Android was given (bare IP); its port-53 traffic is pinned, see [dnsRules]. */
+        /**
+         * The plain DNS server in effect (bare IP): the system DNS in System
+         * mode, the user's server in Custom plain mode. It becomes the
+         * direct-side server of the core DNS module (F1); when null the
+         * module's direct side falls back to 223.5.5.5.
+         */
         dnsServer: String? = null,
-        /** Remote DNS: send it as DNS-over-TCP through the proxy, so nodes without UDP still resolve. */
+        /**
+         * The plain DNS server must be reached through the proxy (a foreign
+         * public resolver used from China). In Custom plain mode this decides
+         * whether the user's server carries the dns-module tag (via proxy) or
+         * the domestic-dns tag (direct); the service layer computes it with
+         * [DnsInput.needsProxy].
+         */
         dnsOverProxy: Boolean = false,
         /** Encrypted custom DNS; [dnsServer] is then [ENCRYPTED_DNS_ADDRESS]. */
         encryptedDns: DnsInput.EncryptedDns? = null,
+        /**
+         * F1: Custom mode with a plain (unencrypted) user-chosen server. That
+         * server is the module's main server then — no Cloudflare fallback is
+         * added behind a user's own choice.
+         */
+        dnsCustomPlain: Boolean = false,
         localProxy: LocalProxyAllocation = LocalProxyRuntime.current() ?: LocalProxyAllocation.ephemeral(),
         /** KeepTop pool (F2): null runs exactly today's single-node config; see [build]. */
         keepTop: KeepTopConfig? = null,
@@ -252,7 +272,13 @@ object XrayConfigFactory {
                                 put("name", "xray0")
                                 put("MTU", normalizedMtu)
                             })
-                            put("sniffing", sniffing())
+                            // F1 / D2: routeOnly=false on the TUN inbound
+                            // only — the sniffed domain replaces the dialed
+                            // destination, so a name the local resolver
+                            // resolved badly is re-resolved by the core /
+                            // the node instead of being dialed as-is. The
+                            // local http/socks inbounds keep routeOnly=true.
+                            put("sniffing", sniffing(routeOnly = false))
                         },
                     )
                     put(httpInbound(localProxy.http, SPEED_TEST_INBOUND_TAG))
@@ -268,14 +294,17 @@ object XrayConfigFactory {
                     }
                     tailscale?.let { put(tailscaleOutbound(it)) }
                     magicDnsUpstream?.let { upstream -> magicDnsOutbounds(upstream, tailscale).forEach(::put) }
-                    if (dnsServer != null && dnsOverProxy) {
-                        // dialerProxy names an outbound, never the balancer:
-                        // remote DNS goes through the pool head (the
-                        // selected node) when KeepTop runs.
-                        val via = if (tailscale?.routeAllTraffic == true) "tailscale"
-                            else keepTop?.let { KeepTopPool.memberTag(0) } ?: "proxy"
-                        put(remoteDnsOutbound(dnsServer, via))
-                    }
+                    // F1: the port-53 hijack target, resident in every VPN
+                    // config. A bare dns outbound hands each query to the
+                    // core DNS module (the dns section below), which splits
+                    // it between the remote DoH (via proxy) and the direct
+                    // side by domain. The old remote-dns-out (plain
+                    // DNS-over-TCP through the proxy) is gone from the VPN
+                    // path: the module's DoH covers that role now.
+                    put(JSONObject().apply {
+                        put("tag", DNS_OUT_TAG)
+                        put("protocol", "dns")
+                    })
                     encryptedDns?.let { dns ->
                         val magicDnsHosts = tailscale?.takeIf { magicDnsUpstream != null && it.resolvesMagicDns }
                         encryptedDnsOutbounds(dns, magicDnsHosts).forEach(::put)
@@ -319,17 +348,30 @@ object XrayConfigFactory {
                             fallbackDirect = fallbackDirect,
                             proxyBalancerTag = keepTop?.let { KeepTopPool.BALANCER_TAG },
                             dnsLeakGuard = true,
+                            vpnDns = true,
                         ),
                     )
                     keepTop?.let { put("balancers", keepTopBalancers(it)) }
                 },
             )
             keepTop?.let { put("observatory", keepTopObservatory()) }
+            // F1: every VPN config carries a core dns section now (the
+            // v2rayNG / sing-box shape): resolution lives inside the core,
+            // split by domain between a remote DoH through the proxy and
+            // the direct side, with hardcoded hosts bootstrapping the DoH
+            // provider names. MagicDNS hosts merge into the same section.
             val magicDnsHosts = tailscale?.takeIf { magicDnsUpstream != null && it.resolvesMagicDns }
-            when {
-                encryptedDns != null -> put("dns", encryptedDnsSettings(encryptedDns, magicDnsHosts))
-                magicDnsHosts != null -> put("dns", magicDnsSettings(magicDnsHosts))
-            }
+            put(
+                "dns",
+                vpnDnsSettings(
+                    encryptedDns = encryptedDns,
+                    magicDns = magicDnsHosts,
+                    dnsServer = dnsServer,
+                    dnsOverProxy = dnsOverProxy,
+                    dnsCustomPlain = dnsCustomPlain,
+                    geoRoutingRegion = geoRoutingRegion,
+                ),
+            )
         }, overrideJson).toString(2)
     }
 
@@ -362,6 +404,13 @@ object XrayConfigFactory {
          * pointed at the SOCKS port on purpose.
          */
         dnsLeakGuard: Boolean = false,
+        /**
+         * F1 (VPN mode only): the config carries a core DNS module, so the
+         * module's own traffic is split by inbound tag (domestic-dns direct,
+         * dns-module through the proxy) and every port-53 packet is hijacked
+         * into the module through the dns-out outbound.
+         */
+        vpnDns: Boolean = false,
     ): JSONArray {
         val rules = JSONArray()
 
@@ -382,43 +431,17 @@ object XrayConfigFactory {
             )
         }
 
-        if (dnsServer != null) {
-            // DNS must not depend on the normal rules: routed through a node
-            // without UDP, every lookup would fail. System / custom DNS go
-            // direct; remote DNS becomes TCP through the proxy.
-            //
-            // Baseline §1: the pin is port-only, not "the configured server
-            // IP + port 53" as before. Port 53 to ANY destination takes the
-            // same target, so an app querying a resolver of its own choosing
-            // (a public resolver from KNOWN_PUBLIC_RESOLVER_IPS, say) can't
-            // slip past the pin into the user rules or — with fallbackDirect
-            // on — the direct final rule. The old ip+port rule is subsumed
-            // by this one and was merged into it.
-            //
-            // No loop: the pin's targets never re-enter routing as fresh
-            // port-53 traffic. "direct" dials the resolver itself; the two
-            // dns outbounds dial through sockopt.dialerProxy (a direct
-            // outbound dial, not a routed connection) or hand queries to
-            // the DNS module, whose own upstream connections leave on
-            // 443 (DoH), on the DoT port below, or +local (DoQ) — never on
-            // port 53. MagicDNS is unaffected: its rule above still claims
-            // tun-in queries to the advertised resolver first, and queries
-            // handed back through the MagicDNS loopback are addressed to
-            // the real resolver, which this pin sends exactly where the old
-            // ip+port rule sent it (same target selection).
+        if (vpnDns) {
+            // F1 / R1: the DNS module's own direct-side traffic leaves
+            // directly. This must precede the port-53 hijack below: the
+            // module's plain upstreams are themselves port-53 connections,
+            // and hijacking them back into the module would loop.
             rules.put(
                 JSONObject().apply {
                     put("type", "field")
-                    put("ruleTag", RuleTags.tag(RuleTags.Kind.Dns))
-                    put("port", "53")
-                    put(
-                        "outboundTag",
-                        when {
-                            encryptedDns != null -> ENCRYPTED_DNS_OUTBOUND_TAG
-                            dnsOverProxy -> REMOTE_DNS_OUTBOUND_TAG
-                            else -> "direct"
-                        },
-                    )
+                    put("ruleTag", RuleTags.tag(RuleTags.Kind.Dns, "domestic"))
+                    put("inboundTag", JSONArray().put(DOMESTIC_DNS_TAG))
+                    put("outboundTag", "direct")
                 },
             )
         }
@@ -427,7 +450,10 @@ object XrayConfigFactory {
             // The DNS module sends DoT queries as plain DNS-over-TCP; this
             // outbound adds the TLS, then hands the connection back to routing
             // (see encryptedDnsOutbounds), so the server goes direct or
-            // through the proxy like any other site.
+            // through the proxy like any other site. It is more specific
+            // than the generic dns-module rule below (same inbound tag, plus
+            // network + port), so it stays above it: module DoT traffic must
+            // reach the TLS outbound, not the bare proxy rule.
             rules.put(
                 JSONObject().apply {
                     put("type", "field")
@@ -436,6 +462,62 @@ object XrayConfigFactory {
                     put("network", "tcp")
                     put("port", encryptedDns.port.toString())
                     put("outboundTag", DOT_OUTBOUND_TAG)
+                },
+            )
+        }
+
+        if (vpnDns &&
+            (encryptedDns == null ||
+                (encryptedDns.kind != DnsInput.EncryptedDns.Kind.DoQ &&
+                    DnsInput.needsProxy(encryptedDns.host, geoRoutingRegion)))
+        ) {
+            // F1 / R1: the module's remote side (the Cloudflare DoH entries,
+            // a foreign custom server) is pinned through the node, exactly
+            // like the sample's {inboundTag:["dns-module"] → proxy}. With an
+            // encrypted server this rule exists only when that server is a
+            // foreign one used from China — the same condition the
+            // host-scoped rule below used to carry alone; the two coexist
+            // because the host-scoped one also claims the DoT loopback's
+            // returning traffic and apps dialing the server themselves,
+            // neither of which carries the dns-module inbound tag. A
+            // domestic encrypted server gets no generic rule: its module
+            // traffic follows the normal rules (home sites direct, …).
+            // DoQ is excluded: Xray dials it directly (+local), it never
+            // enters routing.
+            rules.put(
+                JSONObject().apply {
+                    put("type", "field")
+                    put("ruleTag", RuleTags.tag(RuleTags.Kind.Dns, "module"))
+                    put("inboundTag", JSONArray().put(DNS_MODULE_TAG))
+                    if (tailscale?.routeAllTraffic == true) put("outboundTag", "tailscale")
+                    else putRoutingTarget("proxy", proxyBalancerTag)
+                },
+            )
+        }
+
+        if (vpnDns) {
+            // F1 / D1: every port-53 packet, to ANY destination, is hijacked
+            // into the core DNS module through dns-out — an app querying a
+            // resolver of its own choosing (a public resolver from
+            // KNOWN_PUBLIC_RESOLVER_IPS, say) gets the module's split
+            // resolution instead of leaking the query out or depending on
+            // the local network's answer. Port-only, as the old pin was
+            // (baseline §1). No loop: the module's own upstream traffic is
+            // claimed by the inbound-tag rules above before it can reach
+            // this one (its plain upstreams carry domestic-dns / dns-module,
+            // its encrypted upstreams leave on 443 / the DoT port / +local).
+            // MagicDNS is unaffected: its rule above still claims tun-in
+            // queries to the advertised resolver first; queries handed back
+            // through the MagicDNS loopback are addressed to the real
+            // resolver and now land in the module, whose direct side is
+            // that same resolver class — the module answers them instead
+            // of forwarding the raw packet.
+            rules.put(
+                JSONObject().apply {
+                    put("type", "field")
+                    put("ruleTag", RuleTags.tag(RuleTags.Kind.Dns))
+                    put("port", "53")
+                    put("outboundTag", DNS_OUT_TAG)
                 },
             )
         }
@@ -727,30 +809,12 @@ object XrayConfigFactory {
      * MagicDNS inside the VPN. Android sends all DNS to one server and has no
      * split DNS, so tunnel DNS goes through Xray's `dns` outbound:
      * - peer names under the tailnet suffix are hijacked and answered by the DNS
-     *   module ([magicDnsSettings]); other names under the suffix get NXDOMAIN;
+     *   module (its hosts live in the dns section, see [vpnDnsSettings]);
+     *   other names under the suffix get NXDOMAIN;
      * - every other query is forwarded untouched. Its dialer is a loopback that
      *   hands the query back to routing, so it takes exactly the path it took
      *   without MagicDNS (private resolver direct, remote resolver via proxy, …).
      */
-    /** Forwards DNS queries to [server] over TCP through [via] (the proxy), whatever the node's UDP support. */
-    private fun remoteDnsOutbound(server: String, via: String) = JSONObject().apply {
-        put("tag", REMOTE_DNS_OUTBOUND_TAG)
-        put("protocol", "dns")
-        put(
-            "settings",
-            JSONObject().apply {
-                put("network", "tcp")
-                put("address", server)
-                put("port", 53)
-                // Forward every query. Without this rule the dns outbound
-                // answers A/AAAA itself with Xray's built-in resolver (which
-                // has no servers on Android, so lookups fail) and rejects the rest.
-                put("rules", JSONArray().put(JSONObject().put("action", "direct")))
-            },
-        )
-        put("streamSettings", JSONObject().put("sockopt", JSONObject().put("dialerProxy", via)))
-    }
-
     private fun magicDnsOutbounds(upstream: String, tailscale: TailscaleRouting?): List<JSONObject> {
         val (upstreamHost, upstreamPort) = splitHostPort(upstream)
         val rules = JSONArray()
@@ -819,24 +883,227 @@ object XrayConfigFactory {
      * and every lookup waited for timeouts.
      */
     /**
+     * F1: the VPN config's core DNS section, in every mode (tag dns-module).
+     * Encrypted DNS (a custom encrypted value, or Remote mode's built-in
+     * DoH) keeps its single-server section, now with the bootstrap hosts
+     * merged in; the plain shapes are built by [plainDnsServers] /
+     * [customPlainDnsServers]. MagicDNS hosts merge into the same section's
+     * hosts in every shape, never replacing the bootstrap entries.
+     */
+    private fun vpnDnsSettings(
+        encryptedDns: DnsInput.EncryptedDns?,
+        magicDns: TailscaleRouting?,
+        dnsServer: String?,
+        dnsOverProxy: Boolean,
+        dnsCustomPlain: Boolean,
+        geoRoutingRegion: AppGeoRoutingRegion,
+    ): JSONObject {
+        if (encryptedDns != null) return encryptedDnsSettings(encryptedDns, magicDns)
+        val plainServer = dnsServer?.takeIf { it.isNotBlank() && it != ENCRYPTED_DNS_ADDRESS }
+        return JSONObject().apply {
+            put("tag", DNS_MODULE_TAG)
+            put("disableFallbackIfMatch", true)
+            put("serveStale", false)
+            put("hosts", dnsBootstrapHosts(magicDns))
+            put(
+                "servers",
+                if (dnsCustomPlain && plainServer != null) {
+                    customPlainDnsServers(plainServer, dnsOverProxy)
+                } else {
+                    plainDnsServers(plainServer, geoRoutingRegion)
+                },
+            )
+            put("queryStrategy", "UseIP")
+        }
+    }
+
+    /**
+     * The plain (System-mode) server split, mirroring the v2rayNG sample:
+     * Google names to the remote Cloudflare DoH (through the proxy, via the
+     * dns-module routing rule), private names and — in the China region —
+     * the domestic resolver domains and geosite:cn (with a geoip:cn answer
+     * check, cross-checked by a remote entry) to the direct side, and the
+     * remote DoH as the plain-string fallback for everything else. Outside
+     * the China region only the private direct entry and the remote side
+     * remain: there is no domestic split to make.
+     */
+    private fun plainDnsServers(dnsServer: String?, geoRoutingRegion: AppGeoRoutingRegion): JSONArray {
+        val direct = dnsServer ?: "223.5.5.5"
+        val remote = "https://cloudflare-dns.com/dns-query"
+        val china = geoRoutingRegion == AppGeoRoutingRegion.China
+        return JSONArray().apply {
+            put(
+                JSONObject().apply {
+                    put("address", remote)
+                    put("domains", JSONArray().put("geosite:google"))
+                    put("finalQuery", true)
+                },
+            )
+            put(
+                JSONObject().apply {
+                    put("address", direct)
+                    put("domains", JSONArray().put("geosite:private"))
+                    put("skipFallback", true)
+                    put("finalQuery", true)
+                    put("tag", DOMESTIC_DNS_TAG)
+                },
+            )
+            if (china) {
+                put(
+                    JSONObject().apply {
+                        put("address", direct)
+                        put(
+                            "domains",
+                            JSONArray().apply {
+                                put("domain:alidns.com")
+                                put("domain:doh.pub")
+                                put("domain:dot.pub")
+                                put("domain:360.cn")
+                                put("domain:onedns.net")
+                            },
+                        )
+                        put("skipFallback", true)
+                        put("finalQuery", true)
+                        put("tag", DOMESTIC_DNS_TAG)
+                    },
+                )
+                put(
+                    JSONObject().apply {
+                        put("address", direct)
+                        put("domains", JSONArray().put("geosite:cn"))
+                        put("expectIPs", JSONArray().put("geoip:cn"))
+                        put("skipFallback", true)
+                        put("tag", DOMESTIC_DNS_TAG)
+                    },
+                )
+                // Cross-check for the entry above, as in the sample: a
+                // geosite:cn answer the direct side returns that fails the
+                // geoip:cn expectation can still be served from here.
+                put(
+                    JSONObject().apply {
+                        put("address", remote)
+                        put("domains", JSONArray().put("geosite:cn"))
+                        put("skipFallback", true)
+                    },
+                )
+            }
+            put(remote)
+        }
+    }
+
+    /**
+     * Custom plain mode: the user's own server is the module — the private
+     * split goes direct through it, everything else goes to it as the main
+     * entry, and no Cloudflare fallback is added behind a user's choice.
+     * The main entry's tag follows [dnsOverProxy] (the service layer's
+     * [DnsInput.needsProxy] verdict): dns-module traffic is pinned through
+     * the proxy by routing, domestic-dns traffic direct — a domestic user
+     * server tagged dns-module would be forced through the node against
+     * that verdict.
+     */
+    private fun customPlainDnsServers(server: String, dnsOverProxy: Boolean): JSONArray = JSONArray().apply {
+        put(
+            JSONObject().apply {
+                put("address", server)
+                put("domains", JSONArray().put("geosite:private"))
+                put("skipFallback", true)
+                put("finalQuery", true)
+                put("tag", DOMESTIC_DNS_TAG)
+            },
+        )
+        put(
+            JSONObject().apply {
+                put("address", server)
+                put("tag", if (dnsOverProxy) DNS_MODULE_TAG else DOMESTIC_DNS_TAG)
+            },
+        )
+    }
+
+    /**
+     * Hardcoded bootstrap hosts (values copied from the v2rayNG sample
+     * config): the DoH / DoT provider names are pinned to IPs so resolving
+     * them never depends on the very DNS path being bootstrapped (D4).
+     * MagicDNS peer names merge in under "full:" keys.
+     */
+    private fun dnsBootstrapHosts(magicDns: TailscaleRouting?): JSONObject = JSONObject().apply {
+        put("domain:googleapis.cn", "googleapis.com")
+        put("dns.alidns.com", JSONArray().apply {
+            put("223.5.5.5")
+            put("223.6.6.6")
+            put("2400:3200::1")
+            put("2400:3200:baba::1")
+        })
+        val openDns = listOf("208.67.220.220", "208.67.222.222", "2620:119:35::35", "2620:119:53::53")
+        put("dns.sse.cisco.com", JSONArray(openDns))
+        put("dns.umbrella.com", JSONArray(openDns))
+        val cloudflare = listOf("1.1.1.1", "1.0.0.1", "2606:4700:4700::1111", "2606:4700:4700::1001")
+        put("one.one.one.one", JSONArray(cloudflare))
+        put("1dot1dot1dot1.cloudflare-dns.com", JSONArray(cloudflare))
+        put("dns.cloudflare.com", JSONArray().apply {
+            put("162.159.61.8")
+            put("172.64.41.8")
+            put("2a06:98c1:52::8")
+            put("2803:f800:53::8")
+        })
+        put("cloudflare-dns.com", JSONArray().apply {
+            put("104.16.248.249")
+            put("104.16.249.249")
+            put("2606:4700::6810:f8f9")
+            put("2606:4700::6810:f9f9")
+        })
+        put("engage.cloudflareclient.com", JSONArray().apply {
+            put("162.159.192.1")
+            put("2606:4700:d0::a29f:c001")
+        })
+        val dnsPod = listOf("1.12.12.12", "120.53.53.53")
+        put("doh.pub", JSONArray(dnsPod))
+        put("dot.pub", JSONArray(dnsPod))
+        put("dns.google", JSONArray().apply {
+            put("8.8.8.8")
+            put("8.8.4.4")
+            put("2001:4860:4860::8888")
+            put("2001:4860:4860::8844")
+        })
+        put("dns.quad9.net", JSONArray().apply {
+            put("9.9.9.9")
+            put("149.112.112.112")
+            put("2620:fe::fe")
+            put("2620:fe::9")
+        })
+        put("dns.sb", JSONArray().apply {
+            put("45.11.45.11")
+            put("185.222.222.222")
+            put("2a09::")
+            put("2a11::")
+        })
+        put("common.dot.dns.yandex.net", JSONArray().apply {
+            put("77.88.8.8")
+            put("77.88.8.1")
+            put("2a02:6b8::feed:0ff")
+            put("2a02:6b8:0:1::feed:0ff")
+        })
+        magicDns?.let { config ->
+            config.magicDnsHosts.forEach { (name, addresses) -> put("full:$name", JSONArray(addresses)) }
+        }
+    }
+
+    /**
      * Xray's DNS module for encrypted DNS. DoH and DoT queries are routed like
      * other traffic (a domestic server goes direct, a foreign one through the
      * proxy); DoQ is always dialed directly (Xray only supports it that way).
-     * With MagicDNS on, tailnet names are answered here too.
+     * With MagicDNS on, tailnet names are answered here too. F1: the section
+     * also carries the bootstrap hosts and the sample's fallback flags —
+     * with a single server both flags are no-ops, so the encrypted path is
+     * unchanged apart from the hosts it gains.
      */
     private fun encryptedDnsSettings(dns: DnsInput.EncryptedDns, magicDns: TailscaleRouting?): JSONObject =
         JSONObject().apply {
             put("tag", DNS_MODULE_TAG)
+            put("disableFallbackIfMatch", true)
+            put("serveStale", false)
             put("servers", JSONArray().put(dns.xrayServer))
             put("queryStrategy", "UseIP")
-            magicDns?.let { config ->
-                put(
-                    "hosts",
-                    JSONObject().apply {
-                        config.magicDnsHosts.forEach { (name, addresses) -> put("full:$name", JSONArray(addresses)) }
-                    },
-                )
-            }
+            put("hosts", dnsBootstrapHosts(magicDns))
         }
 
     /**
@@ -909,17 +1176,6 @@ object XrayConfigFactory {
                 },
             )
         }
-    }
-
-    private fun magicDnsSettings(config: TailscaleRouting): JSONObject = JSONObject().apply {
-        put("tag", "magic-dns")
-        put(
-            "hosts",
-            JSONObject().apply {
-                config.magicDnsHosts.forEach { (name, addresses) -> put("full:$name", JSONArray(addresses)) }
-            },
-        )
-        put("queryStrategy", "UseIP")
     }
 
     private fun tailscaleOutbound(config: TailscaleRouting): JSONObject {
@@ -1022,7 +1278,7 @@ object XrayConfigFactory {
         }
     }
 
-    private fun sniffing(): JSONObject {
+    private fun sniffing(routeOnly: Boolean = true): JSONObject {
         return JSONObject().apply {
             put("enabled", true)
             put("destOverride", JSONArray().apply {
@@ -1038,7 +1294,12 @@ object XrayConfigFactory {
             // domain REPLACED the target, so geoip/private IP rules silently
             // stopped applying to sniffed connections and direct dials
             // re-resolved the name through a different path.
-            put("routeOnly", true)
+            // F1 / D2 flips this for the TUN inbound only (the one caller
+            // passing routeOnly = false): there the destination arrives as
+            // an IP the local resolver picked, and letting the sniffed
+            // domain replace it is exactly what rescues names the local
+            // resolver resolved badly — the core / node re-resolves them.
+            put("routeOnly", routeOnly)
         }
     }
 

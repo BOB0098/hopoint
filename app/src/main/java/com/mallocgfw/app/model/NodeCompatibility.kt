@@ -44,6 +44,12 @@ object NodeCompatibility {
     /** Shown for nodes saved by a build that ran a second core. */
     const val LEGACY_NODE_REASON = "该节点使用 NodePick 已移除的兼容内核，当前版本仅支持 Xray 原生协议"
 
+    /** Xray has no AnyTLS outbound at all ("unknown config id: anytls"). */
+    const val ANYTLS_REASON = "暂不支持 AnyTLS 协议（当前核心 Xray 不支持）"
+
+    /** Xray's hysteria outbound is v2 only; a v1 config is refused ("version!= 2"). */
+    const val HYSTERIA_V1_REASON = "暂不支持 Hysteria v1 协议（Xray 仅支持 Hysteria2）"
+
     private val PRIVATE_DOMAIN_SUFFIXES = listOf("lan", "localdomain", "example", "invalid", "localhost", "test", "local", "home.arpa", "internal")
 
     /** Why the bundled core can't run this node, or null when it can. */
@@ -58,8 +64,26 @@ object NodeCompatibility {
         // Data written by an older build: kept, listed, and explained — never dropped.
         if (server.mihomoProxyJson.isNotBlank()) {
             val type = runCatching { JSONObject(server.mihomoProxyJson).optString("type") }.getOrNull()
-            val label = ProxyFormats.normalizedType(type)?.let(ProxyFormats::protocolLabel)
-            return if (label != null) "暂不支持 $label 协议" else LEGACY_NODE_REASON
+            // mihomo's "hysteria" type is v1 (v2 is the separate "hysteria2").
+            val normalized = ProxyFormats.normalizedType(type)
+            return when (normalized) {
+                "anytls" -> ANYTLS_REASON
+                "hysteria" -> HYSTERIA_V1_REASON
+                null -> LEGACY_NODE_REASON
+                else -> "暂不支持 ${ProxyFormats.protocolLabel(normalized)} 协议"
+            }
+        }
+        // No outbound could be built: fall back to the node's own protocol
+        // identity (stored protocol field / share-link scheme), so an AnyTLS
+        // or Hysteria v1 node is still named instead of looking runnable.
+        if (server.protocol.equals("ANYTLS", ignoreCase = true) ||
+            server.rawUri.trim().startsWith("anytls://", ignoreCase = true)
+        ) {
+            return ANYTLS_REASON
+        }
+        val rawUri = server.rawUri.trim()
+        if (rawUri.startsWith("hysteria://", ignoreCase = true) || rawUri.startsWith("hy://", ignoreCase = true)) {
+            return HYSTERIA_V1_REASON
         }
         if (ManualNodeFactory.isSsrNode(server)) return "暂不支持 SSR 协议"
         return null
@@ -84,6 +108,9 @@ object NodeCompatibility {
         val endpoint = firstEndpoint(settings)
         val user = endpoint?.optJSONArray("users")?.optJSONObject(0) ?: endpoint ?: settings
         if (security == "xtls") return "旧版 XTLS 已被 Xray 内核移除"
+        // No Xray outbound builder exists for AnyTLS: a stored outbound that
+        // names it is refused at load time ("unknown config id: anytls").
+        if (protocol == "anytls") return ANYTLS_REASON
         combinationReasonFor(outbound)?.let { return it }
         val transportSecured = security == "tls" || security == "reality"
         when (protocol) {
@@ -102,6 +129,18 @@ object NodeCompatibility {
                 }
             }
             "hysteria" -> {
+                // Xray's hysteria outbound is v2 only: an explicit version other
+                // than 2 (in settings or hysteriaSettings) is a v1 config, which
+                // the core refuses at load time ("version!= 2"). Hopoint's own
+                // builder always writes 2; no version at all is left alone.
+                val settingsVersion = if (settings.has("version")) settings.optInt("version") else null
+                val streamVersion = stream?.optJSONObject("hysteriaSettings")
+                    ?.let { if (it.has("version")) it.optInt("version") else null }
+                if ((settingsVersion != null && settingsVersion != 2) ||
+                    (streamVersion != null && streamVersion != 2)
+                ) {
+                    return HYSTERIA_V1_REASON
+                }
                 // Xray refuses allowInsecure and replaces it with a pinned certificate.
                 // QUIC can't be reached over TCP to fetch one, so a node that asked to
                 // skip verification has no way to run.

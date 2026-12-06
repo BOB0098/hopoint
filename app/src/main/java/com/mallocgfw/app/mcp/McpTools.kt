@@ -309,6 +309,8 @@ object McpTools {
                 // B-F2 freshness: the batch's measuring start, so a
                 // queued MCP batch cannot overwrite fresher results.
                 val batchStartedAtMs = System.currentTimeMillis()
+                // F2 (RC1): the producing method per node, for method-aware write-back below.
+                val probeMethods = java.util.concurrent.ConcurrentHashMap<String, String>()
                 val permits = Semaphore(4)
                 val results = coroutineScope {
                     nodes.map { node ->
@@ -319,10 +321,11 @@ object McpTools {
                                 }
                                 // Each probe has its own time limit; nodes that need a
                                 // temporary core are tested one after another.
-                                val outcome = runCatching { NodeLatencyTester.measure(context, node, owner = SpeedTestOwner.MCP) }
+                                val outcome = runCatching { NodeLatencyTester.measureDetailed(context, node, owner = SpeedTestOwner.MCP) }
+                                    .also { it.getOrNull()?.let { o -> probeMethods[node.id] = o.method } }
                                 when {
                                     outcome.exceptionOrNull() is kotlinx.coroutines.TimeoutCancellationException -> Triple(node, null, "timed out")
-                                    outcome.isSuccess -> Triple(node, outcome.getOrNull(), null)
+                                    outcome.isSuccess -> Triple(node, outcome.getOrNull()?.latencyMs, null)
                                     else -> Triple(node, null, Redactor.text(outcome.exceptionOrNull()?.message ?: "failed"))
                                 }
                             }
@@ -331,7 +334,7 @@ object McpTools {
                 }
                 AppController.update { current ->
                     results.filterNot { it.third?.startsWith("skipped") == true }
-                        .fold(current) { state, (node, ms, _) -> StateOps.setNodeLatency(state, node.id, ms, startedAtMs = batchStartedAtMs) }
+                        .fold(current) { state, (node, ms, _) -> StateOps.setNodeLatency(state, node.id, ms, startedAtMs = batchStartedAtMs, method = probeMethods[node.id] ?: "") }
                 }
                 val arr = JSONArray()
                 results.forEach { (node, ms, error) ->

@@ -258,31 +258,37 @@ class XrayConfigFactoryTest {
     }
 
     @Test
-    fun customDnsServerAlwaysGoesDirect() {
+    fun customDnsServerIsHijackedIntoTheDnsModule() {
+        // F1 (was customDnsServerAlwaysGoesDirect): port 53 is no longer
+        // pinned direct — it is hijacked into the core DNS module through
+        // dns-out, and the configured server is the module's direct side.
         val config = JSONObject(XrayConfigFactory.buildVpn(node = testNode(), dnsServer = "223.5.5.5"))
         val rules = config.getJSONObject("routing").getJSONArray("rules")
-        val first = rules.getJSONObject(0)
-        // Baseline §1: the DNS pin is port-only (any destination), so the
-        // configured server's traffic is covered by it like everyone
-        // else's port 53 — there is no ip-scoped rule anymore.
-        assertFalse(first.has("ip"))
-        assertEquals("53", first.optString("port"))
-        assertEquals("direct", first.optString("outboundTag"))
+        val dnsRule = rules.getJSONObject(rules.indexOfFirstRule { it.optString("port") == "53" && !it.has("ip") })
+        assertFalse(dnsRule.has("ip"))
+        assertEquals("53", dnsRule.optString("port"))
+        assertEquals("dns-out", dnsRule.optString("outboundTag"))
         val outbounds = config.getJSONArray("outbounds")
         assertTrue((0 until outbounds.length()).none { outbounds.getJSONObject(it).optString("tag") == "remote-dns-out" })
+        val dnsOut = (0 until outbounds.length()).map { outbounds.getJSONObject(it) }.single { it.optString("tag") == "dns-out" }
+        assertEquals("dns", dnsOut.optString("protocol"))
     }
 
     @Test
-    fun remoteDnsGoesOverTcpThroughTheProxy() {
+    fun remoteDnsGoesThroughTheDnsModule() {
+        // F1 (was remoteDnsGoesOverTcpThroughTheProxy): the plain
+        // DNS-over-TCP remote-dns-out outbound is gone; port 53 goes to
+        // dns-out and the module's remote side leaves through the proxy.
         val config = JSONObject(XrayConfigFactory.buildVpn(node = testNode(), dnsServer = "1.1.1.1", dnsOverProxy = true))
         val rules = config.getJSONObject("routing").getJSONArray("rules")
         val dnsRule = rules.getJSONObject(rules.indexOfFirstRule { it.optString("port") == "53" && !it.has("ip") })
-        assertEquals("remote-dns-out", dnsRule.optString("outboundTag"))
+        assertEquals("dns-out", dnsRule.optString("outboundTag"))
         val outbounds = config.getJSONArray("outbounds")
-        val dnsOut = (0 until outbounds.length()).map { outbounds.getJSONObject(it) }.single { it.optString("tag") == "remote-dns-out" }
-        assertEquals("dns", dnsOut.optString("protocol"))
-        assertEquals("tcp", dnsOut.getJSONObject("settings").optString("network"))
-        assertEquals("proxy", dnsOut.getJSONObject("streamSettings").getJSONObject("sockopt").optString("dialerProxy"))
+        assertTrue((0 until outbounds.length()).none { outbounds.getJSONObject(it).optString("tag") == "remote-dns-out" })
+        val moduleRule = (0 until rules.length()).map { rules.getJSONObject(it) }.single {
+            it.optJSONArray("inboundTag")?.optString(0) == "dns-module"
+        }
+        assertEquals("proxy", moduleRule.optString("outboundTag"))
     }
 
     @Test
@@ -300,16 +306,21 @@ class XrayConfigFactoryTest {
         val dns = config.getJSONObject("dns")
         assertEquals("https://cloudflare-dns.com:443/dns-query", dns.getJSONArray("servers").getString(0))
         assertEquals("UseIP", dns.getString("queryStrategy"))
+        // F1: the encrypted section carries the bootstrap hosts too, so the
+        // DoH provider name is pinned even before the module starts.
+        assertEquals(
+            "104.16.248.249",
+            dns.getJSONObject("hosts").getJSONArray("cloudflare-dns.com").getString(0),
+        )
 
-        // Baseline section 1 (phase 2): the pin is port-only -- port 53 to
-        // ANY destination takes the encrypted-DNS outbound whenever an
-        // encrypted DNS is configured, the module's own address included.
+        // F1: the hijack is port-only -- port 53 to ANY destination takes
+        // dns-out (the core DNS module), the module's own address included.
         val rules = config.getJSONObject("routing").getJSONArray("rules")
         val pinned = rules.getJSONObject(
             rules.indexOfFirstRule { it.optString("port") == "53" && !it.has("ip") },
         )
         assertEquals("53", pinned.optString("port"))
-        assertEquals("encrypted-dns-out", pinned.optString("outboundTag"))
+        assertEquals("dns-out", pinned.optString("outboundTag"))
 
         val outbounds = config.getJSONArray("outbounds")
         assertTrue((0 until outbounds.length()).none { outbounds.getJSONObject(it).optString("tag") == "remote-dns-out" })
@@ -326,15 +337,23 @@ class XrayConfigFactoryTest {
     }
 
     @Test
-    fun systemDnsStaysPlainAndDirect() {
-        // System mode with a system DNS found: no dns section is generated
-        // and the pinned rule sends its port-53 traffic direct.
-        val config = JSONObject(XrayConfigFactory.buildVpn(node = testNode(), dnsServer = "192.168.1.1"))
-        assertFalse(config.has("dns"))
+    fun systemDnsRunsThroughTheDnsModule() {
+        // F1 (was systemDnsStaysPlainAndDirect): System mode now generates
+        // the dns section — the system DNS is the module's direct side —
+        // and port 53 is hijacked to dns-out instead of pinned direct.
+        val config = JSONObject(
+            XrayConfigFactory.buildVpn(node = testNode(), geoRoutingRegion = AppGeoRoutingRegion.China, dnsServer = "192.168.1.1"),
+        )
+        val dns = config.getJSONObject("dns")
+        assertEquals("dns-module", dns.getString("tag"))
+        val servers = dns.getJSONArray("servers")
+        val directSide = (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
+            .single { it.optString("tag") == "domestic-dns" && it.dnsDomains().contains("geosite:private") }
+        assertEquals("192.168.1.1", directSide.getString("address"))
         val rules = config.getJSONObject("routing").getJSONArray("rules")
         val pinned = rules.getJSONObject(rules.indexOfFirstRule { it.optString("port") == "53" && !it.has("ip") })
         assertEquals("53", pinned.optString("port"))
-        assertEquals("direct", pinned.optString("outboundTag"))
+        assertEquals("dns-out", pinned.optString("outboundTag"))
     }
 
     @Test
@@ -510,18 +529,25 @@ class XrayConfigFactoryTest {
     }
 
     @Test
-    fun remoteDnsForwardsEveryQueryThroughTheProxy() {
-        val outbounds = JSONObject(
+    fun remoteDnsModuleTrafficGoesThroughTheProxy() {
+        // F1 (was remoteDnsForwardsEveryQueryThroughTheProxy): the
+        // remote-dns-out forwarder is gone; what goes through the proxy now
+        // is the DNS module's own remote side, pinned by inbound tag.
+        val config = JSONObject(
             XrayConfigFactory.buildVpn(node = testNode(), dnsServer = "1.1.1.1", dnsOverProxy = true),
-        ).getJSONArray("outbounds")
-        val dns = List(outbounds.length()) { outbounds.getJSONObject(it) }.single { it.optString("tag") == "remote-dns-out" }
-        val settings = dns.getJSONObject("settings")
-        assertEquals("1.1.1.1", settings.getString("address"))
-        assertEquals("tcp", settings.getString("network"))
-        val rules = settings.getJSONArray("rules")
-        assertEquals(1, rules.length())
-        assertEquals("direct", rules.getJSONObject(0).getString("action"))
-        assertEquals("proxy", dns.getJSONObject("streamSettings").getJSONObject("sockopt").getString("dialerProxy"))
+        )
+        val outbounds = config.getJSONArray("outbounds")
+        assertTrue(List(outbounds.length()) { outbounds.getJSONObject(it) }.none { it.optString("tag") == "remote-dns-out" })
+        val rules = config.rules()
+        val moduleRule = rules.single { it.optJSONArray("inboundTag")?.optString(0) == "dns-module" }
+        assertEquals("proxy", moduleRule.optString("outboundTag"))
+        val domesticRule = rules.single { it.optJSONArray("inboundTag")?.optString(0) == "domestic-dns" }
+        assertEquals("direct", domesticRule.optString("outboundTag"))
+        // The module split is ordered before the port-53 hijack, so the
+        // module's own plain upstreams (port 53 themselves) never loop.
+        val hijackIndex = rules.indexOfFirst { it.optString("port") == "53" && it.optString("outboundTag") == "dns-out" }
+        assertTrue(rules.indexOf(moduleRule) < hijackIndex)
+        assertTrue(rules.indexOf(domesticRule) < hijackIndex)
     }
 
     @Test
@@ -543,7 +569,8 @@ class XrayConfigFactoryTest {
         assertEquals("loopback", byTag.getValue("dot-loop").getString("protocol"))
         val rules = config.getJSONObject("routing").getJSONArray("rules")
         val list = List(rules.length()) { rules.getJSONObject(it) }
-        assertTrue(list.any { !it.has("ip") && it.optString("port") == "53" && it.optString("outboundTag") == "encrypted-dns-out" })
+        // F1: port 53 takes the unified dns-out hijack, not encrypted-dns-out.
+        assertTrue(list.any { !it.has("ip") && it.optString("port") == "53" && it.optString("outboundTag") == "dns-out" })
         assertTrue(list.any { it.optJSONArray("inboundTag")?.getString(0) == tag && it.optString("port") == "853" && it.optString("outboundTag") == "dot-out" })
 
         val doh = com.mallocgfw.app.model.DnsInput.encryptedOf("https://dns.alidns.com/dns-query")!!
@@ -732,7 +759,11 @@ class XrayConfigFactoryTest {
     }
 
     @Test
-    fun keepTopRemoteDnsDialsThroughThePoolHead() {
+    fun keepTopDnsModuleTrafficUsesTheBalancer() {
+        // F1 (was keepTopRemoteDnsDialsThroughThePoolHead): remote DNS no
+        // longer dials through the pool head via a dedicated outbound; the
+        // DNS module's remote side is a routing rule, so — like every other
+        // proxy rule — it targets the balancer while KeepTop runs.
         val members = listOf(keepTopNode("n0", "Node 0"), keepTopNode("n1", "Node 1"))
         val config = JSONObject(
             XrayConfigFactory.buildVpn(
@@ -744,10 +775,124 @@ class XrayConfigFactoryTest {
                 keepTop = keepTopConfig(*members.toTypedArray()),
             ),
         )
-        // dialerProxy names an outbound, never the balancer: remote DNS
-        // goes through the pool head (the selected node).
-        val dns = config.outbounds().single { it.optString("tag") == "remote-dns-out" }
-        assertEquals("keeptop-0", dns.getJSONObject("streamSettings").getJSONObject("sockopt").getString("dialerProxy"))
+        assertTrue(config.outbounds().none { it.optString("tag") == "remote-dns-out" })
+        val moduleRule = config.rules().single { it.optJSONArray("inboundTag")?.optString(0) == "dns-module" }
+        assertEquals("proxy", moduleRule.optString("balancerTag"))
+        assertFalse(moduleRule.has("outboundTag"))
+    }
+
+    // ---- F1: DNS data-plane rework ----
+
+    @Test
+    fun vpnConfigAlwaysCarriesTheDnsModuleSplit() {
+        // No encryptedDns, no dnsServer: the dns section still exists, with
+        // the sample's split and the 223.5.5.5 direct-side fallback.
+        val config = JSONObject(
+            XrayConfigFactory.buildVpn(node = testNode(), geoRoutingRegion = AppGeoRoutingRegion.China),
+        )
+        val dns = config.getJSONObject("dns")
+        assertEquals("dns-module", dns.getString("tag"))
+        assertTrue(dns.getBoolean("disableFallbackIfMatch"))
+        assertFalse(dns.getBoolean("serveStale"))
+
+        val hosts = dns.getJSONObject("hosts")
+        assertEquals("104.16.248.249", hosts.getJSONArray("cloudflare-dns.com").getString(0))
+        assertEquals("104.16.249.249", hosts.getJSONArray("cloudflare-dns.com").getString(1))
+        assertEquals("8.8.8.8", hosts.getJSONArray("dns.google").getString(0))
+        assertEquals("9.9.9.9", hosts.getJSONArray("dns.quad9.net").getString(0))
+        assertEquals("223.5.5.5", hosts.getJSONArray("dns.alidns.com").getString(0))
+        assertEquals("1.12.12.12", hosts.getJSONArray("doh.pub").getString(0))
+        assertEquals("1.12.12.12", hosts.getJSONArray("dot.pub").getString(0))
+        assertEquals("1.1.1.1", hosts.getJSONArray("one.one.one.one").getString(0))
+        assertEquals("208.67.220.220", hosts.getJSONArray("dns.sse.cisco.com").getString(0))
+        assertEquals("208.67.220.220", hosts.getJSONArray("dns.umbrella.com").getString(0))
+
+        val servers = dns.getJSONArray("servers")
+        assertEquals(6, servers.length())
+        val google = servers.getJSONObject(0)
+        assertEquals("https://cloudflare-dns.com/dns-query", google.getString("address"))
+        assertEquals(listOf("geosite:google"), google.dnsDomains())
+        assertTrue(google.getBoolean("finalQuery"))
+        val privateDirect = servers.getJSONObject(1)
+        assertEquals("223.5.5.5", privateDirect.getString("address"))
+        assertEquals(listOf("geosite:private"), privateDirect.dnsDomains())
+        assertEquals("domestic-dns", privateDirect.getString("tag"))
+        assertTrue(privateDirect.getBoolean("skipFallback"))
+        val domesticDomains = servers.getJSONObject(2)
+        assertEquals(
+            listOf("domain:alidns.com", "domain:doh.pub", "domain:dot.pub", "domain:360.cn", "domain:onedns.net"),
+            domesticDomains.dnsDomains(),
+        )
+        assertEquals("domestic-dns", domesticDomains.getString("tag"))
+        val cnDirect = servers.getJSONObject(3)
+        assertEquals(listOf("geosite:cn"), cnDirect.dnsDomains())
+        assertEquals(listOf("geoip:cn"), List(cnDirect.getJSONArray("expectIPs").length()) { cnDirect.getJSONArray("expectIPs").getString(it) })
+        assertEquals("domestic-dns", cnDirect.getString("tag"))
+        val cnRemote = servers.getJSONObject(4)
+        assertEquals("https://cloudflare-dns.com/dns-query", cnRemote.getString("address"))
+        assertEquals(listOf("geosite:cn"), cnRemote.dnsDomains())
+        assertTrue(cnRemote.getBoolean("skipFallback"))
+        assertEquals("https://cloudflare-dns.com/dns-query", servers.getString(5))
+    }
+
+    @Test
+    fun nonChinaPlainDnsKeepsOnlyPrivateDirectAndRemote() {
+        val config = JSONObject(
+            XrayConfigFactory.buildVpn(node = testNode(), geoRoutingRegion = AppGeoRoutingRegion.English, dnsServer = "192.168.1.1"),
+        )
+        val servers = config.getJSONObject("dns").getJSONArray("servers")
+        assertEquals(3, servers.length())
+        assertEquals(listOf("geosite:google"), servers.getJSONObject(0).dnsDomains())
+        assertEquals(listOf("geosite:private"), servers.getJSONObject(1).dnsDomains())
+        assertEquals("192.168.1.1", servers.getJSONObject(1).getString("address"))
+        assertEquals("https://cloudflare-dns.com/dns-query", servers.getString(2))
+    }
+
+    @Test
+    fun customPlainDnsHasNoCloudflareFallback() {
+        val domestic = JSONObject(
+            XrayConfigFactory.buildVpn(
+                node = testNode(),
+                geoRoutingRegion = AppGeoRoutingRegion.China,
+                dnsServer = "223.5.5.5",
+                dnsCustomPlain = true,
+            ),
+        )
+        val servers = domestic.getJSONObject("dns").getJSONArray("servers")
+        assertEquals(2, servers.length())
+        assertTrue(List(servers.length()) { servers.get(it).toString() }.none { it.contains("cloudflare") })
+        assertEquals(listOf("geosite:private"), servers.getJSONObject(0).dnsDomains())
+        assertEquals("domestic-dns", servers.getJSONObject(0).getString("tag"))
+        // A domestic user server goes direct: its main entry carries the
+        // domestic tag, not the proxied dns-module tag.
+        assertEquals("223.5.5.5", servers.getJSONObject(1).getString("address"))
+        assertEquals("domestic-dns", servers.getJSONObject(1).getString("tag"))
+
+        val foreign = JSONObject(
+            XrayConfigFactory.buildVpn(
+                node = testNode(),
+                geoRoutingRegion = AppGeoRoutingRegion.China,
+                dnsServer = "8.8.8.8",
+                dnsOverProxy = true,
+                dnsCustomPlain = true,
+            ),
+        )
+        val foreignServers = foreign.getJSONObject("dns").getJSONArray("servers")
+        assertEquals(2, foreignServers.length())
+        assertTrue(List(foreignServers.length()) { foreignServers.get(it).toString() }.none { it.contains("cloudflare") })
+        assertEquals("dns-module", foreignServers.getJSONObject(1).getString("tag"))
+    }
+
+    @Test
+    fun tunSniffingOverridesDestinationLocalInboundsStayRouteOnly() {
+        // F1 / D2: only the TUN inbound lets the sniffed domain replace the
+        // destination; the local http/socks inbounds keep routeOnly=true.
+        val config = JSONObject(XrayConfigFactory.buildVpn(node = testNode()))
+        val inbounds = config.getJSONArray("inbounds")
+        val byTag = List(inbounds.length()) { inbounds.getJSONObject(it) }.associateBy { it.optString("tag") }
+        assertFalse(byTag.getValue("tun-in").getJSONObject("sniffing").getBoolean("routeOnly"))
+        assertTrue(byTag.getValue("app-socks-in").getJSONObject("sniffing").getBoolean("routeOnly"))
+        assertTrue(byTag.getValue("speedtest-http-in").getJSONObject("sniffing").getBoolean("routeOnly"))
     }
 
     @Test
@@ -804,6 +949,12 @@ class XrayConfigFactoryTest {
 
     private fun JSONObject.domainValues(): List<String> {
         val domains = optJSONArray("domain") ?: return emptyList()
+        return List(domains.length()) { index -> domains.getString(index) }
+    }
+
+    /** DNS server entries name their domain list "domains" (routing rules use "domain"). */
+    private fun JSONObject.dnsDomains(): List<String> {
+        val domains = optJSONArray("domains") ?: return emptyList()
         return List(domains.length()) { index -> domains.getString(index) }
     }
 }

@@ -28,6 +28,15 @@ internal object BatchFailurePolicy {
     fun isInfrastructureFailure(error: Throwable?): Boolean =
         error is NodeLatencyTester.BatchProbeUnavailableException
 
+    /**
+     * F2: this one node couldn't be measured at all (no probe config,
+     * gate refusal, no real probe) — it is skipped, not failed, and it
+     * does not count towards the batch-level pipe failure either: other
+     * nodes may still measure fine.
+     */
+    fun isUnmeasurable(error: Throwable?): Boolean =
+        error is NodeLatencyTester.NodeUnmeasurableException
+
     /** Stop starting new probes: the pipe is down and nothing has been measured yet. */
     fun shouldAbort(infrastructureFailures: Int, realVerdicts: Int): Boolean =
         realVerdicts == 0 && infrastructureFailures >= EARLY_ABORT_INFRASTRUCTURE_FAILURES
@@ -55,6 +64,8 @@ internal class LatencyBatchRun {
         val results: Map<String, Int?>,
         val errors: Map<String, String?>,
         val startedAtMs: Map<String, Long>,
+        /** F2 (RC1): the probe method per node id, for method-aware write-back in StateOps. */
+        val methods: Map<String, String> = emptyMap(),
     ) {
         val isEmpty: Boolean get() = results.isEmpty()
     }
@@ -69,8 +80,13 @@ internal class LatencyBatchRun {
     private val pendingResults = mutableMapOf<String, Int?>()
     private val pendingErrors = mutableMapOf<String, String?>()
     private val pendingStartedAt = mutableMapOf<String, Long>()
+    private val pendingMethods = mutableMapOf<String, String>()
 
     var infrastructureFailures: Int = 0
+        private set
+
+    /** F2: nodes skipped as unmeasurable this run (no verdict, no stamp). */
+    var unmeasurableCount: Int = 0
         private set
 
     /**
@@ -79,15 +95,20 @@ internal class LatencyBatchRun {
      * failure; an infrastructure failure (see [BatchFailurePolicy]) is
      * counted and otherwise ignored — no verdict, no stamp.
      */
-    fun record(nodeId: String, latency: Int?, error: Throwable?, startedAtMs: Long) {
+    fun record(nodeId: String, latency: Int?, error: Throwable?, startedAtMs: Long, method: String = "") {
         synchronized(lock) {
             if (BatchFailurePolicy.isInfrastructureFailure(error)) {
                 infrastructureFailures++
                 return
             }
+            if (BatchFailurePolicy.isUnmeasurable(error)) {
+                unmeasurableCount++
+                return
+            }
             latest[nodeId] = latency
             pendingResults[nodeId] = latency
             pendingStartedAt[nodeId] = startedAtMs
+            if (method.isNotBlank()) pendingMethods[nodeId] = method else pendingMethods.remove(nodeId)
             if (latency != null) {
                 pendingErrors.remove(nodeId)
                 timedOut.remove(nodeId)
@@ -101,10 +122,11 @@ internal class LatencyBatchRun {
 
     /** Takes the stamps accumulated since the last drain (for one batched state edit). */
     fun drainStamps(): Stamps = synchronized(lock) {
-        val stamps = Stamps(pendingResults.toMap(), pendingErrors.toMap(), pendingStartedAt.toMap())
+        val stamps = Stamps(pendingResults.toMap(), pendingErrors.toMap(), pendingStartedAt.toMap(), pendingMethods.toMap())
         pendingResults.clear()
         pendingErrors.clear()
         pendingStartedAt.clear()
+        pendingMethods.clear()
         stamps
     }
 

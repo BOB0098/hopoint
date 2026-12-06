@@ -19,6 +19,9 @@ import org.junit.Test
  * Baseline phase 2 (2026-12-06): the DNS leak guard (port-53 pin for every
  * destination + port-853 block, §1), sniffing routeOnly (§2 / R08), and
  * the KeepTop health check (observatory + leastPing + fallback, §3 / R27).
+ * F1 (middle route) supersedes parts of §1/§2: the port-53 pin now hijacks
+ * into the core DNS module (dns-out) in every mode, and the TUN inbound's
+ * sniffing runs routeOnly=false (D2) while other inbounds keep routeOnly.
  *
  * Rule-hit assertions use a small first-match simulator over the
  * generated rules — the same top-down, first-hit-wins semantics the core
@@ -122,13 +125,16 @@ class DnsLeakKeepTopHealthTest {
 
     @Test
     fun port53IsPinnedForAnyDestinationInAllThreeModes() {
+        // F1: in all three modes the pin's target is now dns-out — every
+        // port-53 packet is hijacked into the core DNS module, which does
+        // the direct / proxied / encrypted split internally by domain.
         val packet = Packet(inboundTag = "tun-in", network = "udp", destIp = "8.8.8.8", port = 53)
 
         val plain = JSONObject(
             XrayConfigFactory.buildVpn(node = testNode(), dnsServer = "223.5.5.5"),
         ).rules()
         val plainHit = firstMatch(plain, packet)
-        assertEquals("direct", plainHit.getString("outboundTag"))
+        assertEquals("dns-out", plainHit.getString("outboundTag"))
         assertEquals(RuleTags.Kind.Dns, RuleTags.parse(plainHit.getString("ruleTag"))?.first)
         // Port-only: the pin carries no ip condition at all.
         assertFalse(plainHit.has("ip"))
@@ -136,7 +142,7 @@ class DnsLeakKeepTopHealthTest {
         val remote = JSONObject(
             XrayConfigFactory.buildVpn(node = testNode(), dnsServer = "1.1.1.1", dnsOverProxy = true),
         ).rules()
-        assertEquals("remote-dns-out", firstMatch(remote, packet).getString("outboundTag"))
+        assertEquals("dns-out", firstMatch(remote, packet).getString("outboundTag"))
 
         val doh = DnsInput.encryptedOf("https://dns.alidns.com/dns-query")!!
         val encrypted = JSONObject(
@@ -146,7 +152,7 @@ class DnsLeakKeepTopHealthTest {
                 encryptedDns = doh,
             ),
         ).rules()
-        assertEquals("encrypted-dns-out", firstMatch(encrypted, packet).getString("outboundTag"))
+        assertEquals("dns-out", firstMatch(encrypted, packet).getString("outboundTag"))
     }
 
     @Test
@@ -165,7 +171,7 @@ class DnsLeakKeepTopHealthTest {
         assertEquals(RuleTags.Kind.Final, RuleTags.parse(rules.last().getString("ruleTag"))?.first)
         for (ip in XrayConfigFactory.KNOWN_PUBLIC_RESOLVER_IPS) {
             val hit = firstMatch(rules, Packet(inboundTag = "tun-in", network = "udp", destIp = ip, port = 53))
-            assertEquals("$ip:53 must hit the DNS pin, not the direct fallback", "remote-dns-out", hit.getString("outboundTag"))
+            assertEquals("$ip:53 must hit the DNS pin, not the direct fallback", "dns-out", hit.getString("outboundTag"))
         }
         // The required list is pinned so it can't silently shrink.
         assertTrue(
@@ -180,7 +186,7 @@ class DnsLeakKeepTopHealthTest {
     }
 
     @Test
-    fun magicDnsKeepsTheFirstRuleAndPassthroughTakesThePin() {
+    fun magicDnsKeepsTheFirstRuleAndPassthroughIsHijacked() {
         val tailscale = TailscaleRouting(
             socksHost = "127.0.0.1",
             socksPort = 41000,
@@ -204,13 +210,14 @@ class DnsLeakKeepTopHealthTest {
         )
         assertEquals("magic-dns-out", systemHit.getString("outboundTag"))
         // Queries handed back through the MagicDNS loopback are addressed
-        // to the real resolver: the pin sends them direct, exactly where
-        // the old ip+port rule sent the configured server's traffic.
+        // to the real resolver: F1 hijacks them into the DNS module like
+        // every other port-53 packet (previously the pin sent them direct);
+        // the module's direct side answers them.
         val passthroughHit = firstMatch(
             rules,
             Packet(inboundTag = "magic-dns-pass", network = "udp", destIp = "192.168.1.1", port = 53),
         )
-        assertEquals("direct", passthroughHit.getString("outboundTag"))
+        assertEquals("dns-out", passthroughHit.getString("outboundTag"))
         assertEquals(RuleTags.Kind.Dns, RuleTags.parse(passthroughHit.getString("ruleTag"))?.first)
     }
 
@@ -298,26 +305,44 @@ class DnsLeakKeepTopHealthTest {
     // ---- §2: sniffing routeOnly ----
 
     @Test
-    fun sniffingIsRouteOnlyOnEveryInbound() {
-        val configs = listOf(
-            JSONObject(XrayConfigFactory.buildVpn(node = testNode())),
-            JSONObject(XrayConfigFactory.build(node = testNode())),
-        )
-        for (config in configs) {
-            val inbounds = config.getJSONArray("inbounds")
-            val sniffings = (0 until inbounds.length()).map { inbounds.getJSONObject(it) }
-                .mapNotNull { it.optJSONObject("sniffing") }
-            assertTrue(sniffings.isNotEmpty())
-            for (sniffing in sniffings) {
-                assertTrue(sniffing.getBoolean("enabled"))
-                assertTrue("routeOnly must be written explicitly", sniffing.getBoolean("routeOnly"))
-                val destOverride = sniffing.getJSONArray("destOverride")
-                assertEquals(
-                    listOf("http", "tls", "quic"),
-                    List(destOverride.length()) { destOverride.getString(it) },
-                )
-            }
+    fun tunSniffingOverridesDestinationOtherInboundsStayRouteOnly() {
+        // F1 / D2 (was sniffingIsRouteOnlyOnEveryInbound): the VPN's TUN
+        // inbound now runs routeOnly=false so the sniffed domain replaces
+        // the locally-resolved destination; every other inbound — the
+        // VPN's local http/socks and the standalone build's — stays
+        // routeOnly=true, and destOverride is unchanged everywhere.
+        val vpn = JSONObject(XrayConfigFactory.buildVpn(node = testNode()))
+        val vpnInbounds = vpn.getJSONArray("inbounds")
+        val vpnByTag = (0 until vpnInbounds.length()).map { vpnInbounds.getJSONObject(it) }
+            .associateBy { it.optString("tag") }
+        val tunSniffing = vpnByTag.getValue("tun-in").getJSONObject("sniffing")
+        assertTrue(tunSniffing.getBoolean("enabled"))
+        assertTrue("routeOnly must be written explicitly", tunSniffing.has("routeOnly"))
+        assertFalse(tunSniffing.getBoolean("routeOnly"))
+        for ((tag, inbound) in vpnByTag) {
+            if (tag == "tun-in") continue
+            val sniffing = inbound.getJSONObject("sniffing")
+            assertTrue("$tag stays routeOnly", sniffing.getBoolean("routeOnly"))
         }
+        val standalone = JSONObject(XrayConfigFactory.build(node = testNode()))
+        val inbounds = standalone.getJSONArray("inbounds")
+        val sniffings = (0 until inbounds.length()).map { inbounds.getJSONObject(it) }
+            .mapNotNull { it.optJSONObject("sniffing") }
+        assertTrue(sniffings.isNotEmpty())
+        for (sniffing in sniffings) {
+            assertTrue(sniffing.getBoolean("enabled"))
+            assertTrue("routeOnly must be written explicitly", sniffing.getBoolean("routeOnly"))
+            val destOverride = sniffing.getJSONArray("destOverride")
+            assertEquals(
+                listOf("http", "tls", "quic"),
+                List(destOverride.length()) { destOverride.getString(it) },
+            )
+        }
+        val tunDestOverride = tunSniffing.getJSONArray("destOverride")
+        assertEquals(
+            listOf("http", "tls", "quic"),
+            List(tunDestOverride.length()) { tunDestOverride.getString(it) },
+        )
     }
 
     // ---- §3: KeepTop health check ----

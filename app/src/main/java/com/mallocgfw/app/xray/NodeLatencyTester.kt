@@ -38,9 +38,40 @@ object NodeLatencyTester {
     private const val MAX_TARGET_ATTEMPTS = 3
     private const val MAX_PARALLEL_DIRECT_PROBES = 8
 
-    /** Plain HTTP: the time is the node's own handshake plus one round trip, with no second TLS handshake inside. */
-    private const val PROBE_URL = "http://www.gstatic.com/generate_204"
-    private const val PROBE_TIMEOUT_SECONDS = 4
+    /** F2 (peer §7 #1): the ecosystem-wide probe target, over HTTPS. */
+    private const val PROBE_URL = "https://www.gstatic.com/generate_204"
+    /** F2 (peer §7 #3): one probe request waits 5 s; the settings layer's own 5 s default rules when it provides one. */
+    private const val PROBE_TIMEOUT_SECONDS = 5
+
+    /** F2 (RC1): probe methods, recorded on the node as ServerNode.latencyProbeMethod. */
+    const val METHOD_REAL = "real"
+    const val METHOD_TEMP_CORE = "tempCore"
+    const val METHOD_TCP = "tcp"
+
+    /** A measured latency plus the method that produced it (F2, RC1: the tiers are no longer invisible). */
+    data class MeasureOutcome(val latencyMs: Int, val method: String)
+
+    /**
+     * F2: this one node cannot be measured at all right now (its probe
+     * config can't be generated, or the final-config gate refused it), so
+     * it gets no verdict — unlike [BatchProbeUnavailableException], which
+     * is the whole probe pipe failing. Batch callers leave the node
+     * unstamped ("unmeasured"); single-test callers surface the reason.
+     */
+    class NodeUnmeasurableException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+    /**
+     * F2 (peer §7 #2): the ordered probe targets for one run — the user's
+     * configured URL first, then the fixed fallbacks, duplicates removed
+     * with order kept. The Go probe tries them in order inside one shared
+     * budget; the first answer wins and only all of them failing is a
+     * failure, so one blocked endpoint can't fake a dead pool.
+     */
+    internal fun buildProbeUrls(testUrl: String): List<String> =
+        (listOf(testUrl, "https://www.gstatic.com/generate_204", "https://www.google.com/generate_204", "http://cp.cloudflare.com/"))
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
 
     /**
      * S1: a probe that burned its whole timeout without answering. Typed
@@ -150,7 +181,18 @@ object NodeLatencyTester {
         owner: SpeedTestOwner = SpeedTestOwner.UI,
         /** Batch runs: a probe-pipe failure aborts as [BatchProbeUnavailableException] instead of falling back per node. */
         batchMode: Boolean = false,
-    ): Int {
+    ): Int = measureDetailed(context, node, allowTemporaryCore, testUrl, timeoutSeconds, owner, batchMode).latencyMs
+
+    /** [measure] plus the method that produced the number, for method-aware write-back (F2, RC1). */
+    suspend fun measureDetailed(
+        context: Context,
+        node: ServerNode,
+        allowTemporaryCore: Boolean = true,
+        testUrl: String = PROBE_URL,
+        timeoutSeconds: Int = PROBE_TIMEOUT_SECONDS,
+        owner: SpeedTestOwner = SpeedTestOwner.UI,
+        batchMode: Boolean = false,
+    ): MeasureOutcome {
         SpeedTestArbiter.bindRuntimeStore(context)
         return SpeedTestArbiter.withSlot(owner, ArbiterKind.LATENCY) {
             measureProbed(context, node, allowTemporaryCore, testUrl, timeoutSeconds, batchMode)
@@ -164,8 +206,25 @@ object NodeLatencyTester {
         testUrl: String = PROBE_URL,
         timeoutSeconds: Int = PROBE_TIMEOUT_SECONDS,
         batchMode: Boolean = false,
-    ): Int = withContext(Dispatchers.IO) {
-        val config = probeConfig(context, node)
+    ): MeasureOutcome = withContext(Dispatchers.IO) {
+        // F2 (RC4): the probe config comes from the same generator as the
+        // connection config. A config that can't be generated, or that
+        // the final-config gate refuses, is not a verdict on the node:
+        // in batch mode the node is simply unmeasurable this round; a
+        // single test falls back to the older tests below, as it did
+        // when the probe couldn't run.
+        var gateRefused = false
+        val config = try {
+            probeConfig(context, node)
+        } catch (error: LatencyProbeClient.ProbeUnavailable) {
+            gateRefused = true
+            null
+        }
+        if (config == null && batchMode) {
+            throw NodeUnmeasurableException(
+                tr("该节点的探测配置无法生成，本轮未测", "This node's probe config couldn't be generated; it wasn't measured this round", "Не удалось создать конфигурацию проверки этого узла; в этом проходе он не измерялся"),
+            )
+        }
         if (config != null) {
             if (probePipeCoolingDown()) {
                 // The pipe is known-broken for a while. A single test
@@ -181,7 +240,7 @@ object NodeLatencyTester {
                 try {
                     val latency = realProbe(context, config, testUrl, timeoutSeconds)
                     probeFailureStreak = 0
-                    return@withContext latency
+                    return@withContext MeasureOutcome(latency, METHOD_REAL)
                 } catch (error: LatencyProbeClient.ProbeUnavailable) {
                     noteProbePipeFailure()
                     if (batchMode) {
@@ -194,6 +253,21 @@ object NodeLatencyTester {
                 }
             }
         }
+        // F2 (RC1): batch runs get no weaker fallback — neither the TCP
+        // connect nor a temporary core. A node the real probe couldn't
+        // measure is unmeasured this round, never stamped from a weaker
+        // signal. (The cooling-down single-test path above reaches here
+        // only outside batch mode.)
+        if (batchMode) {
+            throw NodeUnmeasurableException(
+                tr("真探针不可用，本轮未测", "The real probe was unavailable; this node wasn't measured this round", "Настоящая проверка недоступна; в этом проходе узел не измерялся"),
+            )
+        }
+        if (gateRefused) {
+            // The gate refusal is a probe-pipe fact, not a node verdict:
+            // don't let a fallback tier turn it into a latency either.
+            throw NodeUnmeasurableException(tr("最终配置校验未通过，探测未执行", "The final config check refused the probe config; the probe didn't run", "Итоговая проверка отклонила конфигурацию проверки; проверка не выполнялась"))
+        }
         if (requiresCoreProbe(node)) {
             if (!allowTemporaryCore) {
                 throw IllegalStateException(
@@ -203,9 +277,15 @@ object NodeLatencyTester {
             // The outer bound follows the timeout (+12s slack, same rule as
             // the real probe's wait), never below the old 10s.
             val totalTimeoutMs = maxOf(TOTAL_TIMEOUT_MS, (timeoutSeconds + 12) * 1_000L)
-            temporaryCoreMutex.withLock { withTimeout(totalTimeoutMs) { measureViaTemporaryXray(context, node, testUrl, timeoutSeconds) } }
+            MeasureOutcome(
+                temporaryCoreMutex.withLock { withTimeout(totalTimeoutMs) { measureViaTemporaryXray(context, node, testUrl, timeoutSeconds) } },
+                METHOD_TEMP_CORE,
+            )
         } else {
-            directProbePermits.withPermit { withTimeout(TOTAL_TIMEOUT_MS) { measureViaDirectPort(context, node) } }
+            MeasureOutcome(
+                directProbePermits.withPermit { withTimeout(TOTAL_TIMEOUT_MS) { measureViaDirectPort(context, node) } },
+                METHOD_TCP,
+            )
         }
     }
 
@@ -228,8 +308,21 @@ object NodeLatencyTester {
         onProvisional: () -> Unit = {},
         owner: SpeedTestOwner = SpeedTestOwner.UI,
         batchMode: Boolean = false,
-    ): Int = coroutineScope {
-        val deferred = async { measure(context, node, allowTemporaryCore, testUrl, timeoutSeconds, owner = owner, batchMode = batchMode) }
+    ): Int = measureStagedDetailed(context, node, allowTemporaryCore, testUrl, timeoutSeconds, provisionalAfterMs, onProvisional, owner, batchMode).latencyMs
+
+    /** [measureStaged] plus the producing method, for method-aware write-back (F2, RC1). */
+    suspend fun measureStagedDetailed(
+        context: Context,
+        node: ServerNode,
+        allowTemporaryCore: Boolean = true,
+        testUrl: String = PROBE_URL,
+        timeoutSeconds: Int = PROBE_TIMEOUT_SECONDS,
+        provisionalAfterMs: Long = PROVISIONAL_AFTER_MS,
+        onProvisional: () -> Unit = {},
+        owner: SpeedTestOwner = SpeedTestOwner.UI,
+        batchMode: Boolean = false,
+    ): MeasureOutcome = coroutineScope {
+        val deferred = async { measureDetailed(context, node, allowTemporaryCore, testUrl, timeoutSeconds, owner = owner, batchMode = batchMode) }
         val answeredQuickly = withTimeoutOrNull(provisionalAfterMs) { deferred.join() } != null
         if (!answeredQuickly) onProvisional()
         deferred.await()
@@ -270,15 +363,33 @@ object NodeLatencyTester {
     }
 
     private suspend fun measureHeartbeatProbed(context: Context, node: ServerNode): Int = withContext(Dispatchers.IO) {
-        if (requiresCoreProbe(node)) {
-            if (!VpnServiceController.isActuallyRunning(context)) {
-                return@withContext temporaryCoreMutex.withLock { withTimeout(TOTAL_TIMEOUT_MS) { measureViaTemporaryXray(context, node) } }
-            }
-            if (requiresUdpLikeProbe(node)) {
-                throw UnsupportedOperationException(heartbeatFallbackUnsupportedMessage(node))
-            }
+        // UDP-like nodes still can't be heartbeat-checked reliably while
+        // connected (the pre-F2 limitation, kept verbatim).
+        if (requiresUdpLikeProbe(node) && VpnServiceController.isActuallyRunning(context)) {
+            throw UnsupportedOperationException(heartbeatFallbackUnsupportedMessage(node))
         }
-        withTimeout(TOTAL_TIMEOUT_MS) { measureViaDirectPort(context, node) }
+        // F2: the heartbeat measures the same way a manual test does —
+        // the real probe over the same-source config. The old direct-TCP
+        // fallback is gone: a bare connect said nothing about whether
+        // traffic flows, yet its number fed failover. When the real
+        // probe can't run, this round is skipped, not faked.
+        val state = com.mallocgfw.app.core.AppController.load(context)
+        val config = try {
+            probeConfig(context, node)
+        } catch (error: LatencyProbeClient.ProbeUnavailable) {
+            throw SpeedTestSkippedException("heartbeat skipped: the probe config was refused (${error.message})")
+        } ?: throw SpeedTestSkippedException("heartbeat skipped: no probe config for this node")
+        if (probePipeCoolingDown()) {
+            throw SpeedTestSkippedException("heartbeat skipped: the probe pipe is cooling down")
+        }
+        try {
+            val latency = realProbe(context, config, state.settings.delayTestUrl, state.settings.delayTestTimeoutSeconds)
+            probeFailureStreak = 0
+            latency
+        } catch (error: LatencyProbeClient.ProbeUnavailable) {
+            noteProbePipeFailure()
+            throw SpeedTestSkippedException("heartbeat skipped: the real probe was unavailable (${error.message})")
+        }
     }
 
     /**
@@ -286,18 +397,62 @@ object NodeLatencyTester {
      * real probe can't cover (they run in the compatibility core).
      */
     fun requiresDisconnectToTest(context: Context, node: ServerNode): Boolean =
-        requiresCoreProbe(node) && VpnServiceController.isActuallyRunning(context) && probeConfig(context, node) == null
+        requiresCoreProbe(node) && VpnServiceController.isActuallyRunning(context) && runCatching { probeConfig(context, node) }.getOrNull() == null
 
-    private fun probeConfig(context: Context, node: ServerNode): String? = runCatching {
-        XrayConfigFactory.buildProbeOutbounds(node, com.mallocgfw.app.core.AppController.load(context).servers)
-    }.getOrNull()
+    /**
+     * F2 (RC4): the probe config is a full VPN config from the same
+     * generator the connection path uses ([XrayConfigFactory.buildVpn]),
+     * with the production argument shape of XrayCoreManager.startVpn —
+     * the same settings resolution and the node's own subscription
+     * ConfigOverride, single-node (keepTop = null). The old minimal
+     * probe-only generation path drifted from the running config, which
+     * is where "tests fine, connects dead" came from. The generated
+     * config passes [FinalConfigGate] before it is used; a refusal is a
+     * [LatencyProbeClient.ProbeUnavailable] (the probe didn't run), not
+     * a verdict on the node. Null when the config can't be generated at
+     * all. Only state the :probe process already reads is used here
+     * (AppController.load), nothing main-process-only.
+     */
+    internal fun probeConfig(context: Context, node: ServerNode): String? =
+        buildProbeConfig(com.mallocgfw.app.core.AppController.load(context), node)
+
+    /** [probeConfig] over an already-loaded state (split out for tests). */
+    internal fun buildProbeConfig(state: com.mallocgfw.app.model.PersistedAppState, node: ServerNode): String? {
+        val config = runCatching {
+            val settings = state.settings
+            val byId = state.servers.associateBy { it.id }
+            val runNode = byId[node.id] ?: node
+            // Per-subscription override (a3), exactly as startVpn: only
+            // the subscription holding this node contributes a fragment.
+            val overrideJson = state.subscriptions.firstOrNull { it.id == runNode.groupId }?.configOverrideJson.orEmpty()
+            XrayConfigFactory.buildVpn(
+                node = runNode,
+                availableServers = state.servers,
+                logLevel = settings.logLevel.wireValue,
+                globalProxyEnabled = settings.globalProxyEnabled,
+                geoRoutingRegion = settings.geoRoutingRegion,
+                homeSitesDirect = com.mallocgfw.app.model.RuleSourceManager.homeSitesDirect(state.ruleSources),
+                proxyQuicEnabled = settings.proxyQuicEnabled,
+                fallbackDirect = settings.fallbackDirect,
+                keepTop = null,
+                overrideJson = overrideJson,
+            )
+        }.getOrNull() ?: return null
+        FinalConfigGate.incompatibility(config)?.let { reason ->
+            throw LatencyProbeClient.ProbeUnavailable(FinalConfigGate.failureMessage(reason))
+        }
+        return config
+    }
 
     // ---- real probe: requests coalesced into batches of LatencyProbeClient.MAX_BATCH ----
 
     // The URL + timeout ride with the request: a batch is coalesced from
     // one test run (one settings value), and the batch uses the first
     // request's values for the whole pingBatch call.
-    private class ProbeRequest(val config: String, val result: CompletableDeferred<Int>, val testUrl: String, val timeoutSeconds: Int)
+    private class ProbeRequest(val config: String, val result: CompletableDeferred<Int>, val testUrl: String, val timeoutSeconds: Int) {
+        /** F2: the ordered multi-target list derived from [testUrl] (see [buildProbeUrls]). */
+        val urls: List<String> get() = buildProbeUrls(testUrl)
+    }
 
     private val probeQueue = Channel<ProbeRequest>(Channel.UNLIMITED)
     private val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -358,6 +513,7 @@ object NodeLatencyTester {
                 batch.map { LatencyProbeClient.Item(it.config) },
                 timeoutSeconds,
                 testUrl,
+                batch.first().urls,
             )
         }
         batch.forEachIndexed { index, request ->

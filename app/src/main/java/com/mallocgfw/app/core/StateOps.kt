@@ -857,8 +857,8 @@ object StateOps {
      * can say why, in human words, instead of just "failed". A success
      * clears it; a failure without a message keeps the last known reason.
      */
-    fun setNodeLatency(state: PersistedAppState, nodeId: String, latencyMs: Int?, error: String? = null, nowMs: Long = System.currentTimeMillis(), startedAtMs: Long = nowMs): PersistedAppState =
-        setNodeLatencies(state, mapOf(nodeId to latencyMs), errors = if (error != null) mapOf(nodeId to error) else emptyMap(), nowMs = nowMs, startedAtMs = startedAtMs)
+    fun setNodeLatency(state: PersistedAppState, nodeId: String, latencyMs: Int?, error: String? = null, nowMs: Long = System.currentTimeMillis(), startedAtMs: Long = nowMs, method: String = ""): PersistedAppState =
+        setNodeLatencies(state, mapOf(nodeId to latencyMs), errors = if (error != null) mapOf(nodeId to error) else emptyMap(), nowMs = nowMs, startedAtMs = startedAtMs, methods = if (method.isNotBlank()) mapOf(nodeId to method) else emptyMap())
 
     /** Several latency results at once (null: the test failed). [errors] carries a failure message per failed node id; ids absent from it keep their last reason. Each result is also appended to the node's learned quality history (see NodeQualityHistory). */
     /**
@@ -872,13 +872,25 @@ object StateOps {
      * TestedAt fields), so a late latency result never blocks a download
      * result or vice versa.
      */
-    fun setNodeLatencies(state: PersistedAppState, results: Map<String, Int?>, errors: Map<String, String?> = emptyMap(), nowMs: Long = System.currentTimeMillis(), startedAtMs: Long = nowMs): PersistedAppState {
+    fun setNodeLatencies(state: PersistedAppState, results: Map<String, Int?>, errors: Map<String, String?> = emptyMap(), nowMs: Long = System.currentTimeMillis(), startedAtMs: Long = nowMs, methods: Map<String, String> = emptyMap()): PersistedAppState {
         if (results.isEmpty()) return state
         return state.copy(
             servers = state.servers.map { node ->
                 if (node.id !in results) return@map node
                 if (node.latencyTestedAtMs > startedAtMs) return@map node
                 val latency = results[node.id]
+                // F2 (RC1) write-back guard: a bare-TCP result is a weaker
+                // signal than a real request through the node, and the two
+                // never share a field. A "tcp" result may only land in
+                // tcpLatencyMs + latencyProbeMethod — never latencyMs, the
+                // stable flag or the learned quality history — and a TCP
+                // failure records nothing but the method that ran.
+                if (methods[node.id] == "tcp") {
+                    return@map node.copy(
+                        tcpLatencyMs = latency ?: node.tcpLatencyMs,
+                        latencyProbeMethod = "tcp",
+                    )
+                }
                 node.copy(
                     latencyMs = latency ?: 0,
                     stable = latency != null,
@@ -889,6 +901,7 @@ object StateOps {
                         else -> node.latencyError
                     },
                     qualityHistory = node.qualityHistory.record(latency, nowMs),
+                    latencyProbeMethod = methods[node.id]?.takeIf { it.isNotBlank() } ?: node.latencyProbeMethod,
                 )
             },
         )
@@ -914,7 +927,7 @@ object StateOps {
     fun clearTestResults(state: PersistedAppState): PersistedAppState =
         state.copy(
             servers = state.servers.map {
-                it.copy(latencyMs = 0, latencyTestedAtMs = 0, latencyError = null, downloadBps = 0, downloadTestedAtMs = 0, qualityHistory = NodeQualityHistory())
+                it.copy(latencyMs = 0, latencyTestedAtMs = 0, latencyError = null, downloadBps = 0, downloadTestedAtMs = 0, qualityHistory = NodeQualityHistory(), latencyProbeMethod = "", tcpLatencyMs = null)
             },
         )
 

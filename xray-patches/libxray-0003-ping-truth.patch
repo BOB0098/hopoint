@@ -1,0 +1,195 @@
+diff --git a/invoke.go b/invoke.go
+index 50e8302..52664a4 100644
+--- a/invoke.go
++++ b/invoke.go
+@@ -214,10 +214,15 @@ func invokePingBatch(payload json.RawMessage) string {
+ 		}
+ 	}
+ 
++	targetURLs := request.URLs
++	if len(targetURLs) == 0 {
++		targetURLs = []string{request.URL}
++	}
+ 	results, err := xray.PingBatch(
+ 		configs,
+ 		request.Timeout,
+-		request.URL,
++		targetURLs[0],
++		targetURLs[1:]...,
+ 	)
+ 	if err != nil {
+ 		return encodeInvokeResponse(nil, err)
+diff --git a/invoke_model.go b/invoke_model.go
+index a3223b6..4c476da 100644
+--- a/invoke_model.go
++++ b/invoke_model.go
+@@ -91,6 +91,10 @@ type PingBatchRequest struct {
+ 	Configs []PingBatchItemRequest `json:"configs,omitempty"`
+ 	Timeout int                    `json:"timeout,omitempty"`
+ 	URL     string                 `json:"url,omitempty"`
++	// URLs optionally replaces the single URL with an ordered target
++	// list (F2, hopoint): the probe tries them in order and the first
++	// answer wins. Absent, the probe uses URL alone, as before.
++	URLs []string `json:"urls,omitempty"`
+ }
+ 
+ type PingBatchItemRequest struct {
+diff --git a/nodep/measure.go b/nodep/measure.go
+index 112fde7..7c83fb6 100644
+--- a/nodep/measure.go
++++ b/nodep/measure.go
+@@ -1,6 +1,7 @@
+ package nodep
+ 
+ import (
++	"fmt"
+ 	"math"
+ 	"net/http"
+ 	"net/url"
+@@ -51,7 +52,7 @@ func CoreHTTPClient(timeout time.Duration, proxy string) (*http.Client, error) {
+ 
+ func PingHTTPRequest(c *http.Client, url string, timeout int) (int64, error) {
+ 	start := time.Now()
+-	req, err := http.NewRequest("HEAD", url, nil)
++	req, err := http.NewRequest("GET", url, nil)
+ 	if err != nil {
+ 		return PingDelayError, err
+ 	}
+@@ -65,5 +66,11 @@ func PingHTTPRequest(c *http.Client, url string, timeout int) (int64, error) {
+ 		return PingDelayError, err
+ 	}
+ 	response.Body.Close()
++	// F2 (hopoint): any HTTP answer used to count as "alive" — a portal
++	// page, a 403 or a 500 through the node all reported a latency. Only
++	// the generate_204-style success codes are a real answer.
++	if response.StatusCode != http.StatusOK && response.StatusCode != http.StatusNoContent {
++		return PingDelayError, fmt.Errorf("HTTP %d", response.StatusCode)
++	}
+ 	return delay, nil
+ }
+diff --git a/xray/ping_batch.go b/xray/ping_batch.go
+index c663598..4077b36 100644
+--- a/xray/ping_batch.go
++++ b/xray/ping_batch.go
+@@ -49,8 +49,13 @@ func PingBatch(
+ 	items []PingBatchItem,
+ 	timeout int,
+ 	targetURL string,
++	additionalURLs ...string,
+ ) ([]PingBatchResult, error) {
+-	if err := validatePingBatchRequest(items, timeout, targetURL); err != nil {
++	// F2 (hopoint): several probe targets, tried in order — one target
++	// being blocked must not read as every node being dead. The first
++	// URL stays the primary one for callers that pass only it.
++	targetURLs := append([]string{targetURL}, additionalURLs...)
++	if err := validatePingBatchRequest(items, timeout, targetURLs[0], targetURLs[1:]...); err != nil {
+ 		return nil, err
+ 	}
+ 	coreServerMu.Lock()
+@@ -108,7 +113,7 @@ func PingBatch(
+ 					server,
+ 					item.outboundTag,
+ 					timeout,
+-					targetURL,
++					targetURLs,
+ 				)
+ 			}
+ 		}()
+@@ -127,7 +132,9 @@ func validatePingBatchRequest(
+ 	items []PingBatchItem,
+ 	timeout int,
+ 	targetURL string,
++	additionalURLs ...string,
+ ) error {
++	targetURLs := append([]string{targetURL}, additionalURLs...)
+ 	if len(items) == 0 {
+ 		return errors.New("ping batch configs are empty")
+ 	}
+@@ -140,11 +147,16 @@ func validatePingBatchRequest(
+ 	if timeout <= 0 {
+ 		return errors.New("ping batch timeout must be greater than zero")
+ 	}
++	if len(targetURLs) == 0 {
++		return errors.New("ping batch needs at least one target URL")
++	}
+ 
+-	parsedURL, err := url.ParseRequestURI(targetURL)
+-	if err != nil || parsedURL.Host == "" ||
+-		(parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
+-		return errors.New("ping batch URL must be an absolute HTTP or HTTPS URL")
++	for _, targetURL := range targetURLs {
++		parsedURL, err := url.ParseRequestURI(targetURL)
++		if err != nil || parsedURL.Host == "" ||
++			(parsedURL.Scheme != "http" && parsedURL.Scheme != "https") {
++			return errors.New("ping batch URL must be an absolute HTTP or HTTPS URL")
++		}
+ 	}
+ 	return nil
+ }
+@@ -348,13 +360,18 @@ func startPingBatchServer(
+ 	return server, nil
+ }
+ 
++// maxPingAttempts caps the tries across all targets of one outbound
++// (F2, hopoint): a fast failure earns another target a chance, while a
++// dead node burns the whole shared budget on its first timeout, so the
++// batch wall clock never grows.
++const maxPingAttempts = 3
++
+ func probeOutbound(
+ 	server *core.Instance,
+ 	outboundTag string,
+ 	timeout int,
+-	targetURL string,
++	targetURLs []string,
+ ) PingBatchResult {
+-	httpTimeout := time.Second * time.Duration(timeout)
+ 	transport := &http.Transport{
+ 		DisableKeepAlives: true,
+ 		DialContext: func(
+@@ -375,16 +392,36 @@ func probeOutbound(
+ 	}
+ 	defer transport.CloseIdleConnections()
+ 
+-	client := &http.Client{
+-		Transport: transport,
+-		Timeout:   httpTimeout,
+-	}
+-	delay, err := nodep.PingHTTPRequest(client, targetURL, timeout)
+-	result := PingBatchResult{Success: true, Delay: delay}
+-	if err != nil {
+-		result = failedPingBatchResult(delay, err)
++	// All attempts share the one budget of [timeout] seconds: each try
++	// gets whatever budget is left, and the loop stops when it is gone.
++	deadline := time.Now().Add(time.Second * time.Duration(timeout))
++	var lastResult PingBatchResult
++	for attempt := 0; attempt < maxPingAttempts; attempt++ {
++		remaining := time.Until(deadline)
++		if remaining <= 0 {
++			break
++		}
++		client := &http.Client{
++			Transport: transport,
++			Timeout:   remaining,
++		}
++		attemptTimeout := int(remaining.Seconds())
++		if attemptTimeout < 1 {
++			attemptTimeout = 1
++		}
++		targetURL := targetURLs[attempt%len(targetURLs)]
++		delay, err := nodep.PingHTTPRequest(client, targetURL, attemptTimeout)
++		if err == nil {
++			return PingBatchResult{Success: true, Delay: delay}
++		}
++		lastResult = failedPingBatchResult(delay, err)
++		// The attempt ate the rest of the budget: this was a timeout,
++		// whatever the per-attempt rounding said, and no retry is left.
++		if !time.Now().Before(deadline) {
++			return failedPingBatchResult(nodep.PingDelayTimeout, err)
++		}
+ 	}
+-	return result
++	return lastResult
+ }
+ 
+ func failedPingBatchResult(delay int64, err error) PingBatchResult {

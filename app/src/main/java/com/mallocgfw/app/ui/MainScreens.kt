@@ -1921,7 +1921,7 @@ internal fun ServersScreen(
  * node outrank a never-tested one and said "subscription order" while
  * doing name order.
  */
-private fun sortSectionNodes(
+internal fun sortSectionNodes(
     nodes: List<ServerNode>,
     pinnedNodeId: String?,
     pinnedIndex: Int?,
