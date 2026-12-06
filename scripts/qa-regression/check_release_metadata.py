@@ -92,14 +92,19 @@ def check_bug_h002() -> None:
         )
         return
 
-    # Must read versionName dynamically (via a registered gradle task) and use it.
-    dynamic = "versionName" in workflow and ("VERSION" in workflow or "version" in workflow)
+    # The versionName must be parsed from build.gradle.kts (not a gradle task —
+    # there is none) and the parsed value must actually be USED in the artifact
+    # name / upload label. A bare substring check is too weak: it would pass
+    # even if VERSION were parsed but never applied to the output filename.
+    uses_version = re.search(
+        r"\$\{VERSION\}|\$\{\{\s*env\.VERSION\s*\}\}", workflow
+    ) is not None
     report(
         "BUG-H-002",
-        dynamic,
-        "artifact names derived from versionName"
-        if dynamic
-        else "no dynamic versionName derivation found",
+        uses_version,
+        "parsed VERSION used in artifact names"
+        if uses_version
+        else "versionName parsed but not used in artifact names",
     )
 
     # Guard the parsing source: the workflow must read from build.gradle.kts

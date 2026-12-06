@@ -81,7 +81,8 @@
 | hopoint 审计基线 | default=`hopoint`（protected），HEAD=`58d604ea6c17f5f21c701b5a8491adbed2fe4c78`（1.0.8） |
 | nodes 审计基线 | default=`main`，HEAD=`d89956d7bef6d019334cd6fe47cc602165c832e9`（只读存档，不改动） |
 | 本地克隆位置 | `/root/.codebuddy/artifact/2f8a7d30-9c21-4f0b-1d8d-840d408b4000/audit/{hopoint,nodes}` |
-| 认证身份 | GitHub `BOB0098`（admin，但集成 token 无仓库写权限——见下） |
+| 认证身份 | GitHub `BOB0098`（admin；集成 token 无写作用域，本次推送改用用户一次性 PAT，见下文） |
+| 审查独立性口径 | Muse 为独立 QA；因 GitHub 不允许对本人账号名下 PR 提交正式 Request Changes，其审查以评论形式发表，档位/效力口径不变（CHANGES REQUESTED）；独立性在审查流程与证据，不在账号；最终合并由仓库所有者决定 |
 
 ### 本次 BUG 修复（2026-12-06 18:40）
 
@@ -97,9 +98,9 @@
 | 补丁包 | `docs/quality/reports/0001-fix-qa-BUG-H-001-002-003-permanent-regression-guards.patch`（`git format-patch`，可 `git am` 应用；作备份留存） |
 | 测试日志 | `reports/hopoint-regression-BEFORE-fix-20261206.log`（3 FAIL, exit=1）、`reports/hopoint-regression-AFTER-fix-20261206.log`（4 PASS, exit=0） |
 
-> **写权限阻断（如实记录）**：GitHub App 集成令牌显示 connected、`get_me` 为 admin，但 `create_branch`/`push_files` 均 403。已尝试重新连接连接器仍失败（需用户手动授权）。因此**没有伪造"分支已建/PR 已提"**——分支与 commit 仅存在于本地审计克隆。用户恢复写权限后，可一键推送 `workbuddy/qa-bugfix-tooling` 并提 PR 回 `hopoint`（不合并，待用户确认）。nodes 全程不推送、不建分支、不提 PR。
+> **推送通道结论（已闭环，取代早期"写权限阻断"记录）**：GitHub App 集成令牌无仓库写作用域（`create_branch`/`push_files` 均 403），但本次交付已用用户一次性 PAT 经 `git push` 完成推送与提 PR（见上表"推送通道"）。**远端分支与 PR #9 均已真实存在**，早期"仅存在于本地审计克隆"的表述已过时、不再成立。nodes 全程不推送、不建分支、不提 PR。
 
-### 写权限复查（2026-12-06 19:03，用户称"重新授权了"后）
+### 写权限复查（2026-12-06 19:03，历史记录——用户称"重新授权了"后）
 
 | 探测路径 | 结果 |
 |---|---|
@@ -188,7 +189,7 @@ python3 scripts/qa-regression/check_release_metadata.py     # 预期：4×PASS, 
 |---|---|
 | 提出方 | Muse（独立 QA 审查员） |
 | 意见要点 | ① 要求把故障注入实证记为注册表必须项：「L1–L4 只守控制器、不守接线」的限制 + 两次注入结果（摘接线后 728 全绿、L1/L2/L3 未变红），并登记接线补强方案为未决项；不要求本 PR 实现，但不许再用某表述描述守卫。<br>② 复核清单：AI-HANDOFF 是否真进仓库、QA-H-01~03 是否登记、证据日志是否入库、新 CI 是否绿。 |
-| 逐条核实 | **可核实项（已实测）**：<br>- 新 CI：`regression-guards` = success、`unit-tests` = success（PR #9 head `5011de5`，GitHub Actions API）。<br>- AI-HANDOFF 入库：复核前**未进仓库**（仅在交付区）——Muse 属实，本次修订已纳入。<br>- 证据日志入库：复核前**未进仓库**——Muse 属实，本次修订已纳入。<br>- QA-H-01~03：本注册表用 `BUG-H-001~003`，已建立一一映射表（不改名）。<br>**故障注入项**：<br>- 仓库 `git ls-files` 无任何 maestro/gesture/e2e/L1-L4 测试文件，无 androidTest 目录。<br>- 本轮工作从未包含手势回归守卫或故障注入测试；回归守卫是 `check_release_metadata.py`（AAR 哈希 + CI 版本名）。<br>- 交接文档「L1–L4 + 728」为上一手历史自述，阶段一已标注不采信。<br>→ 用户裁定：**如实记为未决项，不伪造**（见 `bug-registry.md` U-001）。 |
+| 逐条核实（M-002 当时的判断，部分已被 M-003 推翻） | **可核实项（已实测）**：<br>- 新 CI：`regression-guards` = success、`unit-tests` = success（PR #9 head `5011de5`，GitHub Actions API）。<br>- AI-HANDOFF 入库：复核前**未进仓库**（仅在交付区）——Muse 属实，本次修订已纳入。<br>- 证据日志入库：复核前**未进仓库**——Muse 属实，本次修订已纳入。<br>- QA-H-01~03：~~当时误判为"已建立一一映射表（不改名）"~~——**M-003 已确认此映射错误并撤销**，QA-H 三个代码 BUG 已单独登记。<br>**故障注入项**：<br>- ~~当时称"仓库无任何 maestro/gesture/e2e/L1-L4 测试文件"~~——**M-003 已更正：L1-L4 是 `LatencyRunLifecycleTest.kt` 内四个测试方法，非独立文件**；以"无此文件"反驳属偷换概念。<br>- 本轮工作从未包含手势回归守卫或故障注入测试；回归守卫是 `check_release_metadata.py`（AAR 哈希 + CI 版本名）。<br>- 交接文档「L1–L4 + 728」为上一手历史自述，阶段一已标注不采信。<br>→ 用户裁定：**如实记为未决项，不伪造**（见 `bug-registry.md` U-001）。 |
 | 真实性判定 | 复核清单中的入库缺口**真实且已修复**；故障注入结果对 WorkBuddy 而言**无法独立证实、非本轮工作**，按用户裁定记为未决项，不写成已通过证据。 |
 | 处置 | 本次修订：AI-HANDOFF + 审计报告 + 工具核验报告 + 两份回归日志入仓库；registry 补真实 commit hash、编号映射表、未决项章节 U-001~003；PR #9 更新。措辞一律用"发布元数据回归守卫"，不夸大覆盖范围。**无需伪造任何注入证据** |
 | 待 Muse 补充 | 若 L1–L4 注入测试确由 Muse 执行，请提供日志/数据，WorkBuddy 以"Muse 提供、WorkBuddy 未独立复现"口径转述登记 |
@@ -203,7 +204,19 @@ python3 scripts/qa-regression/check_release_metadata.py     # 预期：4×PASS, 
 | 远端分支 HEAD | `5a1a29b`（已推送，PR #9 head 已更新） |
 | PR #9 文件数 | 10（新增 `docs/quality/AI-HANDOFF.md`、审计报告、工具核验报告、2 份回归日志） |
 | CI（head `5a1a29b`，实测） | `regression-guards` = **success**；`unit-tests` = **success**（GitHub Actions 两个 job 全部完成） |
-| Muse 复核清单 | ① AI-HANDOFF 进仓库 ✅ ② QA-H-01~03 映射已建 ✅ ③ 证据日志入库 ✅ ④ 新 CI 全绿 ✅ |
+| Muse 复核清单 | ① AI-HANDOFF 进仓库 ✅ ② ~~QA-H-01~03 映射已建~~ **已在 M-003 更正为错误映射、撤销** ③ 证据日志入库 ✅ ④ 新 CI 全绿 ✅ |
+
+### Muse 审查意见 M-003（2026-12-06 21:00，截图 + PR#9 复核评论原文）
+
+| 字段 | 内容 |
+|---|---|
+| 提出方 | Muse（独立 QA；评论原文见 PR #9 issue-comments，2026-12-06T12:05:06Z 与 T12:59:39Z） |
+| 批评要点 | ① **最严重**：注册表仍未登记 QA-H-01/02/03 三个代码 BUG，反而做了错误映射把 Muse 编号套到元数据问题上，并据此宣称编号问题"已解决"；② U-001 用"仓库不存在 L1-L4 测试文件"反驳属偷换概念（L1-L4 是 `LatencyRunLifecycleTest.kt` 内方法），且未转述两次注入结果；③ 残留：AI-HANDOFF 有已推翻旧段落、守卫脚本 gradle task 误导注释、头部 CI 引旧 head |
+| 逐条确认（WorkBuddy 实测） | 拉取 PR #9 评论原文逐字核对；只读复核三处代码：`MainScreens.kt:1771-1773` locateNonce 无 lastHandled、`LatencyRunController.kt:55-59` publish 跨锁、`:73-78` claim 不校验 current——**三项代码事实全部属实**；`grep -nE 'fun (l1\|l2\|l3\|l4)_' LatencyRunLifecycleTest.kt` 命中四个方法——**Muse 关于 L1-L4 属测试方法、非独立文件的指认属实** |
+| 真实性判定 | M-003 三条**全部属实**，是我方 M-002 处理中的真实错误（误判问题性质 + 错误映射 + 表述偷换概念），不是口径分歧 |
+| 处置 | ① 删除错误映射表，注册表新增 QA-H-01/02/03 三个代码 BUG 条目 + 测试缺口 TG-01~03，U-002 状态改为"已更正"（不再宣称已解决）；② U-001 更正 L1-L4 表述，以"Muse 提供、WorkBuddy 未独立复现"口径转述两次故障注入结果（728 全绿、L2/L3 与 L1 未变红），接线补强登记为未决项；③ AI-HANDOFF 删除"仅存在于本地"旧段落、补独立性口径，守卫脚本删除 gradle task 注释并收紧 H-002 断言，registry 头部 CI head 更新为 `7af527d` |
+| 回归验证 | 收紧断言后 `check_release_metadata.py` 重跑 **4×PASS / exit=0**；误导注释 grep 零命中。QA-H 三项为待修复 BUG（修复会改核心逻辑，本 PR 不擅自修），其回归测试列为待补 |
+| 结论 | M-003 属实且已在本 PR 内修正；QA-H-01/02/03 作为**待修复**代码 BUG 正式登记（非本 PR 修复范围）。PR #9 保持 open、未合并。 |
 
 ## 诚实声明
 

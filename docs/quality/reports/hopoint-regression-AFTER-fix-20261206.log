@@ -1,6 +1,6 @@
 [PASS] BUG-H-001: declared=a73026a0f5b9d842c6709fc4e96f9a1b1355fd05ebd4562dbcf5f0b4eddd2c66 actual=a73026a0f5b9d842c6709fc4e96f9a1b1355fd05ebd4562dbcf5f0b4eddd2c66
 [PASS] BUG-H-001: all applied patches declared
-[PASS] BUG-H-002: artifact names derived from versionName
+[PASS] BUG-H-002: parsed VERSION used in artifact names
 [PASS] BUG-H-002: version parsed from build.gradle.kts with fail-fast
 
 All release-metadata regression guards passed.
