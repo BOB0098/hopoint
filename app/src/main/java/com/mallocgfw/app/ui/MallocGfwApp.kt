@@ -430,6 +430,11 @@ fun MallocGfwApp(
     // anonymous launches that nothing could cancel). Cancelling one
     // handle cancels only that run.
     var latencyGroupJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    // 线1–4 fix: the group latency run lifecycle controller — run
+    // generations, in-flight mark ownership, stopped-run memory. Every
+    // progress write and every mark release for a group run goes
+    // through it (see LatencyRunController).
+    val latencyRunController = remember { com.mallocgfw.app.xray.LatencyRunController() }
     val singleDownloadJobs = remember { mutableMapOf<String, kotlinx.coroutines.Job>() }
     val singleLatencyJobs = remember { mutableMapOf<String, kotlinx.coroutines.Job>() }
     var downloadGroupId by remember { mutableStateOf<String?>(null) }
@@ -2702,6 +2707,9 @@ fun MallocGfwApp(
 
     /** B-F2: stops the group latency run via its own Job handle (it had no stop entry before). */
     fun stopGroupLatency() {
+        // 线4 fix: remember WHICH run was stopped — its frozen frame is
+        // the stopped state and it must not fire auto-connect/failover.
+        latencyRunController.markStopped(latencyRunController.currentRunId)
         latencyGroupJob?.cancel()
     }
 
@@ -2851,6 +2859,12 @@ fun MallocGfwApp(
         timeoutSecondsOverride: Int? = null,
         batchMode: Boolean = false,
         report: ((String, Int?, Throwable?, Long, String) -> Unit)? = null,
+        // 线3/线4 fix: in a group run the in-flight mark is released by
+        // the flush that lands this node's verdict (claim-on-start,
+        // release-on-land), not here — releasing here while the value
+        // lands up to a flush later was the tier bounce (old value pops
+        // the node back before the new value arrives).
+        deferUnmark: Boolean = false,
     ) {
         // B-F2 freshness: when this measurement started. The result is
         // stamped with its completion time, but a measurement that
@@ -2938,7 +2952,9 @@ fun MallocGfwApp(
                 }
         } finally {
             // Always, or one stuck test keeps its node "testing" for the rest of the session.
-            latencyTestInFlight.remove(nodeId)
+            // (Group runs defer this to the landing flush; their run
+            // finally sweeps any mark a cancellation left behind.)
+            if (!deferUnmark) latencyTestInFlight.remove(nodeId)
             latencyProvisionalIds.remove(nodeId)
             if (latencyStateChanged) {
                 val now = android.os.SystemClock.elapsedRealtime()
@@ -2973,6 +2989,46 @@ fun MallocGfwApp(
         }
         latencyTestInFlight[nodeId] = true
         return true
+    }
+
+    /**
+     * 线4 fix: side-effect-free eligibility for a GROUP run — the old
+     * code called [beginLatencyTest] for the whole queue up front, which
+     * marked every queued node "testing" (the open-of-run tier collapse)
+     * and leaked the marks of nodes the workers never reached, so the
+     * next run rejected them and the testable set shrank run over run
+     * (382→73→10). Eligibility only READS state; marking is [claimLatencyTest].
+     */
+    fun latencyEligible(nodeId: String): Boolean {
+        val server = servers.firstOrNull { it.id == nodeId } ?: return false
+        if (latencyTestInFlight[nodeId] == true) return false
+        if (NodeLatencyTester.requiresDisconnectToTest(context, server)) {
+            AppLogManager.append(
+                context,
+                "LATENCY",
+                "跳过检测：${server.name} 使用 ${server.protocol}/${server.transport}，当前 VPN 已连接",
+            )
+            return false
+        }
+        return true
+    }
+
+    /** 线4 fix: a worker claims a node only when it actually starts measuring it. */
+    fun claimLatencyTest(runId: Long, nodeId: String): Boolean {
+        if (!latencyRunController.claim(runId, nodeId)) return false
+        latencyTestInFlight[nodeId] = true
+        return true
+    }
+
+    /** Releases group-run marks after their verdicts have landed in the store. */
+    fun releaseLatencyClaims(runId: Long, nodeIds: Collection<String>) {
+        latencyRunController.release(runId, nodeIds)
+        nodeIds.forEach { id ->
+            if (latencyRunController.ownerOf(id) == null) {
+                latencyTestInFlight.remove(id)
+                latencyProvisionalIds.remove(id)
+            }
+        }
     }
 
     fun testServerLatency(nodeId: String) {
@@ -3059,7 +3115,11 @@ fun MallocGfwApp(
         val requiresDisconnectCount = candidates.count { id ->
             servers.firstOrNull { it.id == id }?.let { NodeLatencyTester.requiresDisconnectToTest(context, it) } == true
         }
-        val pending = candidates.filter { beginLatencyTest(it) }
+        // 线4 fix: eligibility is side-effect free — nothing is marked
+        // here. Workers claim nodes as they start them (claimLatencyTest).
+        // 口径: total is frozen at this first-pass pending count; the
+        // second pass re-tests a subset and never changes the total.
+        val pending = candidates.filter { latencyEligible(it) }
         if (pending.isEmpty()) {
             // Nothing to run: everything requested is already in flight
             // or was rejected per node by beginLatencyTest (which has
@@ -3103,6 +3163,12 @@ fun MallocGfwApp(
             }
         }
         latencyGroupJob = scope.launch {
+            // 线2 fix: this run's generation + its own Job identity.
+            // Every progress write below goes through the controller's
+            // publish gate for this runId, and the finally may only
+            // clear latencyGroupJob if it still holds THIS job.
+            val runId = latencyRunController.startRun()
+            val myJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
             if (downloadJob != null) {
                 // B3: wait for the download run to actually end before
                 // the probes start. Bounded: one node finishes within
@@ -3136,160 +3202,194 @@ fun MallocGfwApp(
             // batchRun.verdictCount() (distinct nodes with a real
             // verdict; a retest replaces a verdict, never double-counts).
             val runStartedAtMs = System.currentTimeMillis()
-            latencyRunProgress = LatencyRunProgressUi(tested = 0, total = pending.size, elapsedSeconds = 0L, finished = false)
+            var currentPhase = com.mallocgfw.app.xray.LatencyRunPhase.FIRST_PASS
+            // 线2 fix: the ONLY progress publish point of this run —
+            // gated on runId still being current, so a stopped/old run's
+            // late writes can never overwrite a newer run's frame.
+            fun publishProgress(finished: Boolean, phase: com.mallocgfw.app.xray.LatencyRunPhase, stopped: Boolean = false) {
+                latencyRunController.publish(runId) {
+                    latencyRunProgress = LatencyRunProgressUi(
+                        tested = batchRun.verdictCount(),
+                        total = pending.size,
+                        elapsedSeconds = (System.currentTimeMillis() - runStartedAtMs) / 1000L,
+                        finished = finished,
+                        runId = runId,
+                        phase = phase,
+                        stopped = stopped,
+                    )
+                }
+            }
+            publishProgress(finished = false, phase = currentPhase)
             fun flushBatch() {
                 val stamps = batchRun.drainStamps()
-                latencyRunProgress = LatencyRunProgressUi(
-                    tested = batchRun.verdictCount(),
-                    total = pending.size,
-                    elapsedSeconds = (System.currentTimeMillis() - runStartedAtMs) / 1000L,
-                    finished = false,
-                )
-                if (stamps.isEmpty) return
-                AppController.edit { StateOps.setNodeLatencies(it, stamps.results, stamps.errors, startedAtMs = stamps.startedAtMs.values.minOrNull() ?: System.currentTimeMillis(), methods = stamps.methods) }
+                publishProgress(finished = false, phase = currentPhase)
+                if (!stamps.isEmpty) {
+                    AppController.edit { StateOps.setNodeLatencies(it, stamps.results, stamps.errors, startedAtMs = stamps.startedAtMs.values.minOrNull() ?: System.currentTimeMillis(), methods = stamps.methods) }
+                }
+                // 线3/线4 fix: release-on-land — a node's in-flight mark
+                // is dropped only now, in the same step that writes its
+                // verdict to the store (plus the no-verdict completions
+                // the batch run tracked), so mark and value never drift
+                // a flush apart (the per-node tier bounce).
+                val landedIds = stamps.results.keys + batchRun.drainCompletedNoVerdict()
+                if (landedIds.isNotEmpty()) releaseLatencyClaims(runId, landedIds)
             }
-            val flushJob = scope.launch {
+            // 线2 fix: the flush loop is a CHILD of this run's Job (the
+            // old code launched it as a scope sibling, so Stop — which
+            // cancels only the run Job — left the old flush loop writing
+            // its large elapsed/count for tens of seconds into the next
+            // run, making the progress line jump back and forth).
+            val flushJob = launch {
                 while (isActive) {
                     delay(LATENCY_WARM_THROTTLE_MS)
                     flushBatch()
                 }
             }
-            // One pass over [ids] with one timeout. The report callback
-            // runs on the worker coroutines; LatencyBatchRun's record is
-            // the single guarded accounting point, and the ids worth a
-            // longer second attempt are read back from it afterwards.
-            suspend fun runPass(ids: List<String>, timeoutSecondsOverride: Int?) {
-                val ran = Collections.synchronizedSet(mutableSetOf<String>())
+            // One pass over [ids] with one timeout. 线4 fix: a worker
+            // claims a node only when it actually starts it; queueing
+            // marks nothing. 线1 fix: the abort rule is per pass.
+            suspend fun runPass(ids: List<String>, timeoutSecondsOverride: Int?, phase: com.mallocgfw.app.xray.LatencyRunPhase) {
+                currentPhase = phase
+                batchRun.beginPass()
+                publishProgress(finished = false, phase = phase)
                 val queue = Channel<String>(Channel.UNLIMITED)
                 ids.forEach { queue.trySend(it) }
                 queue.close()
-                coroutineScope {
-                    repeat(minOf(GROUP_LATENCY_WORKERS, ids.size)) {
-                        launch {
-                            for (id in queue) {
-                                // The probe pipe is down and nothing has
-                                // been measured yet: stop starting probes
-                                // instead of grinding through the whole
-                                // subscription. The un-run ids below get
-                                // their in-flight marks back, unstamped.
-                                if (batchRun.shouldAbort()) break
-                                ran += id
-                                runLatencyTest(
-                                    id,
-                                    allowTemporaryCore = false,
-                                    announce = false,
-                                    timeoutSecondsOverride = timeoutSecondsOverride,
-                                    batchMode = true,
-                                ) { nodeId, latency, error, startedAt, method ->
-                                    batchRun.record(nodeId, latency, error, startedAt, method)
-                                    if (batchRun.pendingCount() >= 10) flushBatch()
+                try {
+                    coroutineScope {
+                        repeat(minOf(GROUP_LATENCY_WORKERS, ids.size)) {
+                            launch {
+                                for (id in queue) {
+                                    if (batchRun.shouldAbortPass()) break
+                                    if (!claimLatencyTest(runId, id)) continue
+                                    runLatencyTest(
+                                        id,
+                                        allowTemporaryCore = false,
+                                        announce = false,
+                                        timeoutSecondsOverride = timeoutSecondsOverride,
+                                        batchMode = true,
+                                        deferUnmark = true,
+                                        report = { nodeId, latency, error, startedAt, method ->
+                                        batchRun.record(nodeId, latency, error, startedAt, method)
+                                            if (batchRun.pendingCount() >= 10) flushBatch()
+                                        },
+                                    )
                                 }
                             }
                         }
                     }
-                }
-                // Ids the abort skipped never entered runLatencyTest, so
-                // nothing else clears the in-flight marks beginLatencyTest
-                // put on them — hand the marks back here, still unstamped.
-                ids.filter { it !in ran }.forEach { id ->
-                    latencyTestInFlight.remove(id)
-                    latencyProvisionalIds.remove(id)
+                } finally {
+                    // Ids never claimed need no hand-back (queueing marked
+                    // nothing); claimed-but-unlanded marks are swept by
+                    // the run's finally, keyed by runId.
                 }
             }
             try {
                 val firstPassTimeout = FIRST_PASS_TIMEOUT_SECONDS
                 val fullTimeout = appSettings.delayTestTimeoutSeconds
-                runPass(ordered, firstPassTimeout)
+                runPass(ordered, firstPassTimeout, com.mallocgfw.app.xray.LatencyRunPhase.FIRST_PASS)
+                val firstPassElapsedMs = System.currentTimeMillis() - runStartedAtMs
                 val timedOut = batchRun.timedOutIds()
                 // A second pass only helps when the settings timeout is
-                // actually longer than the sweep (a user who set 2 s gets
-                // no benefit from re-running at the same 2 s). A run the
-                // probe pipe ate gets no second pass either — retrying
-                // into the same broken pipe would just re-fail.
+                // actually longer than the sweep. A run the probe pipe
+                // ate gets no second pass either.
                 if (!batchRun.isBatchLevelFailure() && timedOut.isNotEmpty() && fullTimeout > firstPassTimeout) {
-                    val retry = timedOut.filter { beginLatencyTest(it) }
-                    if (retry.isNotEmpty()) {
+                    if (latencyRunController.isCurrent(runId)) {
                         runtimeMessage = tr(
                             "第一遍 ${pending.size} 个节点扫完，${timedOut.size} 个超时，正在用 ${fullTimeout} 秒重测…",
                             "First sweep of ${pending.size} nodes done, ${timedOut.size} timed out, retrying at ${fullTimeout}s…",
                             "Первый проход: узлов — ${pending.size}, не ответили — ${timedOut.size}, повторная проверка (${fullTimeout} с)…",
                         )
-                        runPass(retry, null)
+                    }
+                    // 线1 fix: the retry pass has a wall-clock budget —
+                    // the first pass's actual elapsed time. On budget
+                    // expiry the remaining nodes keep their first-pass
+                    // verdicts and the run finishes normally instead of
+                    // dragging for minutes with no pass indicator.
+                    // Total stays frozen at the first-pass pending count
+                    // (a retest replaces a verdict, never adds one).
+                    kotlinx.coroutines.withTimeoutOrNull(latencyRunController.secondPassBudgetMs(firstPassElapsedMs)) {
+                        runPass(timedOut, null, com.mallocgfw.app.xray.LatencyRunPhase.SECOND_PASS)
                     }
                 }
             } finally {
                 latencyLeaseHolder.cancel()
-                latencyGroupJob = null
+                // 线2 fix: identity check — an old run's finally must
+                // never clear a NEWER run's stop handle.
+                if (latencyGroupJob === myJob) latencyGroupJob = null
                 NodeLatencyTester.endDnsRound()
                 flushJob.cancel()
-                flushBatch()
-                // E: freeze the run's final tally as page state (the
-                // nodes page shows it until the next run starts).
-                latencyRunProgress = LatencyRunProgressUi(
-                    tested = batchRun.verdictCount(),
-                    total = pending.size,
-                    elapsedSeconds = (System.currentTimeMillis() - runStartedAtMs) / 1000L,
-                    finished = true,
-                )
-                // T2-3: the summary now also counts nodes skipped because
-                // they require disconnect to test (see latencySummaryMessage).
-                runtimeMessage = if (batchRun.isBatchLevelFailure()) {
-                    // No node was actually probed: say so once, at the
-                    // batch level, instead of stamping every node failed.
-                    tr("测速服务暂时不可用，本轮没有测到任何节点，请稍后重试。", "The speed-test service is temporarily unavailable; no node could be tested this round. Try again later.", "Служба проверки скорости временно недоступна; в этом проходе не удалось проверить ни одного узла. Повторите позже.")
-                } else {
-                    latencySummaryMessage(batchRun.verdictCount(), batchRun.failedCount(), requiresDisconnectCount)
+                // 线4 fix: frozen-frame / summary / side-effect writes
+                // happen only while this run is still the current one;
+                // a user-stopped run gets the stopped frame and NO
+                // auto-connect / failover side effects.
+                val wasStopped = latencyRunController.isStopped(runId) || myJob?.isCancelled == true
+                val stillCurrent = latencyRunController.isCurrent(runId)
+                if (stillCurrent) {
+                    flushBatch()
                 }
-                // One last rebuild so the fastest-node line isn't a second stale.
-                lastLatencyWarmAtMs = 0L
-                warmServerSections()
-                // Failover (2026-12-04): the round just measured the nodes —
-                // if the one in use failed, wake automatic selection now
-                // instead of waiting for its next tick.
-                maybeFailoverAfterLatencyFailure()
-                // F4 (middle route): the disconnected counterpart of the
-                // failover hook above. The user's canonical flow is
-                // import → speed test → the FIRST test connects the best
-                // node by itself; when a group run finishes while nothing
-                // is connected, connect it now, through the same entry a
-                // manual tap uses (VPN permission flow and service-side
-                // guards included). Only this group-run finally calls
-                // it: single-node tests and the download test never
-                // reach here, and heartbeat/auto paths don't either.
-                val summaryBeforeConnect = runtimeMessage
-                val autoConnectTarget = FirstTestAutoConnect.decide(
-                    status = connectionStatus,
-                    runCancelled = !currentCoroutineContext().isActive,
-                    realSuccessCount = batchRun.verdictCount() - batchRun.failedCount(),
-                    batchLevelFailure = batchRun.isBatchLevelFailure(),
-                    servers = servers,
-                    selected = servers.firstOrNull { it.id == selectedServerId },
-                    // Same aperture as the service's connect-time pick
-                    // (XrayVpnService.autoPickBeforeConnect): locked
-                    // region applied, same usable predicate, same
-                    // freshness window — only the enabled gate differs,
-                    // by design (see FirstTestAutoConnect).
-                    settings = AutoSelectRunner.withLockedRegion(appSettings.autoSelect, servers.firstOrNull { it.id == selectedServerId }),
-                    usable = AutoSelectRunner.usable(context),
-                    nowMs = System.currentTimeMillis(),
-                    freshMs = AutoSelectEngine.freshMs(appSettings.autoSelect),
-                    // D: candidates are this run's own measured successes
-                    // (both passes are done and the final flushBatch has
-                    // landed above, so `servers` already carries them) —
-                    // never a stale-window result from another group.
-                    runMeasuredIds = batchRun.successfulIds(),
-                )
-                if (autoConnectTarget != null) {
-                    AppLogManager.append(context, "AUTO", "F4：测速完成自动连接 ${autoConnectTarget.name}")
-                    connectOrSwitchServer(autoConnectTarget, automatic = true)
-                    // The connect flow sets its own progress message;
-                    // restore the run summary with the auto-connect
-                    // outcome appended so both stay on the page.
-                    runtimeMessage = summaryBeforeConnect + tr(
-                        "已自动连接最快节点：${autoConnectTarget.name}。",
-                        " Auto-connected to the fastest node: ${autoConnectTarget.name}.",
-                        " Автоподключение к самому быстрому узлу: ${autoConnectTarget.name}.",
+                // 线4 fix: sweep this run's leftover in-flight marks by
+                // runId (queued nodes that never started, probes
+                // cancelled mid-flight). A newer run's marks survive.
+                val sweptIds = latencyRunController.sweep(runId)
+                if (sweptIds.isNotEmpty()) releaseLatencyClaims(runId, sweptIds)
+                if (stillCurrent) {
+                    latencyRunProgress = LatencyRunProgressUi(
+                        tested = batchRun.verdictCount(),
+                        total = pending.size,
+                        elapsedSeconds = (System.currentTimeMillis() - runStartedAtMs) / 1000L,
+                        finished = true,
+                        runId = runId,
+                        phase = if (wasStopped) com.mallocgfw.app.xray.LatencyRunPhase.STOPPED else com.mallocgfw.app.xray.LatencyRunPhase.FINISHED,
+                        stopped = wasStopped,
                     )
+                    // One last rebuild so the fastest-node line isn't a second stale.
+                    lastLatencyWarmAtMs = 0L
+                    warmServerSections()
+                    if (wasStopped) {
+                        runtimeMessage = tr(
+                            "测速已停止：已测 ${batchRun.verdictCount()} 个节点。",
+                            "Test stopped: ${batchRun.verdictCount()} nodes tested.",
+                            "Проверка остановлена: проверено узлов — ${batchRun.verdictCount()}.",
+                        )
+                    } else {
+                        runtimeMessage = if (batchRun.isBatchLevelFailure()) {
+                            tr("测速服务暂时不可用，本轮没有测到任何节点，请稍后重试。", "The speed-test service is temporarily unavailable; no node could be tested this round. Try again later.", "Служба проверки скорости временно недоступна; в этом проходе не удалось проверить ни одного узла. Повторите позже.")
+                        } else {
+                            latencySummaryMessage(batchRun.verdictCount(), batchRun.failedCount(), requiresDisconnectCount)
+                        }
+                        // Failover (2026-12-04): the round just measured
+                        // the nodes — if the one in use failed, wake
+                        // automatic selection now. (Natural finishes
+                        // only: a stopped run never reaches here.)
+                        maybeFailoverAfterLatencyFailure()
+                        // F4 (middle route): first-test auto-connect to
+                        // the best node. Natural finishes only — a
+                        // user-stopped run must not connect anything.
+                        val summaryBeforeConnect = runtimeMessage
+                        val autoConnectTarget = FirstTestAutoConnect.decide(
+                            status = connectionStatus,
+                            runCancelled = false,
+                            realSuccessCount = batchRun.verdictCount() - batchRun.failedCount(),
+                            batchLevelFailure = batchRun.isBatchLevelFailure(),
+                            servers = servers,
+                            selected = servers.firstOrNull { it.id == selectedServerId },
+                            settings = AutoSelectRunner.withLockedRegion(appSettings.autoSelect, servers.firstOrNull { it.id == selectedServerId }),
+                            usable = AutoSelectRunner.usable(context),
+                            nowMs = System.currentTimeMillis(),
+                            freshMs = AutoSelectEngine.freshMs(appSettings.autoSelect),
+                            runMeasuredIds = batchRun.successfulIds(),
+                        )
+                        if (autoConnectTarget != null) {
+                            AppLogManager.append(context, "AUTO", "F4：测速完成自动连接 ${autoConnectTarget.name}")
+                            connectOrSwitchServer(autoConnectTarget, automatic = true)
+                            runtimeMessage = summaryBeforeConnect + tr(
+                                "已自动连接最快节点：${autoConnectTarget.name}。",
+                                " Auto-connected to the fastest node: ${autoConnectTarget.name}.",
+                                " Автоподключение к самому быстрому узлу: ${autoConnectTarget.name}.",
+                            )
+                        }
+                    }
                 }
             }
         }

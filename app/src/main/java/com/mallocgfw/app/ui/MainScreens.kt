@@ -119,6 +119,8 @@ import com.mallocgfw.app.ui.theme.Secondary
 import com.mallocgfw.app.ui.theme.SurfaceHigh
 import com.mallocgfw.app.ui.theme.TextSecondary
 import com.mallocgfw.app.xray.AutoSelectRunner
+import com.mallocgfw.app.xray.LatencyRunController
+import com.mallocgfw.app.xray.LatencyRunPhase
 import com.mallocgfw.app.xray.NodeLatencyTester
 import com.mallocgfw.app.xray.VpnRuntimeSnapshot
 import com.mallocgfw.app.xray.CoreFailure
@@ -1582,7 +1584,14 @@ internal fun ServersScreen(
             sorted
         } else {
             val filtered = sorted.filter { node ->
-                node.id == selectedServerId || node.latencyTestedAtMs <= 0L || node.latencyMs > 0
+                // 线3 fix: a node currently being (re)tested is exempt
+                // from the hide filter — otherwise a failed node vanished
+                // for the whole retest and popped back on success.
+                !LatencyRunController.hideTimeoutHidden(
+                    hasFailedResult = node.latencyTestedAtMs > 0L && node.latencyMs <= 0,
+                    isTesting = node.id in latencyTestingIds,
+                    isSelected = node.id == selectedServerId,
+                )
             }
             if (filtered.isEmpty() && sorted.isNotEmpty()) sorted else filtered
         }
@@ -1644,7 +1653,6 @@ internal fun ServersScreen(
     // node surfaces at the top; (2) the run completes — the grid returns
     // to the top where the final best node sits. Tapping a card (C)
     // never scrolls.
-    var runWasActive by remember { mutableStateOf(false) }
     var firstBestLocated by remember { mutableStateOf(false) }
     var userScrolledDuringRun by remember { mutableStateOf(false) }
     LaunchedEffect(gridState.isScrollInProgress) {
@@ -1658,14 +1666,28 @@ internal fun ServersScreen(
             gridState.animateScrollToItem(0)
         }
     }
-    LaunchedEffect(bulkTestingActive) {
-        if (bulkTestingActive) {
+    // 线3 fix: the completion scroll keys off the progress object's own
+    // finished transition, and only for a NATURAL finish (phase FINISHED).
+    // The old key (bulkTestingActive going false) also fired between the
+    // two passes — when the testing set is momentarily empty — and on a
+    // user stop, yanking the grid to the top at the wrong moments.
+    var prevProgressFinished by remember { mutableStateOf(false) }
+    var prevProgressRunId by remember { mutableStateOf(0L) }
+    LaunchedEffect(latencyProgress) {
+        val progress = latencyProgress
+        if (progress != null && progress.runId != prevProgressRunId) {
+            prevProgressRunId = progress.runId
             firstBestLocated = false
             userScrolledDuringRun = false
-        } else if (runWasActive && visible.isNotEmpty()) {
+            prevProgressFinished = false
+        }
+        if (progress != null &&
+            LatencyRunController.shouldScrollOnFinish(prevProgressFinished, progress.phase, progress.finished) &&
+            visible.isNotEmpty()
+        ) {
             gridState.animateScrollToItem(0)
         }
-        runWasActive = bulkTestingActive
+        if (progress != null) prevProgressFinished = progress.finished
     }
 
     // b3 (FlClash proxies.dart:169 top-bar locate icon → tab.dart:79
@@ -1734,14 +1756,23 @@ internal fun ServersScreen(
         // and elapsed — updated on the flush rhythm, never a toast.
         latencyProgress?.let { progress ->
             Text(
-                text = if (progress.finished) {
-                    uiText(
+                text = when (latencyProgressTextKind(progress)) {
+                    LatencyProgressTextKind.STOPPED -> uiText(
+                        "测速已停止 已测 ${progress.tested}/${progress.total} · 用时 ${progress.elapsedSeconds}s",
+                        "Test stopped ${progress.tested}/${progress.total} · ${progress.elapsedSeconds}s",
+                        "Проверка остановлена ${progress.tested}/${progress.total} · ${progress.elapsedSeconds} с",
+                    )
+                    LatencyProgressTextKind.DONE -> uiText(
                         "测速完成 已测 ${progress.tested}/${progress.total} · 用时 ${progress.elapsedSeconds}s",
                         "Test done ${progress.tested}/${progress.total} · ${progress.elapsedSeconds}s",
                         "Готово ${progress.tested}/${progress.total} · ${progress.elapsedSeconds} с",
                     )
-                } else {
-                    uiText(
+                    LatencyProgressTextKind.RETESTING -> uiText(
+                        "重测中 已测 ${progress.tested}/${progress.total} · ${progress.elapsedSeconds}s",
+                        "Retesting ${progress.tested}/${progress.total} · ${progress.elapsedSeconds}s",
+                        "Повторная проверка ${progress.tested}/${progress.total} · ${progress.elapsedSeconds} с",
+                    )
+                    LatencyProgressTextKind.RUNNING -> uiText(
                         "测速中 已测 ${progress.tested}/${progress.total} · ${progress.elapsedSeconds}s",
                         "Testing ${progress.tested}/${progress.total} · ${progress.elapsedSeconds}s",
                         "Проверка ${progress.tested}/${progress.total} · ${progress.elapsedSeconds} с",
@@ -1894,7 +1925,23 @@ internal data class LatencyRunProgressUi(
     val total: Int,
     val elapsedSeconds: Long,
     val finished: Boolean,
+    /** 线2 fix: the run generation that published this frame; stale frames are dropped at the publish gate. */
+    val runId: Long = 0L,
+    /** 线1/线4 fix: which stage this frame describes (first pass / retry pass / finished / user-stopped). */
+    val phase: LatencyRunPhase = LatencyRunPhase.FINISHED,
+    /** 线4 fix: true when the user stopped this run — its frame is the stopped state, not "done". */
+    val stopped: Boolean = false,
 )
+
+/** Which wording the progress line uses for a frame (pure; unit-tested). */
+internal enum class LatencyProgressTextKind { RUNNING, RETESTING, DONE, STOPPED }
+
+internal fun latencyProgressTextKind(progress: LatencyRunProgressUi): LatencyProgressTextKind = when {
+    progress.stopped || progress.phase == LatencyRunPhase.STOPPED -> LatencyProgressTextKind.STOPPED
+    progress.finished -> LatencyProgressTextKind.DONE
+    progress.phase == LatencyRunPhase.SECOND_PASS -> LatencyProgressTextKind.RETESTING
+    else -> LatencyProgressTextKind.RUNNING
+}
 
 /**
  * Sorts one section's rows for display — the user's rule (2026-12-06

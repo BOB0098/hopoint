@@ -41,6 +41,17 @@ internal object BatchFailurePolicy {
     fun shouldAbort(infrastructureFailures: Int, realVerdicts: Int): Boolean =
         realVerdicts == 0 && infrastructureFailures >= EARLY_ABORT_INFRASTRUCTURE_FAILURES
 
+    /**
+     * 线1 fix (2026-12-06): the abort rule is PER PASS. The old run-wide
+     * form required the whole run to have zero verdicts, so in the second
+     * pass (entered only when pass 1 produced timeouts, i.e. verdicts
+     * exist) it could never fire and a dead pipe dragged the retry pass
+     * for minutes. A pass aborts when IT has produced no new verdict and
+     * IT has eaten [EARLY_ABORT_INFRASTRUCTURE_FAILURES] pipe failures.
+     */
+    fun shouldAbortPass(passInfrastructureFailures: Int, passNewVerdicts: Int): Boolean =
+        passNewVerdicts == 0 && passInfrastructureFailures >= EARLY_ABORT_INFRASTRUCTURE_FAILURES
+
     /** The run as a whole failed: probes were attempted, infrastructure ate all of them. */
     fun isBatchLevelFailure(infrastructureFailures: Int, realVerdicts: Int): Boolean =
         infrastructureFailures > 0 && realVerdicts == 0
@@ -58,6 +69,9 @@ internal object BatchFailurePolicy {
  * "failed". All methods are safe to call from the run's worker
  * coroutines and its flush coroutine at once.
  */
+/** Which stage of a group latency run the progress line is describing. */
+internal enum class LatencyRunPhase { FIRST_PASS, SECOND_PASS, FINISHED, STOPPED }
+
 internal class LatencyBatchRun {
     /** Results waiting to be written to the node store. */
     data class Stamps(
@@ -85,6 +99,35 @@ internal class LatencyBatchRun {
     var infrastructureFailures: Int = 0
         private set
 
+    // 线1/线4 fix: per-pass accounting (reset by [beginPass]) and the set
+    // of nodes whose probe FINISHED this run without a stampable verdict
+    // (infrastructure failure / unmeasurable). Their in-flight marks are
+    // released by the flush sweep ([drainCompleted]) — without this set
+    // a no-verdict completion had no release point at all.
+    private var passInfrastructureFailures = 0
+    private var passNewVerdicts = 0
+    private val completedNoVerdict = mutableSetOf<String>()
+
+    /** Starts a new pass: per-pass abort accounting resets. */
+    fun beginPass() {
+        synchronized(lock) {
+            passInfrastructureFailures = 0
+            passNewVerdicts = 0
+        }
+    }
+
+    /** This pass alone should stop starting probes (see [BatchFailurePolicy.shouldAbortPass]). */
+    fun shouldAbortPass(): Boolean = synchronized(lock) {
+        BatchFailurePolicy.shouldAbortPass(passInfrastructureFailures, passNewVerdicts)
+    }
+
+    /** Nodes whose probe finished without a verdict since the last drain. */
+    fun drainCompletedNoVerdict(): Set<String> = synchronized(lock) {
+        val done = completedNoVerdict.toSet()
+        completedNoVerdict.clear()
+        done
+    }
+
     /** F2: nodes skipped as unmeasurable this run (no verdict, no stamp). */
     var unmeasurableCount: Int = 0
         private set
@@ -99,12 +142,16 @@ internal class LatencyBatchRun {
         synchronized(lock) {
             if (BatchFailurePolicy.isInfrastructureFailure(error)) {
                 infrastructureFailures++
+                passInfrastructureFailures++
+                completedNoVerdict += nodeId
                 return
             }
             if (BatchFailurePolicy.isUnmeasurable(error)) {
                 unmeasurableCount++
+                completedNoVerdict += nodeId
                 return
             }
+            passNewVerdicts++
             latest[nodeId] = latency
             pendingResults[nodeId] = latency
             pendingStartedAt[nodeId] = startedAtMs
