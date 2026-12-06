@@ -21,30 +21,33 @@ class LatencySummaryTest {
 
     private fun hasSkippedRecent(summary: String): Boolean =
         summary.contains("15 分钟内已测") || summary.contains("tested in the last 15 min")
+    // 问题四 (2026-12-06): the freshness-skip line is gone with the skip
+    // itself — a manual run tests the full set, so no summary may ever
+    // report nodes skipped for being recently tested.
 
     @Test
     fun `requires-disconnect skips are counted in the summary`() {
-        val summary = latencySummaryMessage(tested = 5, failed = 1, skippedRecentCount = 2, requiresDisconnectCount = 7)
+        val summary = latencySummaryMessage(tested = 5, failed = 1, requiresDisconnectCount = 7)
         assertTrue(hasRequiresDisconnect(summary))
         assertTrue(summary.contains("7"))
     }
 
     @Test
     fun `no requires-disconnect line when none were skipped`() {
-        val summary = latencySummaryMessage(tested = 5, failed = 0, skippedRecentCount = 0, requiresDisconnectCount = 0)
+        val summary = latencySummaryMessage(tested = 5, failed = 0, requiresDisconnectCount = 0)
         assertFalse(hasRequiresDisconnect(summary))
     }
 
     @Test
-    fun `skipped-recent line still present alongside requires-disconnect`() {
-        val summary = latencySummaryMessage(tested = 5, failed = 0, skippedRecentCount = 2, requiresDisconnectCount = 3)
-        assertTrue(hasSkippedRecent(summary))
+    fun `no skipped-recent line ever appears in the summary`() {
+        val summary = latencySummaryMessage(tested = 5, failed = 0, requiresDisconnectCount = 3)
+        assertFalse(hasSkippedRecent(summary))
         assertTrue(hasRequiresDisconnect(summary))
     }
 
     @Test
     fun `failed count still reported`() {
-        val summary = latencySummaryMessage(tested = 5, failed = 2, skippedRecentCount = 0, requiresDisconnectCount = 0)
+        val summary = latencySummaryMessage(tested = 5, failed = 2, requiresDisconnectCount = 0)
         assertTrue(summary.contains("5"))
         assertTrue(summary.contains("2"))
     }

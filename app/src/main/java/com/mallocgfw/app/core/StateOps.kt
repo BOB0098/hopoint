@@ -934,20 +934,21 @@ object StateOps {
         )
 
     /**
-     * The run defaults edited on the Settings speed-test page (user
-     * decision 2026-12-05): which nodes a top-bar download run covers,
-     * and whether nodes tested in the last 15 minutes run again. The
-     * scope is an enum, so there is nothing out-of-set to clamp.
+     * The run default edited on the Settings speed-test page (user
+     * decision 2026-12-05): which nodes a top-bar download run covers.
+     * The scope is an enum, so there is nothing out-of-set to clamp.
+     * 问题四 (2026-12-06): the old forceRetest default is gone — manual
+     * runs always retest everything, so nothing writes the legacy
+     * speedTestForceRetest field anymore (its stored value is kept in
+     * the persisted state but never read).
      */
     fun setSpeedTestRunDefaults(
         state: PersistedAppState,
         scope: com.mallocgfw.app.model.SpeedTestScope,
-        forceRetest: Boolean,
     ): PersistedAppState =
         state.copy(
             settings = state.settings.copy(
                 speedTestScope = scope,
-                speedTestForceRetest = forceRetest,
             ),
         )
 

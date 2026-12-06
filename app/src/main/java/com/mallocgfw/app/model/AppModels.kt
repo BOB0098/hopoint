@@ -567,8 +567,10 @@ data class AppSettings(
      */
     val speedTestScope: SpeedTestScope = SpeedTestScope.Top10,
     /**
-     * Download test: retest nodes whose download was tested in the last
-     * 15 minutes. Off by default — a repeat tap skips them (S8).
+     * Legacy stored field (S8, removed 2026-12-06 问题四): it used to
+     * gate a 15-minute freshness skip for manual speed tests. Manual
+     * runs now always test the full set, so nothing reads this value;
+     * it is only kept so existing persisted state round-trips unchanged.
      */
     val speedTestForceRetest: Boolean = false,
     /** Download test server: a [SpeedTestServers] key, or a custom http(s) URL. */

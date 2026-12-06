@@ -1279,9 +1279,9 @@ internal fun AdvancedSettingsScreen(
                 // always shown.
                 GroupDivider(startIndent = 0.dp)
                 // "重新测试": the footer's retest path — a batch latency
-                // run over all subscription nodes (forceRetest, so the
-                // S8 15-minute skip does not swallow it). The pool is
-                // rebuilt on the next connect from these results.
+                // run over all subscription nodes (manual runs always
+                // test the full set — 问题四). The pool is rebuilt on
+                // the next connect from these results.
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()

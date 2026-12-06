@@ -57,7 +57,6 @@ private val tabularNums = TextStyle(fontFeatureSettings = "tnum")
 internal data class DownloadEstimate(
     val toTest: List<ServerNode>,
     val unsupportedCount: Int,
-    val skippedCount: Int,
     val downloadBytes: Long,
     val estimateSeconds: Long,
     val overBudget: Boolean,
@@ -73,24 +72,18 @@ internal data class DownloadEstimate(
  * count, the data and the time. Unsupported nodes are dropped from the
  * run set itself; [DownloadEstimate.unsupportedCount] lists them
  * separately, so the estimate only ever describes what will really run.
- * S8: nodes whose download was tested in the last 15 minutes are skipped
- * unless [forceRetest] is on — the engine partitions the same way.
+ * 问题四 (2026-12-06): a manual run tests every chosen node — there is
+ * no freshness partition and no retest switch, so the run set is the
+ * supported subset whatever the nodes' download stamps say. The engine
+ * (testGroupDownload) does exactly the same, so estimate and run agree.
  */
 internal fun computeDownloadEstimate(
     chosen: List<ServerNode>,
     sizeMb: Int,
-    forceRetest: Boolean,
-    nowMs: Long,
     supports: (ServerNode) -> Boolean,
 ): DownloadEstimate {
     val supported = chosen.filter(supports)
-    val toTest = if (forceRetest) {
-        supported
-    } else {
-        // Future-dated stamps count as not recently tested (B-F4), same
-        // as the real run's partition in MallocGfwApp.
-        supported.filter { measurementAgeMs(it.downloadTestedAtMs, nowMs)?.let { age -> age >= LATENCY_RECENT_SKIP_MS } ?: true }
-    }
+    val toTest = supported
     val sizeBytes = sizeMb.toLong() * 1024L * 1024L
     // Upper bound: failed nodes download less than the full size.
     val downloadBytes = toTest.size.toLong() * sizeBytes
@@ -111,7 +104,6 @@ internal fun computeDownloadEstimate(
     return DownloadEstimate(
         toTest = toTest,
         unsupportedCount = chosen.size - supported.size,
-        skippedCount = supported.size - toTest.size,
         downloadBytes = downloadBytes,
         estimateSeconds = estimateSeconds,
         // Research §4.5: the estimate turns warning orange at ≥ 500 MB.
@@ -174,9 +166,8 @@ internal fun selectSpeedTestScope(
  * Scope ranks by the latest latency results (only fresh `latencyMs > 0 &&
  * stable` nodes count, so "最快 N 个" never picks an untested or stale node).
  * The estimate is computed ONLY from the nodes that will actually run:
- * nodes whose download was tested in the last 15 minutes are skipped
- * unless "重测已测节点" is on (S8 — the engine partitions the same way
- * in testGroupDownload, so the dialog count and the real run agree).
+ * every chosen node runs (问题四 — no freshness skip), minus the ones
+ * the engine cannot test at all (unsupported, counted separately).
  * Traffic is the upper bound (to-test count × [sizeMb]; failed nodes
  * download less); time sums one term per node to test — size ÷ that
  * node's last measured downloadBps, capped at 10 s per node, 10 s for
@@ -203,9 +194,9 @@ internal fun NodesSpeedTestDialog(
     freshMs: Long = Long.MAX_VALUE,
     onSizeChange: (Int) -> Unit,
     onClearResults: (() -> Unit)?,
-    /** Download run: group id (progress-display key), the ids that will
-     * actually run, and the S8 forceRetest flag ("重测已测节点"). */
-    onTestDownload: (groupId: String, nodeIds: List<String>, forceRetest: Boolean) -> Unit,
+    /** Download run: group id (progress-display key) and the ids that
+     * will actually run (the full chosen set — 问题四). */
+    onTestDownload: (groupId: String, nodeIds: List<String>) -> Unit,
     onDismiss: () -> Unit,
     /**
      * F7 (Hiddify HISTORY.md v5.9.9): long-press the dialog title to open
@@ -228,11 +219,10 @@ internal fun NodesSpeedTestDialog(
      * Default false keeps every normal call compiling unchanged.
      */
     settingsMode: Boolean = false,
-    /** The persisted run defaults, shown as the initial selection. */
+    /** The persisted run default, shown as the initial selection. */
     initialScope: com.mallocgfw.app.model.SpeedTestScope = com.mallocgfw.app.model.SpeedTestScope.Top10,
-    initialForceRetest: Boolean = false,
-    /** Settings mode save: persist the scope + retest defaults. */
-    onRunDefaultsChange: (com.mallocgfw.app.model.SpeedTestScope, Boolean) -> Unit = { _, _ -> },
+    /** Settings mode save: persist the scope default. */
+    onRunDefaultsChange: (com.mallocgfw.app.model.SpeedTestScope) -> Unit = {},
 ) {
     // B4: "fastest N" only counts fresh results — a 3-day-old 100 ms is
     // not the fastest node, it is an old measurement. Same window as the
@@ -285,32 +275,25 @@ internal fun NodesSpeedTestDialog(
         "top20" -> byLatency.take(20)
         else -> nodes
     }
-    // S8: off by default — nodes whose download was tested in the last
-    // 15 minutes are skipped (the engine partitions the same way in
-    // testGroupDownload, so this count is what will really be skipped).
-    // "实际要测" is the chosen list minus those — the estimate below is
-    // computed from it only, never from the chosen count.
-    //
     // E3: the run set is the SUPPORTED subset of the chosen list, not the
     // chosen list itself — testGroupDownload filters out unsupported
-    // nodes (TUIC/AnyTLS/…) after this same partition, so counting them
-    // here inflated the count, the data and the time (an all-unsupported
-    // group read "最多 100MB · 约3分钟" for a 0-node run). Unsupported
-    // nodes are dropped from the run set itself, and listed separately
-    // below, so the estimate only ever describes what will really run.
-    var forceRetest by rememberSaveable(initialForceRetest) { mutableStateOf(initialForceRetest) }
+    // nodes (TUIC/AnyTLS/…), so counting them here inflated the count,
+    // the data and the time (an all-unsupported group read
+    // "最多 100MB · 约3分钟" for a 0-node run). Unsupported nodes are
+    // dropped from the run set itself, and listed separately below, so
+    // the estimate only ever describes what will really run. 问题四:
+    // every supported chosen node runs — no freshness skip.
     val context = LocalContext.current
     // E8: the estimate is the pure [computeDownloadEstimate]; the dialog
     // only renders it (and the run set it hands to the engine is the same
     // toTest, so the headline can never describe nodes that won't run).
-    val estimate = remember(chosen, chosenSizeMb, forceRetest, context) {
-        computeDownloadEstimate(chosen, chosenSizeMb, forceRetest, System.currentTimeMillis()) {
+    val estimate = remember(chosen, chosenSizeMb, context) {
+        computeDownloadEstimate(chosen, chosenSizeMb) {
             NodeSpeedTester.supports(context, it)
         }
     }
     val toTest = estimate.toTest
     val unsupportedCount = estimate.unsupportedCount
-    val skippedCount = estimate.skippedCount
     val downloadBytes = estimate.downloadBytes
     val estimateSeconds = estimate.estimateSeconds
     val estimateOverBudget = estimate.overBudget
@@ -329,9 +312,9 @@ internal fun NodesSpeedTestDialog(
             uiText("先看清要花多少流量，再开始。", "See the data cost before you start.", "Сначала посмотрите, сколько трафика уйдёт.")
         },
         note = null,
-        // Nothing will actually run (everything recently download-tested
-        // and no retest): Start stays disabled instead of showing a
-        // fake cost — see the estimate card below.
+        // Nothing will actually run (empty group or nothing supported):
+        // Start stays disabled instead of showing a fake cost — see the
+        // estimate card below.
         canSave = if (settingsMode) true else estimate.canStart,
         saveText = if (settingsMode) {
             uiText("完成", "Done", "Готово")
@@ -344,8 +327,8 @@ internal fun NodesSpeedTestDialog(
         titleLongClickLabel = uiText("打开测速设置", "Open speed test settings", "Открыть настройки проверки скорости"),
         onSave = {
             if (settingsMode) {
-                // The whole page is defaults now (2026-12-05): size,
-                // scope and the retest switch all persist; no test runs.
+                // The whole page is defaults now (2026-12-05): size and
+                // scope persist; no test runs.
                 // The raw `scope` state is what persists — effectiveScope
                 // is a run-time fallback and must not rewrite the stored
                 // default just because this group's latency data is thin.
@@ -357,7 +340,6 @@ internal fun NodesSpeedTestDialog(
                         "all" -> com.mallocgfw.app.model.SpeedTestScope.All
                         else -> com.mallocgfw.app.model.SpeedTestScope.Top10
                     },
-                    forceRetest,
                 )
                 onDismiss()
             } else if (toTest.isNotEmpty()) {
@@ -366,9 +348,9 @@ internal fun NodesSpeedTestDialog(
                 // has no group, so the first node to test's group is the
                 // progress-display key (the test itself runs on the ids).
                 // Only the nodes that will actually run are passed —
-                // the recently-tested ones stay out, exactly as estimated.
+                // the unsupported ones stay out, exactly as estimated.
                 val groupId = toTest.firstOrNull()?.groupId.orEmpty()
-                onTestDownload(groupId, toTest.map { it.id }, forceRetest)
+                onTestDownload(groupId, toTest.map { it.id })
             }
         },
     ) {
@@ -477,31 +459,10 @@ internal fun NodesSpeedTestDialog(
                     lineHeight = TypeScale.MetaLine,
                 )
             }
-            // S8: "重测已测节点" — off by default, the engine skips nodes
-            // whose download was tested in the last 15 minutes (same
-            // window as the latency path). The shared SettingToggleRow
-            // keeps the switch semantics (role + state) in one place.
-            // Scope ("全部" / fastest-N) is which nodes; this switch is
-            // whether recently-tested ones run again — different axes,
-            // so both stay (user question 2026-12-04).
-            SettingToggleRow(
-                title = uiText("重测已测节点", "Retest tested nodes", "Перепроверить проверенные"),
-                subtitle = uiText("包括 15 分钟内已测过的节点，全部重测", "Include nodes tested in the last 15 minutes — retest them all", "Включая узлы, проверенные за последние 15 минут, — проверить все заново"),
-                checked = forceRetest,
-                onToggle = { forceRetest = !forceRetest },
-            )
-            if (!settingsMode && !forceRetest && skippedCount > 0) {
-                Text(
-                    text = uiText(
-                        "其中 $skippedCount 个 15 分钟内已测过，将跳过",
-                        "$skippedCount of these were tested in the last 15 minutes and will be skipped",
-                        "Из них $skippedCount уже проверялись за последние 15 минут и будут пропущены",
-                    ),
-                    color = TextSecondary,
-                    fontSize = TypeScale.Meta,
-                    lineHeight = TypeScale.MetaLine,
-                )
-            }
+            // 问题四 (2026-12-06): the "重测已测节点" switch is gone —
+            // a manual run always retests every chosen node, so there
+            // is no recently-tested skip left to opt out of. Scope
+            // ("全部" / fastest-N) above is the only selection axis.
             // E3: unsupported nodes are listed separately — they never
             // reach the engine, so they must not hide inside the
             // "recently tested" skip count above.
@@ -554,21 +515,14 @@ internal fun NodesSpeedTestDialog(
                             "В этой группе нет узлов, поэтому проверять нечего.",
                         )
                     } else if (toTest.isEmpty()) {
-                        // E3: an all-unsupported group is not "all tested
-                        // in the last 15 minutes" — it is nothing to test.
-                        if (chosen.isNotEmpty() && unsupportedCount == chosen.size) {
-                            uiText(
-                                "这 ${chosen.size} 个代理都不支持下载测速，无需测试。",
-                                "None of these ${chosen.size} proxies support download testing — nothing to test.",
-                                "Ни один из этих ${chosen.size} прокси не поддерживает проверку загрузки — проверять нечего.",
-                            )
-                        } else {
-                            uiText(
-                                "这 ${chosen.size} 个代理 15 分钟内都已测过下载，打开“重测已测节点”可全部重测。",
-                                "All ${chosen.size} proxies had their download tested in the last 15 minutes; turn on “Retest tested nodes” to test them all.",
-                                "Все ${chosen.size} прокси уже проверялись на загрузку за последние 15 минут; включите «Перепроверить проверенные», чтобы проверить все заново.",
-                            )
-                        }
+                        // E3: with the freshness skip gone (问题四), an
+                        // empty run set means every chosen node is
+                        // unsupported — nothing to test.
+                        uiText(
+                            "这 ${chosen.size} 个代理都不支持下载测速，无需测试。",
+                            "None of these ${chosen.size} proxies support download testing — nothing to test.",
+                            "Ни один из этих ${chosen.size} прокси не поддерживает проверку загрузки — проверять нечего.",
+                        )
                     } else {
                         uiText(
                             "${toTest.size} 个代理，下载一个接一个，各最多 $chosenSizeMb MB、单节点最多 ${NodeSpeedTester.MAX_SECONDS_PER_NODE} 秒；时间按各节点上次测到的速度估算，没测过速度的按 ${NodeSpeedTester.MAX_SECONDS_PER_NODE} 秒算。不支持的节点会跳过。",

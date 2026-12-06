@@ -47,10 +47,10 @@ class NodesScreenshotTest {
                     onOpenServerDetail = {},
                     latencyTestingIds = emptySet(),
                     onTestLatency = {},
-                    onTestGroupLatency = { _, _ -> },
+                    onTestGroupLatency = { _ -> },
                     downloadGroupId = null,
                     speedTestSizeMb = 5,
-                    onTestGroupDownload = { _, _, _ -> },
+                    onTestGroupDownload = { _, _ -> },
                 )
             }
         }
@@ -71,10 +71,10 @@ class NodesScreenshotTest {
                     onOpenServerDetail = {},
                     latencyTestingIds = emptySet(),
                     onTestLatency = {},
-                    onTestGroupLatency = { _, _ -> },
+                    onTestGroupLatency = { _ -> },
                     downloadGroupId = null,
                     speedTestSizeMb = 5,
-                    onTestGroupDownload = { _, _, _ -> },
+                    onTestGroupDownload = { _, _ -> },
                 )
             }
         }
@@ -98,10 +98,10 @@ class NodesScreenshotTest {
                     onOpenServerDetail = {},
                     latencyTestingIds = emptySet(),
                     onTestLatency = {},
-                    onTestGroupLatency = { _, _ -> },
+                    onTestGroupLatency = { _ -> },
                     downloadGroupId = null,
                     speedTestSizeMb = 5,
-                    onTestGroupDownload = { _, _, _ -> },
+                    onTestGroupDownload = { _, _ -> },
                 )
             }
         }
@@ -122,10 +122,10 @@ class NodesScreenshotTest {
                     onOpenServerDetail = {},
                     latencyTestingIds = emptySet(),
                     onTestLatency = {},
-                    onTestGroupLatency = { _, _ -> },
+                    onTestGroupLatency = { _ -> },
                     downloadGroupId = null,
                     speedTestSizeMb = 5,
-                    onTestGroupDownload = { _, _, _ -> },
+                    onTestGroupDownload = { _, _ -> },
                 )
             }
         }
@@ -155,10 +155,10 @@ class NodesScreenshotTest {
                     onOpenServerDetail = {},
                     latencyTestingIds = emptySet(),
                     onTestLatency = {},
-                    onTestGroupLatency = { _, _ -> },
+                    onTestGroupLatency = { _ -> },
                     downloadGroupId = null,
                     speedTestSizeMb = 5,
-                    onTestGroupDownload = { _, _, _ -> },
+                    onTestGroupDownload = { _, _ -> },
                 )
             }
         }
@@ -183,10 +183,10 @@ class NodesScreenshotTest {
                     onOpenServerDetail = {},
                     latencyTestingIds = emptySet(),
                     onTestLatency = {},
-                    onTestGroupLatency = { _, _ -> },
+                    onTestGroupLatency = { _ -> },
                     downloadGroupId = null,
                     speedTestSizeMb = 5,
-                    onTestGroupDownload = { _, _, _ -> },
+                    onTestGroupDownload = { _, _ -> },
                 )
             }
         }

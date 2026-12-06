@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * E8: unit tests for [computeDownloadEstimate] — the partition, the
+ * E8: unit tests for [computeDownloadEstimate] — the run set, the
  * per-node 18 s cap (T2-4: 8 s header + 10 s download), the 500 MB orange threshold and the all-skipped
  * Start disable. The old Paparazzi snapshot of this dialog is deleted
  * (it pinned a blank 461×1000 frame: the Dialog lives in its own window,
@@ -30,22 +30,21 @@ class SpeedTestEstimateTest {
     private fun estimate(
         nodes: List<ServerNode>,
         sizeMb: Int = 5,
-        forceRetest: Boolean = false,
         supports: (ServerNode) -> Boolean = { true },
-    ) = computeDownloadEstimate(nodes, sizeMb, forceRetest, now, supports)
+    ) = computeDownloadEstimate(nodes, sizeMb, supports)
 
     @Test
-    fun recentlyDownloadTestedNodesAreSkippedUnlessForceRetest() {
+    fun manualDownloadEstimateIncludesRecentlyTestedNodes() {
+        // 问题四 (2026-12-06): a manual run retests everything — a node
+        // download-tested a minute ago is in the run set, exactly like
+        // stale and never-tested ones. The retest switch is gone, so
+        // the estimate has no second mode.
         val fresh = node("fresh", downloadTestedAtMs = now - 60_000L)
         val stale = node("stale", downloadTestedAtMs = now - 16 * 60_000L)
         val never = node("never")
         val run = estimate(listOf(fresh, stale, never))
-        assertEquals(listOf("stale", "never"), run.toTest.map { it.id })
-        assertEquals(1, run.skippedCount)
+        assertEquals(listOf("fresh", "stale", "never"), run.toTest.map { it.id })
         assertTrue(run.canStart)
-        val forced = estimate(listOf(fresh, stale, never), forceRetest = true)
-        assertEquals(listOf("fresh", "stale", "never"), forced.toTest.map { it.id })
-        assertEquals(0, forced.skippedCount)
     }
 
     @Test
@@ -136,21 +135,19 @@ class SpeedTestEstimateTest {
     }
 
     @Test
-    fun allSkippedDisablesStart() {
-        val allFresh = listOf(
+    fun allUnsupportedDisablesStart() {
+        // With the freshness skip gone (问题四), the only empty run set
+        // is an all-unsupported selection — recently-tested nodes run.
+        val nodes = listOf(
             node("a", downloadTestedAtMs = now - 60_000L),
             node("b", downloadTestedAtMs = now - 120_000L),
         )
-        val run = estimate(allFresh)
-        assertTrue(run.toTest.isEmpty())
-        assertFalse(run.canStart)
-        assertEquals(0L, run.downloadBytes)
-        assertEquals(0L, run.estimateSeconds)
-        // All unsupported: also nothing to run.
-        val allUnsupported = estimate(allFresh, supports = { false })
+        val allUnsupported = estimate(nodes, supports = { false })
         assertTrue(allUnsupported.toTest.isEmpty())
         assertFalse(allUnsupported.canStart)
         assertEquals(2, allUnsupported.unsupportedCount)
+        assertEquals(0L, allUnsupported.downloadBytes)
+        assertEquals(0L, allUnsupported.estimateSeconds)
     }
 
     @Test
@@ -161,7 +158,6 @@ class SpeedTestEstimateTest {
         val future = node("future", downloadTestedAtMs = now + 30L * 24 * 60 * 60 * 1000)
         val run = estimate(listOf(future))
         assertEquals(listOf("future"), run.toTest.map { it.id })
-        assertEquals(0, run.skippedCount)
     }
 
 }
