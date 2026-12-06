@@ -129,7 +129,12 @@ object AutoSelectRunner {
         }
         val settings = state.settings.autoSelect
         val usable = usable(app)
-        val pool = AutoSelectEngine.pool(state.servers, settings, usable)
+        // F3 (RC3): nodes the session-health checker judged dead this
+        // session are out of the candidate pool (the current node stays:
+        // the engine must still judge it, and its failure is the failover
+        // trigger). Automatic selection must not eat a cached result and
+        // switch straight back to a node the tunnel already proved dead.
+        val pool = filterSessionDeadCandidates(AutoSelectEngine.pool(state.servers, settings, usable), currentId, SessionHealthSession.shared.deadNodeIds())
         _status.update { it.copy(checking = true, progress = tr("正在检测 ${pool.size} 个节点…", "Checking ${pool.size} nodes…", "Проверка узлов: ${pool.size}…")) }
         // B-F2: the whole round runs under one arbiter lease (owner
         // AUTO_SELECT, foreground: it queues behind a user-started run
@@ -196,7 +201,7 @@ object AutoSelectRunner {
             }
 
             state = AppController.load(app)
-            val freshPool = AutoSelectEngine.pool(state.servers, settings, usable)
+            val freshPool = filterSessionDeadCandidates(AutoSelectEngine.pool(state.servers, settings, usable), currentId, SessionHealthSession.shared.deadNodeIds())
             val freshCurrent = state.servers.firstOrNull { it.id == currentId }
             val now = System.currentTimeMillis()
             val ranked = AutoSelectEngine.rank(freshPool, settings, measurements, now)
