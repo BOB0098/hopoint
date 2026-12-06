@@ -75,8 +75,13 @@ class UnsupportedProtocolImportTest {
             ).joinToString("\n"),
         )
         // Hysteria2 (not v1), WireGuard and AEAD Shadowsocks do have Xray outbounds;
-        // TUIC / AnyTLS / Hysteria v1 do not.
-        assertEquals(listOf("vm"), result.nodes.map { it.name })
+        // TUIC does not and is skipped outright. AnyTLS / Hysteria v1 do not
+        // either, but since F6 they are kept and marked hiddenUnsupported with
+        // the reason, like legacy nodes — only "vm" is a usable node here.
+        assertEquals(listOf("vm"), result.nodes.filterNot { it.hiddenUnsupported }.map { it.name })
+        val kept = result.nodes.filter { it.hiddenUnsupported }
+        assertEquals(setOf("anytls", "hy1"), kept.map { it.name }.toSet())
+        kept.forEach { assertFalse(ManualNodeFactory.isRunnable(it)) }
         assertTrue(result.summary, "协议暂不支持" in result.summary)
     }
 

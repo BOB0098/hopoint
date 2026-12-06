@@ -1352,8 +1352,58 @@ object ImportParser {
         // NodeCompatibility, which keeps and explains such nodes instead.
         val node = draft?.let { buildImportedNode(it, groupId, sourceLabel, index) }
         if (node != null && NodeCompatibility.coreIncompatibility(node) == null) return node
+        // AnyTLS and Hysteria v1 sit next to runnable Hysteria2 nodes in real
+        // subscriptions, and the core's refusal ("unknown config id: anytls",
+        // "version!= 2") reads like a broken node. Keep them like legacy
+        // nodes — stored, marked hiddenUnsupported with the reason — instead
+        // of dropping them with the other unrecognized types.
+        if (draft == null && type in KEPT_UNSUPPORTED_TYPES) {
+            return buildKeptUnsupportedNode(item, type, groupId, sourceLabel, index)
+        }
         skipType(type)
         return null
+    }
+
+    /** Types with no Xray outbound that are kept and marked, not skipped: see [parseClashProxyMap]. */
+    private val KEPT_UNSUPPORTED_TYPES = setOf("anytls", "hysteria")
+
+    /**
+     * A node Xray cannot run, kept in the legacy shape (the Clash map in
+     * [ServerNode.mihomoProxyJson], no outbound): [markHiddenIfUnsupported]
+     * flags it from [NodeCompatibility.coreIncompatibility], so it is stored
+     * and explained but never listed, tested or connected.
+     */
+    private fun buildKeptUnsupportedNode(
+        item: Map<*, *>,
+        type: String,
+        groupId: String,
+        sourceLabel: String,
+        index: Int,
+    ): ServerNode? {
+        val address = item.string("server") ?: return null
+        val port = item.intLike("port") ?: return null
+        val name = item.string("name")?.takeIf { it.isNotBlank() } ?: "$sourceLabel #$index"
+        val mapJson = runCatching { JSONObject(item).toString() }.getOrNull() ?: return null
+        return ServerNode(
+            id = "${groupId}_${index}_${stableSuffix(name)}",
+            groupId = groupId,
+            name = name,
+            code = buildCode(address, index),
+            subscription = sourceLabel,
+            region = "",
+            latencyMs = 0,
+            protocol = ProxyFormats.protocolLabel(type),
+            security = "TLS",
+            transport = if (type == "hysteria") "QUIC" else "TCP",
+            description = if (groupId == LOCAL_GROUP_ID) "本地导入单节点" else "来自订阅组 $sourceLabel",
+            address = address,
+            port = port.toString(),
+            flow = "",
+            stable = false,
+            favorite = false,
+            rawUri = "",
+            mihomoProxyJson = mapJson,
+        )
     }
 
     private val NON_PROXY_TYPES = setOf("direct", "reject", "dns", "pass", "compatible", "select", "url-test", "fallback", "load-balance", "relay")
@@ -1407,6 +1457,13 @@ object ImportParser {
             address = endpointAddress, port = endpointPort, flow = "", stable = false, favorite = false, rawUri = "",
             outboundJson = flatOutbound.toString(),
         )
+        // A Hysteria v1 outbound would be silently rebuilt as v2 by the prefill
+        // below (the version is not carried into the draft): judge the stored
+        // outbound itself and refuse it as v1 instead.
+        if (protocol == "hysteria" && NodeCompatibility.coreIncompatibility(probe) != null) {
+            skipType(protocol)
+            return null
+        }
         val xrayNode = runCatching { ManualNodeFactory.prefillFromServerNode(probe) }.getOrNull()
             ?.let { buildImportedNode(it.copy(nodeName = name), groupId, sourceLabel, index) }
         if (xrayNode != null && NodeCompatibility.coreIncompatibility(xrayNode) == null) return xrayNode
