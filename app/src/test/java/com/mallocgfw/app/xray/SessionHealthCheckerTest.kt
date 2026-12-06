@@ -340,9 +340,11 @@ class SessionHealthCheckerTest {
         )
         val job = launch { fast.run() }
         // Round 0 + the suspect retry are ~10 ms apart; give it room.
+        // Poll with delay(), not Thread.sleep: the checker runs on this
+        // same runBlocking thread, and sleeping would starve it.
         val deadline = System.currentTimeMillis() + 5_000L
         while (effects.checkRequests == 0 && System.currentTimeMillis() < deadline) {
-            Thread.sleep(10L)
+            kotlinx.coroutines.delay(10L)
         }
         job.cancel()
         assertEquals(SessionHealthState.Dead, fast.state)
