@@ -52,10 +52,17 @@ internal class LatencyRunController {
      * The single publish gate for run progress: [write] runs only while
      * [runId] is still the current run. Returns whether the write landed.
      */
-    fun publish(runId: Long, write: () -> Unit): Boolean {
-        if (!isCurrent(runId)) return false
+    fun publish(runId: Long, write: () -> Unit): Boolean = synchronized(lock) {
+        // QA-H-02 (2026-12-06): the check and the write must be one atomic
+        // critical section. Previously isCurrent() took and RELEASED the lock
+        // before write() ran; an invalidate() landing in that gap could let a
+        // deleted run's frozen frame be written back after its generation had
+        // already been retired. Reading currentRunId directly under the same
+        // lock (re-entrant synchronized) closes the gap without changing the
+        // gate semantics: runId 0 and any non-current run are still rejected.
+        if (runId == 0L || runId != currentRunId) return@synchronized false
         write()
-        return true
+        true
     }
 
     /**
@@ -71,6 +78,12 @@ internal class LatencyRunController {
 
     /** Worker-start claim: marks [nodeId] as testing, owned by [runId]. */
     fun claim(runId: Long, nodeId: String): Boolean = synchronized(lock) {
+        // QA-H-03 (2026-12-06): a late worker from a retired run must not
+        // claim a node out from under the current run. Without this gate a
+        // stale run's in-flight mark could occupy a node the new run needs,
+        // then be swept/owned by the wrong generation. Same rule as publish:
+        // runId 0 and any non-current run cannot claim.
+        if (runId == 0L || runId != currentRunId) return false
         val owner = markOwners[nodeId]
         if (owner != null && owner != runId) return false
         markOwners[nodeId] = runId

@@ -1768,8 +1768,17 @@ internal fun ServersScreen(
     // action row's locate button did. A nonce of 0 (initial) never
     // fires; the button is dimmed in the top bar when the selected
     // node is not in this group.
+    // QA-H-01 (2026-12-06): one-shot consumption, same discipline as the
+    // latency/download nonces above. locateNonce lives in root-level
+    // rememberSaveable and is never reset, so a page re-entry would replay
+    // the old nonce as a fresh locate tap. Only an ADVANCING nonce fires,
+    // and the handled value is itself rememberSaveable.
+    var lastHandledLocateNonce by rememberSaveable { mutableStateOf(0) }
     LaunchedEffect(locateNonce) {
-        if (locateNonce > 0) scrollToSelectedNode()
+        if (nonceShouldFire(locateNonce, lastHandledLocateNonce)) {
+            lastHandledLocateNonce = locateNonce
+            scrollToSelectedNode()
+        }
     }
 
     // Which conditional states are shown: the loading gate replaces the
