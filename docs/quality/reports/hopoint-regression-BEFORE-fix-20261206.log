@@ -1,0 +1,5 @@
+[FAIL] BUG-H-001: declared=a8ed80836125f508d9abede135e187c1a5c41217ab7a9b40e5b32b791a3ea8ed actual=a73026a0f5b9d842c6709fc4e96f9a1b1355fd05ebd4562dbcf5f0b4eddd2c66
+[FAIL] BUG-H-001: undeclared patches: ['0003-connection-tracker.patch', 'libxray-0001-conntrack.patch', 'libxray-0002-download-speed.patch', 'libxray-0003-ping-truth.patch']
+[FAIL] BUG-H-002: hardcoded version(s) in artifact names: ['1.0.1']
+
+3 regression guard(s) fired.
