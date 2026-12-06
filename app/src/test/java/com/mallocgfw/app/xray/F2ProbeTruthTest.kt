@@ -69,7 +69,10 @@ class F2ProbeTruthTest {
         // The 1.0.3 poison shape: a subscription override replaces the
         // proxy outbound after generation (here: mux switched on, which
         // the gate refuses). The probe must surface ProbeUnavailable.
-        val poisoned = state(target, overrideJson = """{"outbounds":[{"tag":"proxy","protocol":"vless","settings":{},"mux":{"enabled":true}}]}""")
+        // (The fragment must re-state the required built-in tags —
+        // ConfigOverride refuses a partial built-in replacement, which
+        // would leave the base config untouched instead.)
+        val poisoned = state(target, overrideJson = """{"outbounds":[{"tag":"proxy","protocol":"vless","settings":{},"mux":{"enabled":true}},{"tag":"direct","protocol":"freedom"},{"tag":"block","protocol":"blackhole"}]}""")
         try {
             NodeLatencyTester.buildProbeConfig(poisoned, target)
             fail("a gate-refused probe config must not be handed to the probe")

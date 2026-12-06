@@ -68,7 +68,7 @@ index 112fde7..7c83fb6 100644
  	return delay, nil
  }
 diff --git a/xray/ping_batch.go b/xray/ping_batch.go
-index c663598..1f168e2 100644
+index c663598..4077b36 100644
 --- a/xray/ping_batch.go
 +++ b/xray/ping_batch.go
 @@ -49,8 +49,13 @@ func PingBatch(
@@ -82,7 +82,7 @@ index c663598..1f168e2 100644
 +	// being blocked must not read as every node being dead. The first
 +	// URL stays the primary one for callers that pass only it.
 +	targetURLs := append([]string{targetURL}, additionalURLs...)
-+	if err := validatePingBatchRequest(items, timeout, targetURLs); err != nil {
++	if err := validatePingBatchRequest(items, timeout, targetURLs[0], targetURLs[1:]...); err != nil {
  		return nil, err
  	}
  	coreServerMu.Lock()
@@ -95,16 +95,17 @@ index c663598..1f168e2 100644
  				)
  			}
  		}()
-@@ -126,7 +131,7 @@ func PingBatch(
- func validatePingBatchRequest(
+@@ -127,7 +132,9 @@ func validatePingBatchRequest(
  	items []PingBatchItem,
  	timeout int,
--	targetURL string,
-+	targetURLs []string,
+ 	targetURL string,
++	additionalURLs ...string,
  ) error {
++	targetURLs := append([]string{targetURL}, additionalURLs...)
  	if len(items) == 0 {
  		return errors.New("ping batch configs are empty")
-@@ -140,11 +145,16 @@ func validatePingBatchRequest(
+ 	}
+@@ -140,11 +147,16 @@ func validatePingBatchRequest(
  	if timeout <= 0 {
  		return errors.New("ping batch timeout must be greater than zero")
  	}
@@ -125,7 +126,7 @@ index c663598..1f168e2 100644
  	}
  	return nil
  }
-@@ -348,13 +358,18 @@ func startPingBatchServer(
+@@ -348,13 +360,18 @@ func startPingBatchServer(
  	return server, nil
  }
  
@@ -146,7 +147,7 @@ index c663598..1f168e2 100644
  	transport := &http.Transport{
  		DisableKeepAlives: true,
  		DialContext: func(
-@@ -375,16 +390,36 @@ func probeOutbound(
+@@ -375,16 +392,36 @@ func probeOutbound(
  	}
  	defer transport.CloseIdleConnections()
  

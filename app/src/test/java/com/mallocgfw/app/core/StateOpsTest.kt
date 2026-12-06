@@ -685,8 +685,9 @@ class StateOpsTest {
         assertNull(StateOps.setDelayTest(s, "https://example.com/generate_204", 0))
         assertNull(StateOps.setDelayTest(s, "https://example.com/generate_204", 16))
         // Defaults are the built-in probe values (timeout 5 s since the
-        // 2026-12-06 settings subtraction, #4).
-        assertEquals("http://www.gstatic.com/generate_204", s.settings.delayTestUrl)
+        // 2026-12-06 settings subtraction, #4; the URL moved to https
+        // with F2's probe-truth rework).
+        assertEquals("https://www.gstatic.com/generate_204", s.settings.delayTestUrl)
         assertEquals(5, s.settings.delayTestTimeoutSeconds)
     }
 
