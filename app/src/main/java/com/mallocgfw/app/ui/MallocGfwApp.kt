@@ -110,6 +110,8 @@ import com.mallocgfw.app.model.SubscriptionItem
 import com.mallocgfw.app.model.ServerGroup
 import com.mallocgfw.app.model.ServerGroupType
 import com.mallocgfw.app.model.AppTextLanguage
+import com.mallocgfw.app.model.AutoSelectEngine
+import com.mallocgfw.app.model.FirstTestAutoConnect
 import com.mallocgfw.app.model.isSameImportedNode
 import com.mallocgfw.app.model.tr
 import com.mallocgfw.app.core.RuleAnalysisCollector
@@ -159,6 +161,7 @@ import com.mallocgfw.app.xray.XrayCoreStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -3216,6 +3219,45 @@ fun MallocGfwApp(
                 // if the one in use failed, wake automatic selection now
                 // instead of waiting for its next tick.
                 maybeFailoverAfterLatencyFailure()
+                // F4 (middle route): the disconnected counterpart of the
+                // failover hook above. The user's canonical flow is
+                // import → speed test → the FIRST test connects the best
+                // node by itself; when a group run finishes while nothing
+                // is connected, connect it now, through the same entry a
+                // manual tap uses (VPN permission flow and service-side
+                // guards included). Only this group-run finally calls
+                // it: single-node tests and the download test never
+                // reach here, and heartbeat/auto paths don't either.
+                val summaryBeforeConnect = runtimeMessage
+                val autoConnectTarget = FirstTestAutoConnect.decide(
+                    status = connectionStatus,
+                    runCancelled = !currentCoroutineContext().isActive,
+                    realSuccessCount = batchRun.verdictCount() - batchRun.failedCount(),
+                    batchLevelFailure = batchRun.isBatchLevelFailure(),
+                    servers = servers,
+                    selected = servers.firstOrNull { it.id == selectedServerId },
+                    // Same aperture as the service's connect-time pick
+                    // (XrayVpnService.autoPickBeforeConnect): locked
+                    // region applied, same usable predicate, same
+                    // freshness window — only the enabled gate differs,
+                    // by design (see FirstTestAutoConnect).
+                    settings = AutoSelectRunner.withLockedRegion(appSettings.autoSelect, servers.firstOrNull { it.id == selectedServerId }),
+                    usable = AutoSelectRunner.usable(context),
+                    nowMs = System.currentTimeMillis(),
+                    freshMs = AutoSelectEngine.freshMs(appSettings.autoSelect),
+                )
+                if (autoConnectTarget != null) {
+                    AppLogManager.append(context, "AUTO", "F4：测速完成自动连接 ${autoConnectTarget.name}")
+                    connectOrSwitchServer(autoConnectTarget, automatic = true)
+                    // The connect flow sets its own progress message;
+                    // restore the run summary with the auto-connect
+                    // outcome appended so both stay on the page.
+                    runtimeMessage = summaryBeforeConnect + tr(
+                        "已自动连接最快节点：${autoConnectTarget.name}。",
+                        " Auto-connected to the fastest node: ${autoConnectTarget.name}.",
+                        " Автоподключение к самому быстрому узлу: ${autoConnectTarget.name}.",
+                    )
+                }
             }
         }
     }
