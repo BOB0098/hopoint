@@ -1,0 +1,11 @@
+[PASS] QA-H-01: nonceShouldFire guard present
+[PASS] QA-H-01: lastHandled advanced inside effect
+[PASS] QA-H-01: lastHandled is rememberSaveable
+[PASS] QA-H-01: no bare 'if (locateNonce > 0)' gate
+[PASS] QA-H-02: write() inside synchronized(lock)
+[PASS] QA-H-02: gated by currentRunId under lock
+[PASS] QA-H-02: no cross-lock isCurrent gate
+[PASS] QA-H-03: runId != currentRunId check
+[PASS] QA-H-03: runId == 0L check
+
+All QA-H code-bug wiring guards passed.

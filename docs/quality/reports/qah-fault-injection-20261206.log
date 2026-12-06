@@ -1,0 +1,59 @@
+=== QA-H fault-injection self-verification 2026-12-06 ===
+Method: 逐个摘掉生产修复接线，重跑 check_code_bug_wiring.py，验证对应 BUG 变红、其余保持绿；随后恢复并确认全绿。
+Test level: 源码扫描不变量（接线级静态检查）。Muse 验收时将独立复跑。
+
+---------- INJECT h01 ----------
+[FAIL] QA-H-01: nonceShouldFire guard present
+[FAIL] QA-H-01: lastHandled advanced inside effect
+[FAIL] QA-H-01: lastHandled is rememberSaveable
+[FAIL] QA-H-01: no bare 'if (locateNonce > 0)' gate
+[PASS] QA-H-02: write() inside synchronized(lock)
+[PASS] QA-H-02: gated by currentRunId under lock
+[PASS] QA-H-02: no cross-lock isCurrent gate
+[PASS] QA-H-03: runId != currentRunId check
+[PASS] QA-H-03: runId == 0L check
+
+4 code-bug wiring guard(s) fired.
+scan_exit=1
+
+---------- INJECT h02 ----------
+[PASS] QA-H-01: nonceShouldFire guard present
+[PASS] QA-H-01: lastHandled advanced inside effect
+[PASS] QA-H-01: lastHandled is rememberSaveable
+[PASS] QA-H-01: no bare 'if (locateNonce > 0)' gate
+[FAIL] QA-H-02: write() inside synchronized(lock)
+[PASS] QA-H-02: gated by currentRunId under lock
+[FAIL] QA-H-02: no cross-lock isCurrent gate
+[PASS] QA-H-03: runId != currentRunId check
+[PASS] QA-H-03: runId == 0L check
+
+2 code-bug wiring guard(s) fired.
+scan_exit=1
+
+---------- INJECT h03 ----------
+[PASS] QA-H-01: nonceShouldFire guard present
+[PASS] QA-H-01: lastHandled advanced inside effect
+[PASS] QA-H-01: lastHandled is rememberSaveable
+[PASS] QA-H-01: no bare 'if (locateNonce > 0)' gate
+[PASS] QA-H-02: write() inside synchronized(lock)
+[PASS] QA-H-02: gated by currentRunId under lock
+[PASS] QA-H-02: no cross-lock isCurrent gate
+[FAIL] QA-H-03: runId != currentRunId check
+[FAIL] QA-H-03: runId == 0L check
+
+2 code-bug wiring guard(s) fired.
+scan_exit=1
+
+---------- RESTORED (all fixed) ----------
+[PASS] QA-H-01: nonceShouldFire guard present
+[PASS] QA-H-01: lastHandled advanced inside effect
+[PASS] QA-H-01: lastHandled is rememberSaveable
+[PASS] QA-H-01: no bare 'if (locateNonce > 0)' gate
+[PASS] QA-H-02: write() inside synchronized(lock)
+[PASS] QA-H-02: gated by currentRunId under lock
+[PASS] QA-H-02: no cross-lock isCurrent gate
+[PASS] QA-H-03: runId != currentRunId check
+[PASS] QA-H-03: runId == 0L check
+
+All QA-H code-bug wiring guards passed.
+scan_exit=0

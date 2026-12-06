@@ -1,0 +1,11 @@
+[FAIL] QA-H-01: nonceShouldFire guard present
+[FAIL] QA-H-01: lastHandled advanced inside effect
+[FAIL] QA-H-01: lastHandled is rememberSaveable
+[FAIL] QA-H-01: no bare 'if (locateNonce > 0)' gate
+[FAIL] QA-H-02: write() inside synchronized(lock)
+[FAIL] QA-H-02: gated by currentRunId under lock
+[FAIL] QA-H-02: no cross-lock isCurrent gate
+[FAIL] QA-H-03: runId != currentRunId check
+[FAIL] QA-H-03: runId == 0L check
+
+9 code-bug wiring guard(s) fired.
