@@ -102,6 +102,111 @@ internal object ScreenshotFixtures {
         ServerSection(group = sampleGroup(), servers = sampleNodes()),
     )
 
+    /**
+     * Nodes-sort batch: a group AFTER a speed test, in scrambled input
+     * order — the screen's own sort must surface measured nodes first
+     * (86 / 450 / 1605 ascending), untested in the middle, failures at
+     * the bottom. The long-named untested node doubles as the F
+     * truncation check (one line, ellipsised, latency slot untouched).
+     * Stamps are the same fixed 2023 instant sampleNodes uses.
+     */
+    fun sortedAfterTestSections(): List<ServerSection> = listOf(
+        ServerSection(
+            group = sampleGroup(),
+            servers = listOf(
+                ServerNode(
+                    id = "slow-1", groupId = "sub-1", name = "🇺🇸 洛杉矶 03",
+                    code = "slow-1", subscription = "sub-1", region = "US",
+                    latencyMs = 1605, protocol = "Shadowsocks", security = "aes-256-gcm",
+                    transport = "tcp", description = "", address = "slow-1.example.com",
+                    port = "443", flow = "", stable = true, favorite = false,
+                    rawUri = "", latencyTestedAtMs = 1_700_000_000_000L,
+                ),
+                ServerNode(
+                    id = "fail-1", groupId = "sub-1", name = "🇹🇼 台湾 02",
+                    code = "fail-1", subscription = "sub-1", region = "TW",
+                    latencyMs = 0, protocol = "Trojan", security = "tls",
+                    transport = "tcp", description = "", address = "fail-1.example.com",
+                    port = "443", flow = "", stable = false, favorite = false,
+                    rawUri = "", latencyTestedAtMs = 1_700_000_000_000L,
+                    latencyError = "连接超时",
+                ),
+                ServerNode(
+                    id = "fast-1", groupId = "sub-1", name = "🇯🇵 东京 极速 01",
+                    code = "fast-1", subscription = "sub-1", region = "JP",
+                    latencyMs = 86, protocol = "VLESS", security = "reality",
+                    transport = "tcp", description = "", address = "fast-1.example.com",
+                    port = "443", flow = "", stable = true, favorite = false,
+                    rawUri = "", latencyTestedAtMs = 1_700_000_000_000L,
+                    downloadBps = 40_000_000L,
+                ),
+                ServerNode(
+                    id = "long-1", groupId = "sub-1", name = "[www.v2nodes.com] ss-香港-长名称节点-截断核对-0123456789abcdef",
+                    code = "long-1", subscription = "sub-1", region = "HK",
+                    latencyMs = 0, protocol = "Shadowsocks", security = "chacha20-ietf-poly1305",
+                    transport = "tcp", description = "", address = "long-1.example.com",
+                    port = "443", flow = "", stable = false, favorite = false,
+                    rawUri = "",
+                ),
+                ServerNode(
+                    id = "mid-1", groupId = "sub-1", name = "🇸🇬 新加坡 01",
+                    code = "mid-1", subscription = "sub-1", region = "SG",
+                    latencyMs = 450, protocol = "VLESS", security = "tls",
+                    transport = "ws", description = "", address = "mid-1.example.com",
+                    port = "443", flow = "", stable = true, favorite = false,
+                    rawUri = "", latencyTestedAtMs = 1_700_000_000_000L,
+                ),
+                ServerNode(
+                    id = "fail-2", groupId = "sub-1", name = "🇮🇹 意大利 01",
+                    code = "fail-2", subscription = "sub-1", region = "IT",
+                    latencyMs = 0, protocol = "Shadowsocks", security = "aes-128-gcm",
+                    transport = "tcp", description = "", address = "fail-2.example.com",
+                    port = "443", flow = "", stable = false, favorite = false,
+                    rawUri = "", latencyTestedAtMs = 1_700_000_000_000L,
+                    latencyError = "连接超时",
+                ),
+            ),
+        ),
+    )
+
+    /**
+     * C fixture: twelve nodes whose sorted order puts the SELECTED
+     * node — a timed-out failure — at the very bottom, far off-screen.
+     * The golden shows the viewport still at the top (best node
+     * first): selecting the bottom node must not drag the view down.
+     */
+    fun selectBottomSections(): List<ServerSection> {
+        val measured = (1..9).map { i ->
+            ServerNode(
+                id = "ok-$i", groupId = "sub-1", name = "🇯🇵 东京 0$i",
+                code = "ok-$i", subscription = "sub-1", region = "JP",
+                latencyMs = 100 + i * 37, protocol = "VLESS", security = "tls",
+                transport = "tcp", description = "", address = "ok-$i.example.com",
+                port = "443", flow = "", stable = true, favorite = false,
+                rawUri = "", latencyTestedAtMs = 1_700_000_000_000L,
+            )
+        }
+        val waiting = ServerNode(
+            id = "wait-1", groupId = "sub-1", name = "🇰🇷 首尔 01",
+            code = "wait-1", subscription = "sub-1", region = "KR",
+            latencyMs = 0, protocol = "Trojan", security = "tls",
+            transport = "tcp", description = "", address = "wait-1.example.com",
+            port = "443", flow = "", stable = false, favorite = false, rawUri = "",
+        )
+        val bottom = ServerNode(
+            id = "tw-timeout", groupId = "sub-1", name = "🇹🇼 台湾 TWN 2",
+            code = "tw-timeout", subscription = "sub-1", region = "TW",
+            latencyMs = 0, protocol = "Trojan", security = "tls",
+            transport = "tcp", description = "", address = "tw.example.com",
+            port = "443", flow = "", stable = false, favorite = false,
+            rawUri = "", latencyTestedAtMs = 1_700_000_000_000L,
+            latencyError = "连接超时",
+        )
+        // Input order scrambled on purpose: the sort, not the input,
+        // decides that tw-timeout sits last.
+        return listOf(ServerSection(group = sampleGroup(), servers = listOf(bottom, waiting) + measured.reversed()))
+    }
+
     /** Manual (Local-group) nodes, for the Settings → 手动节点 screen. */
     fun sampleLocalNodes(): List<ServerNode> =
         sampleNodes().map { it.copy(groupId = ImportParser.LOCAL_GROUP_ID, subscription = "Local") }

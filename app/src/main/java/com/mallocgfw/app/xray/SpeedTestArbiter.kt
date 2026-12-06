@@ -264,10 +264,17 @@ object SpeedTestArbiter {
     fun bindRuntimeStore(context: android.content.Context) {
         val app = context.applicationContext ?: context
         boundContext = app
-        gate.onInFlightChanged = { inFlight ->
-            boundContext?.let { VpnRuntimeStore.setSpeedTestInFlight(it, inFlight = inFlight, persist = false) }
+        // G (2026-12-06): the home card's "测速中" means the SERVICE's
+        // own connected-node speed measurement — not "some lease exists".
+        // The old mirror copied any-busy, so a nodes-page batch latency
+        // run (which holds a UI lease for its whole duration) pinned the
+        // home up/down cards on "测速中 · 正在刷新" for minutes. Mirror
+        // only a SERVICE_SPEED lease now.
+        gate.onInFlightChanged = {
+            val serviceSpeed = gate.currentLease()?.kind == ArbiterKind.SERVICE_SPEED
+            boundContext?.let { VpnRuntimeStore.setSpeedTestInFlight(it, inFlight = serviceSpeed, persist = false) }
         }
         // Re-assert the current value in case a lease predates the binding.
-        VpnRuntimeStore.setSpeedTestInFlight(app, inFlight = gate.isBusy(), persist = false)
+        VpnRuntimeStore.setSpeedTestInFlight(app, inFlight = gate.currentLease()?.kind == ArbiterKind.SERVICE_SPEED, persist = false)
     }
 }

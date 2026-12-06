@@ -49,6 +49,15 @@ object FirstTestAutoConnect {
         usable: (ServerNode) -> Boolean,
         nowMs: Long,
         freshMs: Long,
+        /**
+         * D (2026-12-06): when given, ONLY nodes measured successfully in
+         * THIS run are candidates. Without it, pickBeforeConnect roams the
+         * whole saved list inside the (16 h) freshness window — a node in
+         * another group with an hours-old good result could outrank this
+         * run's real best and get connected as if it had won this run.
+         * Null keeps the legacy aperture for non-run callers.
+         */
+        runMeasuredIds: Set<String>? = null,
     ): ServerNode? {
         // Never preempt: a connection exists, is forming, or is going
         // down — the run's results still inform it (the failover hook
@@ -57,9 +66,14 @@ object FirstTestAutoConnect {
         if (runCancelled) return null
         if (batchLevelFailure) return null
         if (realSuccessCount <= 0) return null
+        val candidates = if (runMeasuredIds != null) {
+            servers.filter { it.id in runMeasuredIds }
+        } else {
+            servers
+        }
         val pick = AutoSelectEngine.pickBeforeConnect(
             selected = selected,
-            servers = servers,
+            servers = candidates,
             settings = settings,
             usable = usable,
             nowMs = nowMs,
@@ -70,8 +84,9 @@ object FirstTestAutoConnect {
         // node". Keeping it is only a connection worth making when
         // this run just proved it works: a fresh, real success on the
         // selected node itself, and the node must be runnable at all.
+        if (runMeasuredIds != null && selected?.id !in runMeasuredIds) return null
         if (selected == null || selected.hiddenUnsupported || !usable(selected)) return null
-        if (selected.latencyMs <= 0) return null
+        if (selected.latencyMs <= 0 || selected.latencyError != null) return null
         val age = measurementAgeMs(selected.latencyTestedAtMs, nowMs) ?: return null
         return if (age <= freshMs) selected else null
     }

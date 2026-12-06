@@ -81,6 +81,66 @@ class NodesScreenshotTest {
     }
 
     /**
+     * Nodes-sort batch, state 1: after a test run the grid is in full
+     * display order (measured ascending on top, untested in the
+     * middle, timeouts at the bottom), the E progress line shows the
+     * finished tally, and the cards are the F compact height — the
+     * long-named untested card truncates on one line.
+     */
+    @Test
+    fun nodesSortedAfterTest_light() {
+        paparazzi.snapshot("nodes_sorted_after_test_light") {
+            ScreenshotTheme(light = true) {
+                ServersScreen(
+                    padding = ScreenshotFixtures.noPadding,
+                    sections = ScreenshotFixtures.sortedAfterTestSections(),
+                    currentGroupId = "sub-1",
+                    onSelectGroup = {},
+                    selectedServerId = "fast-1",
+                    onSelectServer = {},
+                    onOpenServerDetail = {},
+                    latencyTestingIds = emptySet(),
+                    onTestLatency = {},
+                    onTestGroupLatency = { _ -> },
+                    downloadGroupId = null,
+                    speedTestSizeMb = 5,
+                    onTestGroupDownload = { _, _ -> },
+                    latencyProgress = LatencyRunProgressUi(tested = 5, total = 6, elapsedSeconds = 9L, finished = true),
+                )
+            }
+        }
+    }
+
+    /**
+     * Nodes-sort batch, state 2 (C): the selected node is the
+     * timed-out one sorted to the very bottom of a 12-node group.
+     * The shot is the viewport at rest at the TOP of the list —
+     * selecting that bottom node does not pull the view after it.
+     */
+    @Test
+    fun nodesSelectBottomTimeout_light() {
+        paparazzi.snapshot("nodes_select_bottom_timeout_light") {
+            ScreenshotTheme(light = true) {
+                ServersScreen(
+                    padding = ScreenshotFixtures.noPadding,
+                    sections = ScreenshotFixtures.selectBottomSections(),
+                    currentGroupId = "sub-1",
+                    onSelectGroup = {},
+                    selectedServerId = "tw-timeout",
+                    onSelectServer = {},
+                    onOpenServerDetail = {},
+                    latencyTestingIds = emptySet(),
+                    onTestLatency = {},
+                    onTestGroupLatency = { _ -> },
+                    downloadGroupId = null,
+                    speedTestSizeMb = 5,
+                    onTestGroupDownload = { _, _ -> },
+                )
+            }
+        }
+    }
+
+    /**
      * E7: no sections at all — the "暂无节点" card, not a blank page.
      * Light + dark.
      */

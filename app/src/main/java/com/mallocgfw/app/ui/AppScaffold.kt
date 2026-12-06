@@ -625,8 +625,9 @@ internal fun ServerCard(
     // counts as stale: its age is unknown, so it must not read as fresh.
     // A stamp dated in the future counts as stale too (B-F4).
     val isStaleLatency = server.latencyMs > 0 &&
+        (server.latencyError != null ||
         (measurementAgeMs(server.latencyTestedAtMs, System.currentTimeMillis())
-            ?.let { it > NodeLatencyStaleAfterMs } ?: true)
+            ?.let { it > NodeLatencyStaleAfterMs } ?: true))
     Row(
         modifier = Modifier
             .fillMaxWidth()

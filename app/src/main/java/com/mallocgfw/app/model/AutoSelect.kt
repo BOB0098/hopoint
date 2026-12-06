@@ -466,7 +466,7 @@ object AutoSelectEngine {
         val cachedResults = mutableMapOf<String, Int?>()
         pool.filter { it.latencyMs > 0 && it.stable && measurementAgeMs(it.latencyTestedAtMs, nowMs)?.let { age -> age <= freshMs } == true }
             .forEach { cachedResults[it.id] = it.latencyMs }
-        if (selected != null && selected.latencyMs <= 0 &&
+        if (selected != null && (selected.latencyMs <= 0 || selected.latencyError != null) &&
             measurementAgeMs(selected.latencyTestedAtMs, nowMs)?.let { age -> age <= freshMs } == true
         ) {
             cachedResults[selected.id] = null

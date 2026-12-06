@@ -5,14 +5,19 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 /**
- * F5 (middle route): the nodes page re-sorts *while* a group latency run
- * is still landing results — a node measured mid-run floats to the front
- * on the next published batch, with no user action. These tests pin the
- * comparator contract of [sortSectionNodes] that the streaming behaviour
- * rests on: fresh-tested first (latency ascending, download descending,
- * name), stale-tested next, never-tested after that in input order, this
- * round's failures last in input order, and the Hiddify pin holding only
- * the tapped node while everything else re-sorts around it.
+ * Nodes-sort fix batch (2026-12-06): the display order is the user's
+ * rule — measured-and-working first by latency ascending across the
+ * whole list, not-yet-measured (never tested or still in flight) in
+ * the middle in input order, failed last in input order.
+ *
+ * The first test is the field screenshot as data: nodes measured this
+ * run (836/869/1240/1605) interleaved with in-flight nodes carrying a
+ * previous run's results. The OLD comparator (fresh/stale split over a
+ * 16 h window, in-flight set never passed in) reproduced the
+ * screenshot's disorder exactly when fed this input (verified on the
+ * pre-fix code: output 836,869,1000(…),1240,1300(…),…,1605). The new
+ * comparator must put every measured node on top, ascending, with no
+ * in-flight node interleaved.
  */
 class SectionNodeSortTest {
 
@@ -22,85 +27,69 @@ class SectionNodeSortTest {
         latency: Int = 0,
         testedAt: Long = 0L,
         downloadBps: Long = 0L,
+        error: String? = null,
     ) = ServerNode(
         id = id, groupId = "g", name = name, code = id, subscription = "s", region = "",
         latencyMs = latency, protocol = "VLESS", security = "tls", transport = "tcp",
         description = "", address = "$id.example.com", port = "443", flow = "",
-        stable = latency > 0, favorite = false, rawUri = "",
-        latencyTestedAtMs = testedAt, downloadBps = downloadBps,
+        stable = latency > 0 && error == null, favorite = false, rawUri = "",
+        latencyTestedAtMs = testedAt, downloadBps = downloadBps, latencyError = error,
     )
 
     private fun ids(nodes: List<ServerNode>): List<String> = nodes.map { it.id }
 
     private fun sort(
         nodes: List<ServerNode>,
-        pinnedNodeId: String? = null,
-        pinnedIndex: Int? = null,
-    ): List<ServerNode> = sortSectionNodes(
-        nodes = nodes,
-        pinnedNodeId = pinnedNodeId,
-        pinnedIndex = pinnedIndex,
-        nowMs = NOW,
-        freshMs = FRESH_MS,
-    )
+        testingIds: Set<String> = emptySet(),
+    ): List<ServerNode> = sortSectionNodes(nodes = nodes, testingIds = testingIds)
 
-    // ① Streaming rise: a node that was never tested gets a fresh low
-    // latency mid-run and immediately outranks both the stale result and
-    // the still-untested nodes — this is the "good nodes surface while
-    // the test is still running" property, at the comparator level.
+    // ① The field screenshot, as data: measured nodes float on top in
+    // ascending order; in-flight nodes (old results on file) wait in the
+    // middle in input order — their stored latency buys them nothing.
     @Test
-    fun midRunFreshResultFloatsAboveStaleAndUntested() {
-        val stale = node("stale", latency = 80, testedAt = NOW - FRESH_MS - 1_000L)
-        val waitingA = node("waiting-a")
-        val waitingB = node("waiting-b")
-        // Before B's result lands: stale first, untested in input order.
-        assertEquals(
-            listOf("stale", "waiting-a", "waiting-b"),
-            ids(sort(listOf(stale, waitingA, waitingB))),
+    fun screenshotInputSortsMeasuredFirstWithNoInterleaving() {
+        val now = 10_000_000L
+        val hourAgo = now - 3_600_000L
+        val measured = listOf(
+            node("m836", latency = 836, testedAt = now),
+            node("m869", latency = 869, testedAt = now),
+            node("m1240", latency = 1240, testedAt = now),
+            node("m1605", latency = 1605, testedAt = now),
         )
-        // B's fresh 50 ms lands (a later flushBatch / warm cycle): B jumps
-        // the whole list even though the stale node measured lower (80 ms
-        // is old, so it ranks below any fresh result).
-        val measuredB = waitingB.copy(latencyMs = 50, latencyTestedAtMs = NOW, stable = true)
-        assertEquals(
-            listOf("waiting-b", "stale", "waiting-a"),
-            ids(sort(listOf(stale, waitingA, measuredB))),
+        val inFlight = listOf(
+            node("f1000", latency = 1000, testedAt = hourAgo),
+            node("f1300", latency = 1300, testedAt = hourAgo),
+            node("f1400", latency = 1400, testedAt = hourAgo),
+            node("f1450", latency = 1450, testedAt = hourAgo),
+            node("f1500", latency = 1500, testedAt = hourAgo),
+            node("f1580", latency = 1580, testedAt = hourAgo),
         )
-    }
-
-    // ② Inside the fresh layer the order is strictly latency ascending.
-    @Test
-    fun freshLayerIsStrictlyLatencyAscending() {
-        val slow = node("slow", latency = 900, testedAt = NOW)
-        val mid = node("mid", latency = 300, testedAt = NOW)
-        val fast = node("fast", latency = 45, testedAt = NOW)
+        val input = listOf(
+            measured[0], inFlight[0], measured[1], measured[2],
+            inFlight[1], inFlight[2], inFlight[3], inFlight[4], measured[3], inFlight[5],
+        )
         assertEquals(
-            listOf("fast", "mid", "slow"),
-            ids(sort(listOf(slow, mid, fast))),
+            listOf("m836", "m869", "m1240", "m1605", "f1000", "f1300", "f1400", "f1450", "f1500", "f1580"),
+            ids(sort(input, testingIds = inFlight.map { it.id }.toSet())),
         )
     }
 
-    // ③ A stale (measured, but older than the fresh window) node ranks
-    // below every fresh one and above every never-tested one.
+    // ② No fresh/stale split inside the measured tier (the B4 layering
+    // is retired by the user's rule): an old 30 ms outranks a fresh
+    // 800 ms — both are real measurements, latency decides.
     @Test
-    fun staleTestedRanksBetweenFreshAndUntested() {
+    fun measuredTierIsPureLatencyAscendingAcrossAges() {
         val fresh = node("fresh", latency = 800, testedAt = NOW)
-        val stale = node("stale", latency = 30, testedAt = NOW - FRESH_MS - 1L)
-        val untested = node("untested")
-        assertEquals(
-            listOf("fresh", "stale", "untested"),
-            ids(sort(listOf(untested, stale, fresh))),
-        )
+        val old = node("old", latency = 30, testedAt = NOW - 3L * 24 * 3600_000L)
+        assertEquals(listOf("old", "fresh"), ids(sort(listOf(fresh, old))))
     }
 
-    // ④ A node that failed this round (tested stamp set, no latency)
-    // sinks to the very bottom — below never-tested nodes — and failed
-    // nodes keep their input order among themselves.
+    // ③ Failed nodes sink below never-tested ones, input order kept.
     @Test
     fun failedNodesSinkBelowUntestedKeepingInputOrder() {
-        val failedB = node("failed-b", latency = 0, testedAt = NOW)
+        val failedB = node("failed-b", latency = 0, testedAt = NOW, error = "超时")
         val untested = node("untested")
-        val failedA = node("failed-a", latency = 0, testedAt = NOW)
+        val failedA = node("failed-a", latency = 0, testedAt = NOW, error = "超时")
         val fresh = node("fresh", latency = 120, testedAt = NOW)
         assertEquals(
             listOf("fresh", "untested", "failed-b", "failed-a"),
@@ -108,52 +97,54 @@ class SectionNodeSortTest {
         )
     }
 
-    // ⑤ Never-tested nodes keep their input (subscription) order: the
-    // comparator returns 0 inside the tail and the sort is stable. Names
-    // are deliberately reverse-alphabetical so a hidden name tie-break
-    // would fail this test.
+    // ④ Never-tested and in-flight nodes keep input order in the middle
+    // tier (names reverse-alphabetical: a hidden name tie-break fails).
     @Test
-    fun untestedNodesKeepInputOrder() {
+    fun middleTierKeepsInputOrder() {
         val zulu = node("zulu", name = "Zulu")
-        val mike = node("mike", name = "Mike")
+        val mike = node("mike", name = "Mike", latency = 90, testedAt = NOW - 1000L)
         val alfa = node("alfa", name = "Alfa")
         assertEquals(
             listOf("zulu", "mike", "alfa"),
-            ids(sort(listOf(zulu, mike, alfa))),
+            ids(sort(listOf(zulu, mike, alfa), testingIds = setOf("mike"))),
         )
     }
 
-    // ⑥ The pin holds only the tapped node at its recorded index; the
-    // rest re-sort freely around it — a fresh fast node still floats to
-    // the front, ahead of the pinned node.
+    // ⑤ A failed node being re-tested leaves the bottom tier while its
+    // new verdict is outstanding.
     @Test
-    fun pinHoldsOnlyPinnedNodeWhileOthersResortAroundIt() {
-        val pinned = node("pinned")
-        val waitingA = node("waiting-a")
-        val waitingB = node("waiting-b")
-        val fast = node("fast", latency = 25, testedAt = NOW)
-        val sorted = sort(
-            nodes = listOf(waitingA, waitingB, pinned, fast),
-            pinnedNodeId = "pinned",
-            pinnedIndex = 2,
+    fun failedNodeBeingRetestedRisesToMiddle() {
+        val failed = node("failed", latency = 0, testedAt = NOW, error = "超时")
+        val untested = node("untested")
+        val fresh = node("fresh", latency = 100, testedAt = NOW)
+        assertEquals(
+            listOf("fresh", "failed", "untested"),
+            ids(sort(listOf(failed, untested, fresh), testingIds = setOf("failed"))),
         )
-        assertEquals(listOf("fast", "waiting-a", "pinned", "waiting-b"), ids(sorted))
-        assertEquals(2, sorted.indexOfFirst { it.id == "pinned" })
     }
 
-    // ⑦ Equal latency inside the tested layers: the faster download wins.
+    // ⑥ G interplay: a node whose last attempt failed keeps its last
+    // good value on the card, but for ORDER it counts as failed and
+    // sinks — the preserved value buys no front seat.
+    @Test
+    fun preservedValueWithFreshFailureSinks() {
+        val preserved = node("preserved", latency = 60, testedAt = NOW, error = "超时")
+        val untested = node("untested")
+        val fresh = node("fresh", latency = 900, testedAt = NOW)
+        val out = sort(listOf(preserved, untested, fresh))
+        assertEquals(listOf("fresh", "untested", "preserved"), ids(out))
+        assertEquals(60, out.last().latencyMs)
+    }
+
+    // ⑦ Equal latency inside the measured tier: faster download wins.
     @Test
     fun equalLatencyFasterDownloadWins() {
         val thin = node("thin", latency = 200, testedAt = NOW, downloadBps = 1_000_000L)
         val fat = node("fat", latency = 200, testedAt = NOW, downloadBps = 9_000_000L)
-        assertEquals(
-            listOf("fat", "thin"),
-            ids(sort(listOf(thin, fat))),
-        )
+        assertEquals(listOf("fat", "thin"), ids(sort(listOf(thin, fat))))
     }
 
     private companion object {
         const val NOW = 10_000_000L
-        const val FRESH_MS = 60_000L
     }
 }
