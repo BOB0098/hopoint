@@ -121,6 +121,7 @@ import com.mallocgfw.app.ui.theme.TextSecondary
 import com.mallocgfw.app.xray.AutoSelectRunner
 import com.mallocgfw.app.xray.NodeLatencyTester
 import com.mallocgfw.app.xray.VpnRuntimeSnapshot
+import com.mallocgfw.app.xray.CoreFailure
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -327,7 +328,13 @@ internal fun HomeScreen(
                     // failure's user-facing reason, written by the service
                     // into VpnRuntimeStore) is home page state — rendered
                     // in the status area below, never a Snackbar.
-                    statusMessage = vpnSnapshot.message,
+                    // Failure-text fix (1.0.3 real-device feedback): the
+                    // snapshot message is never rendered verbatim — it
+                    // goes through CoreFailure.displayMessage with the
+                    // snapshot's failureCategory, so a raw core string
+                    // (e.g. the REALITY rejection in English) can only
+                    // ever appear as its Chinese mapped summary.
+                    statusMessage = CoreFailure.displayMessage(vpnSnapshot.failureCategory, vpnSnapshot.message),
                     connectedAtMs = vpnSnapshot.connectedAtMs,
                     currentServer = currentServer,
                     latencyTesting = latencyTesting,
@@ -1470,11 +1477,11 @@ internal fun ServersScreen(
      * "暂无结果" on the card instead of the pre-test bolt). */
     latencyProvisionalIds: Set<String> = emptySet(),
     onTestLatency: (String) -> Unit,
-    /** S8: the Boolean is forceRetest — the Settings "重测已测节点" default. */
-    onTestGroupLatency: (List<String>, Boolean) -> Unit,
+    /** 问题四: a manual group latency run always tests the full list. */
+    onTestGroupLatency: (List<String>) -> Unit,
     downloadGroupId: String?,
     speedTestSizeMb: Int,
-    onTestGroupDownload: (groupId: String, nodeIds: List<String>, forceRetest: Boolean) -> Unit,
+    onTestGroupDownload: (groupId: String, nodeIds: List<String>) -> Unit,
     /** True until the first warmServerSections() lands (MallocGfwApp). */
     serversLoading: Boolean = false,
     /**
@@ -1485,7 +1492,6 @@ internal fun ServersScreen(
      * defaults, keeping the screenshot tests compiling.
      */
     speedTestScope: com.mallocgfw.app.model.SpeedTestScope = com.mallocgfw.app.model.SpeedTestScope.Top10,
-    speedTestForceRetest: Boolean = false,
     /**
      * Top-bar action triggers, hoisted to MallocGfwApp (user feedback
      * 2026-12-04): the top bar is rendered by the scaffold, outside
@@ -1607,9 +1613,9 @@ internal fun ServersScreen(
     // onTestGroupLatency runs the batch probe. beginLatencyTest skips
     // nodes already in flight, so a tap during a run is a no-op; the
     // guard is the same one the dialog relies on, not a second copy.
-    // S8: nodes tested within 15 minutes are skipped inside
-    // testGroupLatency itself — no guard is needed here, and results
-    // land straight on the cards (no results panel anymore).
+    // 问题四: testGroupLatency tests every node in the list — no
+    // freshness guard is needed here, and results land straight on
+    // the cards (no results panel anymore).
     // B1 (FlClash delayTestPageGroup reads groupsProvider, never the
     // hide-filtered visibleGroupsState): the input is the current
     // group's FULL list, not the display-filtered `visible` — otherwise
@@ -1618,23 +1624,19 @@ internal fun ServersScreen(
     LaunchedEffect(oneTapLatencyNonce) {
         val allIds = currentSection?.servers.orEmpty().map { it.id }
         if (oneTapLatencyNonce > 0 && allIds.isNotEmpty()) {
-            // The retest switch is a persisted Settings default now
-            // (2026-12-05), shared by the group latency and download
-            // runs — off by default, so a repeat tap skips nodes tested
-            // in the last 15 minutes instead of re-running the group.
-            onTestGroupLatency(allIds, speedTestForceRetest)
+            // 问题四 (2026-12-06): a tap tests the whole group, every
+            // time — no retest switch, no 15-minute skip.
+            onTestGroupLatency(allIds)
         }
     }
     // Direct download run (2026-12-05): the top-bar download button no
     // longer opens the adjustment dialog — that page moved to Settings.
     // A tap runs the current group at once with the persisted defaults
-    // (scope + size + retest switch): out of the box the fastest 10 at
-    // 5 MB, skipping nodes download-tested in the last 15 minutes, so a
-    // repeat tap after a full run never re-tests the whole group.
-    // Selection is the pure [selectSpeedTestScope]; the engine
-    // (testGroupDownload) partitions recently-tested / unsupported
-    // nodes itself and reports when nothing will run, exactly as it
-    // did for the dialog's Start.
+    // (scope + size): out of the box the fastest 10 at 5 MB. 问题四
+    // (2026-12-06): every node the scope selects actually runs — the
+    // engine no longer partitions out recently-tested nodes; it only
+    // filters unsupported ones and reports when nothing will run,
+    // exactly as it did for the dialog's Start.
     LaunchedEffect(downloadTestNonce) {
         if (downloadTestNonce > 0) {
             val section = currentSection
@@ -1645,7 +1647,7 @@ internal fun ServersScreen(
                 System.currentTimeMillis(),
             )
             if (section != null && chosen.isNotEmpty()) {
-                onTestGroupDownload(section.group.id, chosen.map { it.id }, speedTestForceRetest)
+                onTestGroupDownload(section.group.id, chosen.map { it.id })
             }
         }
     }

@@ -39,7 +39,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,7 +47,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.Icon
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Surface
@@ -85,7 +83,6 @@ import androidx.core.content.ContextCompat
 import com.mallocgfw.app.MainActivity
 import com.mallocgfw.app.R
 import com.mallocgfw.app.model.AppScreen
-import com.mallocgfw.app.model.measurementAgeMs
 import com.mallocgfw.app.model.AppDnsMode
 import com.mallocgfw.app.model.CustomConfig
 import com.mallocgfw.app.model.AppGeoRoutingRegion
@@ -145,6 +142,7 @@ import com.mallocgfw.app.xray.GeoDataManager
 import com.mallocgfw.app.xray.GeoDataSnapshot
 import com.mallocgfw.app.xray.GeoDataStatus
 import com.mallocgfw.app.xray.NodeLatencyTester
+import com.mallocgfw.app.xray.LatencyBatchRun
 import com.mallocgfw.app.xray.NodeMonitor
 import com.mallocgfw.app.xray.ArbiterKind
 import com.mallocgfw.app.xray.NodeSpeedTester
@@ -1652,8 +1650,8 @@ fun MallocGfwApp(
 
     /**
      * Fetches a subscription again, from Subscriptions or a group's menu on the
-     * node list. The result shows in Subscriptions' message, and as a toast
-     * when started anywhere else (where that message isn't seen).
+     * node list. The result shows in Subscriptions' message area
+     * (subscriptionMessage page state); there is no floating notice.
      */
     /**
      * Refreshes one subscription. [onResult] is the batch hook for
@@ -1671,7 +1669,6 @@ fun MallocGfwApp(
             // the "失败 N 项" banner never opens a stale list. Batch items
             // pass onResult and never clear it; the batch finalize owns it.
             if (onResult == null) refreshFailures = emptyList()
-            if (!fromSubscriptions) showAppSnackbar(message)
         }
             val index = subscriptions.indexOfFirst { it.id == subscriptionId }
             if (index < 0 || subscriptionRefreshInFlight[subscriptionId] == true) return
@@ -2445,10 +2442,9 @@ fun MallocGfwApp(
 
             ConnectionStatus.Connected -> {
                 if (VpnServiceController.manualDisconnectBlocked()) {
-                    // The home screen shows no runtime message: say it where it's seen.
+                    // Page state only: the reason stays in runtimeMessage.
                     val message = VpnServiceController.lockdownDisconnectMessage()
                     runtimeMessage = message
-                    showAppSnackbar(message)
                     return
                 }
                 scope.launch {
@@ -2535,7 +2531,6 @@ fun MallocGfwApp(
         }
         if (!NodeSpeedTester.supports(context, server)) {
             runtimeMessage = NodeSpeedTester.unsupportedMessage()
-            showAppSnackbar(NodeSpeedTester.unsupportedMessage())
             return false
         }
         downloadTestInFlight[nodeId] = true
@@ -2580,7 +2575,7 @@ fun MallocGfwApp(
         singleLatencyJobs[nodeId]?.cancel()
     }
 
-    fun testGroupDownload(groupId: String, nodeIds: List<String>, forceRetest: Boolean = false) {
+    fun testGroupDownload(groupId: String, nodeIds: List<String>) {
         // B3: mirror of the latency guard above — a latency batch holds
         // the same probe lock, and downloads queue behind it (up to 10 s
         // + 8 s header each), so refuse instead of silently timing out.
@@ -2593,48 +2588,29 @@ fun MallocGfwApp(
         // two would contend on the probe lock). See speedTestBlocker.
         when (speedTestBlocker(SpeedTestKind.GroupDownload, latencyTestInFlight.isNotEmpty(), downloadTestInFlight.isNotEmpty(), downloadGroupJob?.isActive == true)) {
             SpeedTestBlocker.Latency -> {
-                showAppSnackbar(tr("正在测延迟，请等它完成后再测下载。", "A latency test is running; wait for it to finish before testing downloads.", "Идёт проверка задержки; дождитесь её завершения, затем проверяйте загрузку."))
+                runtimeMessage = tr("正在测延迟，请等它完成后再测下载。", "A latency test is running; wait for it to finish before testing downloads.", "Идёт проверка задержки; дождитесь её завершения, затем проверяйте загрузку.")
                 return
             }
             SpeedTestBlocker.SingleDownload -> {
-                showAppSnackbar(tr("正在测单个节点的下载速度，请等它完成后再测分组。", "A single-node download test is running; wait for it to finish before testing a group.", "Идёт проверка загрузки одного узла; дождитесь её завершения, затем проверяйте группу."))
+                runtimeMessage = tr("正在测单个节点的下载速度，请等它完成后再测分组。", "A single-node download test is running; wait for it to finish before testing a group.", "Идёт проверка загрузки одного узла; дождитесь её завершения, затем проверяйте группу.")
                 return
             }
             SpeedTestBlocker.GroupDownload -> {
-                showAppSnackbar(tr("已经有分组在测速，请等它完成或先停止。", "Another group is being tested; wait or stop it first.", "Уже идёт проверка другой группы; дождитесь или остановите её."))
+                runtimeMessage = tr("已经有分组在测速，请等它完成或先停止。", "Another group is being tested; wait or stop it first.", "Уже идёт проверка другой группы; дождитесь или остановите её.")
                 return
             }
             else -> {}
         }
         val targets = nodeIds.mapNotNull { id -> servers.firstOrNull { it.id == id } }
-        // S8 (download parity with the latency path): nodes whose download
-        // was tested in the last 15 minutes are skipped by default — the
-        // Settings "重测已测节点" default runs them all anyway, and the
-        // estimate logic (computeDownloadEstimate) partitions the same
-        // way, so the settings readout and the real run agree. A download result stamps downloadTestedAtMs (see
-        // StateOps.setNodeDownload); latencyTestedAtMs is not consulted
-        // here — a node latency-tested 5 minutes ago but never
-        // download-tested still runs.
-        val nowMs = System.currentTimeMillis()
-        val (recentlyTested, candidates) = if (forceRetest) {
-            emptyList<ServerNode>() to targets
-        } else {
-            targets.partition { measurementAgeMs(it.downloadTestedAtMs, nowMs)?.let { age -> age < LATENCY_RECENT_SKIP_MS } == true }
-        }
-        val skippedRecentCount = recentlyTested.size
-        val supported = candidates.filter { NodeSpeedTester.supports(context, it) }
+        // 问题四 (2026-12-06): a manual download run tests every requested
+        // node too — the S8 15-minute download-freshness partition is
+        // gone, exactly like the latency path. Which nodes are requested
+        // is still the call site's scope selection (fastest N / all);
+        // only the freshness skip is removed. Unsupported nodes are
+        // still filtered below and reported in the summary.
+        val supported = targets.filter { NodeSpeedTester.supports(context, it) }
         if (supported.isEmpty()) {
-            // Nothing to run: either everything was recently tested (say
-            // so — a silent tap looks broken) or nothing is supported.
-            if (skippedRecentCount > 0) {
-                runtimeMessage = tr(
-                    "这 $skippedRecentCount 个节点 15 分钟内已测过下载，已跳过；要全部重测请在设置 → 通用 → 测速里打开“重测已测节点”。",
-                    "$skippedRecentCount nodes had their download tested in the last 15 minutes and were skipped; turn on “Retest tested nodes” in Settings → General → Speed test to retest them all.",
-                    "Эти узлы ($skippedRecentCount) уже проверялись на загрузку за последние 15 минут и пропущены; чтобы проверить все заново, включите «Перепроверить проверенные» в Настройки → Общие → Проверка скорости.",
-                )
-            } else {
-                showAppSnackbar(NodeSpeedTester.unsupportedMessage())
-            }
+            runtimeMessage = NodeSpeedTester.unsupportedMessage()
             return
         }
         downloadGroupId = groupId
@@ -2673,12 +2649,10 @@ fun MallocGfwApp(
                         warmServerSections()
                     }
                 }
-                // `skipped` counts only the unsupported ones among the
-                // candidates — the recently-tested ones were partitioned
-                // out above and are reported separately, like the
-                // latency path does, so a run that tested nothing can
-                // never hide behind "下载测速完成：0 个".
-                val skipped = candidates.size - supported.size
+                // `skipped` counts the unsupported ones among the
+                // targets, so a run that tested nothing can never hide
+                // behind "下载测速完成：0 个".
+                val skipped = targets.size - supported.size
                 val best = fastest
                 val message = buildString {
                     append(
@@ -2690,10 +2664,8 @@ fun MallocGfwApp(
                     )
                     if (best != null) append(tr("，最快 ${best.first.name}（${formatRate(best.second)}）", "; fastest ${best.first.name} (${formatRate(best.second)})", "; быстрее всех ${best.first.name} (${formatRate(best.second)})"))
                     if (skipped > 0) append(tr("，跳过 $skipped 个不支持的节点", "; $skipped unsupported skipped", "; пропущено неподдерживаемых: $skipped"))
-                    if (skippedRecentCount > 0) append(tr("，另跳过 $skippedRecentCount 个（15 分钟内已测过下载）", "; skipped $skippedRecentCount more (download-tested in the last 15 min)", "; пропущено ещё $skippedRecentCount (загрузка проверялась за последние 15 мин)"))
                 }
                 runtimeMessage = message
-                showAppSnackbar(message)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 // B2: stopping is a user action, not a failure — say how
                 // far it got. The finally below still clears the run
@@ -2704,7 +2676,6 @@ fun MallocGfwApp(
                     tr("下载测速已停止：已测 $tested 个。", "Download test stopped: $tested nodes tested.", "Проверка загрузки остановлена: проверено $tested.")
                 }
                 runtimeMessage = message
-                showAppSnackbar(message)
                 throw e
             } finally {
                 downloadLeaseHolder.cancel()
@@ -2734,7 +2705,7 @@ fun MallocGfwApp(
         val current = appSettings.autoSelect
         if (current.enabled) {
             updateAutoSelect(current.copy(enabled = false))
-            showAppSnackbar(tr("已关闭自动选择节点", "Auto-select is off", "Автовыбор выключен"))
+            runtimeMessage = tr("已关闭自动选择节点", "Auto-select is off", "Автовыбор выключен")
             return
         }
         val inUse = servers.firstOrNull { it.id == (vpnSnapshot.activeServerId ?: selectedServerId) }
@@ -2743,10 +2714,9 @@ fun MallocGfwApp(
         // Turning it back on starts fresh: any manual pause is cleared.
         updateAutoSelect(AutoSelectRunner.withLockedRegion(reset.copy(enabled = true, manualPaused = false), inUse))
         val connected = connectionStatus == ConnectionStatus.Connected
-        showAppSnackbar(
+        runtimeMessage =
             if (connected) tr("已开启自动选择节点，正在检测…", "Auto-select is on; checking…", "Автовыбор включён; проверка…")
-            else tr("已开启自动选择节点，连接 VPN 后开始工作", "Auto-select is on; it works once the VPN is connected", "Автовыбор включён; заработает после подключения VPN"),
-        )
+            else tr("已开启自动选择节点，连接 VPN 后开始工作", "Auto-select is on; it works once the VPN is connected", "Автовыбор включён; заработает после подключения VPN")
     }
 
     fun autoSelectCheckNow() {
@@ -2844,7 +2814,7 @@ fun MallocGfwApp(
         if (nodeId == (vpnSnapshot.activeServerId ?: selectedServerId)) return
         if (appSettings.autoSelect.manualPaused) return
         updateAutoSelect(appSettings.autoSelect.copy(manualPaused = true))
-        showAppSnackbar(tr("已手动选节点，自动切最优已暂停；节点失效时仍会自动切换", "Manual node picked — switching to the best is paused; it still switches if this node fails", "Узел выбран вручную — переход на лучший приостановлен; при сбое переключение продолжится"))
+        runtimeMessage = tr("已手动选节点，自动切最优已暂停；节点失效时仍会自动切换", "Manual node picked — switching to the best is paused; it still switches if this node fails", "Узел выбран вручную — переход на лучший приостановлен; при сбое переключение продолжится")
     }
 
     /**
@@ -2869,6 +2839,7 @@ fun MallocGfwApp(
         allowTemporaryCore: Boolean,
         announce: Boolean,
         timeoutSecondsOverride: Int? = null,
+        batchMode: Boolean = false,
         report: ((String, Int?, Throwable?, Long) -> Unit)? = null,
     ) {
         // B-F2 freshness: when this measurement started. The result is
@@ -2901,6 +2872,7 @@ fun MallocGfwApp(
                     appSettings.delayTestUrl,
                     timeoutSecondsOverride ?: appSettings.delayTestTimeoutSeconds,
                     onProvisional = { latencyProvisionalIds[nodeId] = true },
+                    batchMode = batchMode,
                 )
             }
                 .onSuccess { latency ->
@@ -3019,9 +2991,10 @@ fun MallocGfwApp(
      * behind each other in the probe process, and a UDP node whose probe
      * can't run must not start and stop the core once per node.
      *
-     * S8: nodes tested within [LATENCY_RECENT_SKIP_MS] are skipped by
-     * default, so tapping "测延迟" twice doesn't re-run all 332 nodes.
-     * [forceRetest] (the Settings "重测已测节点" default) runs them all anyway.
+     * 问题四 (2026-12-06): a manual tap tests ALL requested nodes —
+     * no 15-minute freshness skip and no retest switch (the S8 skip was
+     * removed: on a real device a tap tested one fresh node and silently
+     * skipped the rest). The target set is [manualLatencyTestTargets].
      * Pass-2 retries are part of the same run and are never re-filtered
      * (they were just stamped by pass 1 — filtering them would skip the
      * retry entirely). Single-node manual tests ([testServerLatency])
@@ -3043,7 +3016,7 @@ fun MallocGfwApp(
      * the set empty between passes), which keeps the pin and the bulk
      * results panel from firing early.
      */
-    fun testGroupLatency(nodeIds: List<String>, forceRetest: Boolean = false) {
+    fun testGroupLatency(nodeIds: List<String>) {
         // T2-1: a single download test is running — the group latency run
         // would contend with it on the probe lock. (A group download is
         // preempted instead — F-LOCKOUT — but a single download has no Job
@@ -3054,19 +3027,11 @@ fun MallocGfwApp(
             runtimeMessage = tr("正在测单个节点的下载速度，请等它完成或先停止。", "A single-node download test is running; wait for it to finish or stop it first.", "Идёт проверка загрузки одного узла; дождитесь её завершения или остановите её.")
             return
         }
-        // S8: partition out the recently tested first — they never reach
-        // beginLatencyTest, so they are not marked in flight either.
-        val nowMs = System.currentTimeMillis()
-        val (recentlyTested, candidates) = if (forceRetest) {
-            emptyList<String>() to nodeIds
-        } else {
-            nodeIds.partition { id ->
-                servers.firstOrNull { it.id == id }
-                    ?.let { measurementAgeMs(it.latencyTestedAtMs, nowMs) }
-                    ?.let { age -> age < LATENCY_RECENT_SKIP_MS } == true
-            }
-        }
-        val skippedRecentCount = recentlyTested.size
+        // 问题四: the candidates are the full requested set (resolved
+        // against the current node list) — no freshness partition, so
+        // every requested node reaches beginLatencyTest below.
+        val requestedNodes = nodeIds.mapNotNull { id -> servers.firstOrNull { it.id == id } }
+        val candidates = manualLatencyTestTargets(requestedNodes).map { it.id }
         // T2-3: nodes that require disconnect to test are rejected by
         // beginLatencyTest below and never reach the run — count them here
         // so the end summary can say so instead of silently dropping them.
@@ -3077,16 +3042,9 @@ fun MallocGfwApp(
         }
         val pending = candidates.filter { beginLatencyTest(it) }
         if (pending.isEmpty()) {
-            // Nothing to run: either everything was recently tested (say
-            // so — a silent tap looks broken) or everything is already in
-            // flight (the old silent return, unchanged).
-            if (skippedRecentCount > 0) {
-                runtimeMessage = tr(
-                    "这 $skippedRecentCount 个节点 15 分钟内已测过，已跳过；要全部重测请在设置 → 通用 → 测速里打开“重测已测节点”。",
-                    "$skippedRecentCount nodes were tested in the last 15 minutes and were skipped; turn on “Retest tested nodes” in Settings → General → Speed test to retest them all.",
-                    "Эти узлы ($skippedRecentCount) уже проверялись за последние 15 минут и пропущены; чтобы проверить все заново, включите «Перепроверить проверенные» в Настройки → Общие → Проверка скорости.",
-                )
-            }
+            // Nothing to run: everything requested is already in flight
+            // or was rejected per node by beginLatencyTest (which has
+            // already messaged the reason) — the old silent return.
             return
         }
         // F-LOCKOUT (2026-12-05): a download run no longer refuses the
@@ -3103,7 +3061,7 @@ fun MallocGfwApp(
         val downloadJob = downloadGroupJob?.takeIf { it.isActive }
         if (latencyStartAction(downloadJob != null) == LatencyStartAction.PREEMPT_DOWNLOAD) {
             stopGroupDownload()
-            showAppSnackbar(tr("正在停止下载测速，改测延迟…", "Stopping the download test to run a latency test…", "Останавливаю проверку загрузки, запускаю проверку задержки…"))
+            runtimeMessage = tr("正在停止下载测速，改测延迟…", "Stopping the download test to run a latency test…", "Останавливаю проверку загрузки, запускаю проверку задержки…")
         }
         // S5: fastest first from the cached latencies (untested
         // interleaved, failed last), so the user sees the fastest nodes
@@ -3144,31 +3102,19 @@ fun MallocGfwApp(
             // page stopped scrolling. Collect for up to 200 ms (or 10
             // results) and publish one edit per batch instead; one summary
             // at the end replaces the per-node messages.
-            val batched = mutableMapOf<String, Int?>()
-            // F3: a fresh failure reason rides with the batch, so the
-            // list and the detail page can say why a node failed.
-            val batchedErrors = mutableMapOf<String, String?>()
-            // B-F2 freshness: each node's measurement start, carried
-            // alongside its result so the flush can reject late ones.
-            val batchedStartedAt = mutableMapOf<String, Long>()
-            // Latest result per node, for the honest end summary: a node
-            // that failed pass 1 and answered pass 2 counts as tested,
-            // not failed (the counters the old code kept could not say that).
-            val latestResults = mutableMapOf<String, Int?>()
+            // The run's bookkeeping (verdicts, pending stamps, the
+            // timeout set, infrastructure failures) lives in
+            // LatencyBatchRun: only real verdicts are ever stamped onto
+            // nodes — a probe that never ran because the probe pipe
+            // failed leaves the node's state untouched and counts
+            // towards a batch-level failure instead. (F3's failure
+            // reasons and B-F2's measurement starts ride along in its
+            // stamps, as they did in the maps this replaces.)
+            val batchRun = LatencyBatchRun()
             fun flushBatch() {
-                val batch: Map<String, Int?>
-                val errors: Map<String, String?>
-                var starts: Map<String, Long> = emptyMap()
-                synchronized(batched) {
-                    if (batched.isEmpty()) return
-                    batch = batched.toMap()
-                    errors = batchedErrors.toMap()
-                    starts = batchedStartedAt.toMap()
-                    batched.clear()
-                    batchedErrors.clear()
-                    batchedStartedAt.clear()
-                }
-                AppController.edit { StateOps.setNodeLatencies(it, batch, errors, startedAtMs = starts.values.minOrNull() ?: System.currentTimeMillis()) }
+                val stamps = batchRun.drainStamps()
+                if (stamps.isEmpty) return
+                AppController.edit { StateOps.setNodeLatencies(it, stamps.results, stamps.errors, startedAtMs = stamps.startedAtMs.values.minOrNull() ?: System.currentTimeMillis()) }
             }
             val flushJob = scope.launch {
                 while (isActive) {
@@ -3176,12 +3122,12 @@ fun MallocGfwApp(
                     flushBatch()
                 }
             }
-            // One pass over [ids] with one timeout. Returns the ids that
-            // timed out (only those are worth a longer second attempt).
-            // The report callback runs on the worker coroutines, so both
-            // maps are guarded; flushBatch takes the same lock.
-            suspend fun runPass(ids: List<String>, timeoutSecondsOverride: Int?): List<String> {
-                val timedOut = Collections.synchronizedSet(mutableSetOf<String>())
+            // One pass over [ids] with one timeout. The report callback
+            // runs on the worker coroutines; LatencyBatchRun's record is
+            // the single guarded accounting point, and the ids worth a
+            // longer second attempt are read back from it afterwards.
+            suspend fun runPass(ids: List<String>, timeoutSecondsOverride: Int?) {
+                val ran = Collections.synchronizedSet(mutableSetOf<String>())
                 val queue = Channel<String>(Channel.UNLIMITED)
                 ids.forEach { queue.trySend(it) }
                 queue.close()
@@ -3189,39 +3135,46 @@ fun MallocGfwApp(
                     repeat(minOf(GROUP_LATENCY_WORKERS, ids.size)) {
                         launch {
                             for (id in queue) {
+                                // The probe pipe is down and nothing has
+                                // been measured yet: stop starting probes
+                                // instead of grinding through the whole
+                                // subscription. The un-run ids below get
+                                // their in-flight marks back, unstamped.
+                                if (batchRun.shouldAbort()) break
+                                ran += id
                                 runLatencyTest(
                                     id,
                                     allowTemporaryCore = false,
                                     announce = false,
                                     timeoutSecondsOverride = timeoutSecondsOverride,
+                                    batchMode = true,
                                 ) { nodeId, latency, error, startedAt ->
-                                    // F3: the probe's own message rides with
-                                    // the failure into the node state.
-                                    val failureReason = error?.message?.take(200)
-                                    synchronized(batched) {
-                                        batched[nodeId] = latency
-                                        batchedStartedAt[nodeId] = startedAt
-                                        if (latency == null && failureReason != null) batchedErrors[nodeId] = failureReason
-                                    }
-                                    synchronized(latestResults) { latestResults[nodeId] = latency }
-                                    if (NodeLatencyTester.isTimeoutFailure(error)) timedOut += nodeId
-                                    val flushNow = synchronized(batched) { batched.size >= 10 }
-                                    if (flushNow) flushBatch()
+                                    batchRun.record(nodeId, latency, error, startedAt)
+                                    if (batchRun.pendingCount() >= 10) flushBatch()
                                 }
                             }
                         }
                     }
                 }
-                return timedOut.toList()
+                // Ids the abort skipped never entered runLatencyTest, so
+                // nothing else clears the in-flight marks beginLatencyTest
+                // put on them — hand the marks back here, still unstamped.
+                ids.filter { it !in ran }.forEach { id ->
+                    latencyTestInFlight.remove(id)
+                    latencyProvisionalIds.remove(id)
+                }
             }
             try {
                 val firstPassTimeout = FIRST_PASS_TIMEOUT_SECONDS
                 val fullTimeout = appSettings.delayTestTimeoutSeconds
-                val timedOut = runPass(ordered, firstPassTimeout)
+                runPass(ordered, firstPassTimeout)
+                val timedOut = batchRun.timedOutIds()
                 // A second pass only helps when the settings timeout is
                 // actually longer than the sweep (a user who set 2 s gets
-                // no benefit from re-running at the same 2 s).
-                if (timedOut.isNotEmpty() && fullTimeout > firstPassTimeout) {
+                // no benefit from re-running at the same 2 s). A run the
+                // probe pipe ate gets no second pass either — retrying
+                // into the same broken pipe would just re-fail.
+                if (!batchRun.isBatchLevelFailure() && timedOut.isNotEmpty() && fullTimeout > firstPassTimeout) {
                     val retry = timedOut.filter { beginLatencyTest(it) }
                     if (retry.isNotEmpty()) {
                         runtimeMessage = tr(
@@ -3238,11 +3191,15 @@ fun MallocGfwApp(
                 NodeLatencyTester.endDnsRound()
                 flushJob.cancel()
                 flushBatch()
-                val tested = synchronized(latestResults) { latestResults.size }
-                val failed = synchronized(latestResults) { latestResults.count { it.value == null } }
                 // T2-3: the summary now also counts nodes skipped because
                 // they require disconnect to test (see latencySummaryMessage).
-                runtimeMessage = latencySummaryMessage(tested, failed, skippedRecentCount, requiresDisconnectCount)
+                runtimeMessage = if (batchRun.isBatchLevelFailure()) {
+                    // No node was actually probed: say so once, at the
+                    // batch level, instead of stamping every node failed.
+                    tr("测速服务暂时不可用，本轮没有测到任何节点，请稍后重试。", "The speed-test service is temporarily unavailable; no node could be tested this round. Try again later.", "Служба проверки скорости временно недоступна; в этом проходе не удалось проверить ни одного узла. Повторите позже.")
+                } else {
+                    latencySummaryMessage(batchRun.verdictCount(), batchRun.failedCount(), requiresDisconnectCount)
+                }
                 // One last rebuild so the fastest-node line isn't a second stale.
                 lastLatencyWarmAtMs = 0L
                 warmServerSections()
@@ -3272,10 +3229,18 @@ fun MallocGfwApp(
         val core = CoreApiProvider.installDefault(context)
         runCatching { core.initialize(androidCoreConfig(context)) }
             .onSuccess {
-                runtimeMessage = it.message ?: XrayCoreManager.snapshot.value.message
+                // The core-init status message is never forwarded to
+                // runtimeMessage: it can be the stale "preparing assets"
+                // progress line, which is launch page state at most, not
+                // an action result. See runtimeMessageForCoreInitSuccess.
+                runtimeMessageForCoreInitSuccess(it.message)?.let { message -> runtimeMessage = message }
             }
-            .onFailure {
-                runtimeMessage = it.message ?: "无法加载 Xray 内核。"
+            .onFailure { error ->
+                // The load failure's raw message can be core/native
+                // English text: it goes to the log, the user gets the
+                // fixed Chinese line.
+                AppLogManager.append(context, "CORE", "Xray 内核加载失败：${error.message.orEmpty()}")
+                runtimeMessage = "无法加载 Xray 内核。"
             }
     }
 
@@ -3326,17 +3291,15 @@ fun MallocGfwApp(
         }
     }
 
-    // T3-1: runtimeMessage was only rendered in NodeDetailScreen and never
-    // cleared, so the ~60 write points on other screens were invisible
-    // (scan failures, camera denied, 0-node power tap, Tailscale errors…)
-    // and old messages resurfaced in unrelated detail pages. Route every
-    // message through the root snackbar so it is visible on any screen,
-    // then clear it after a few seconds like the other transient notices.
+    // runtimeMessage is page state only (rendered by NodeDetailScreen's
+    // NoteBox and read by other in-page status areas). It is never routed
+    // to a floating notice: the root Snackbar channel was removed at the
+    // user's request (2026-12-06, second request — every black bar goes).
+    // This effect only owns the message's lifetime, clearing it after a
+    // few seconds like the other transient page notices, so a stale line
+    // cannot resurface in an unrelated detail page later.
     LaunchedEffect(runtimeMessage) {
-        val message = runtimeMessage ?: return@LaunchedEffect
-        if (shouldShowRuntimeMessageAsSnackbar(message)) {
-            showAppSnackbar(message)
-        }
+        if (runtimeMessage == null) return@LaunchedEffect
         delay(NOTICE_VISIBLE_MS)
         runtimeMessage = null
     }
@@ -3384,7 +3347,6 @@ fun MallocGfwApp(
                 if (!internal && VpnServiceController.manualDisconnectBlocked()) {
                     val message = VpnServiceController.lockdownDisconnectMessage()
                     runtimeMessage = message
-                    showAppSnackbar(message)
                     return
                 }
                 // Drop reconnects queued by earlier setting changes, or the
@@ -3556,8 +3518,8 @@ fun MallocGfwApp(
         } ?: run {
             lastAppliedActiveServerId = null
         }
-        // A-F8: vpnSnapshot.message is NOT forwarded to runtimeMessage
-        // (which routes to the root Snackbar). It is page state only:
+        // A-F8: vpnSnapshot.message is NOT forwarded to runtimeMessage.
+        // It is page state only:
         // HomeScreen renders it in the home status area straight from
         // VpnRuntimeStore's snapshot. See snackbarMessageForSnapshotMessage.
         snackbarMessageForSnapshotMessage(vpnSnapshot.message)?.let { runtimeMessage = it }
@@ -3680,7 +3642,7 @@ fun MallocGfwApp(
         }
         // A-F8: same disconnect for the core snapshot — its message
         // (raw libXray text included) is page state / log material, never
-        // a root Snackbar. See snackbarMessageForSnapshotMessage.
+        // a floating notice. See snackbarMessageForSnapshotMessage.
         snackbarMessageForSnapshotMessage(xraySnapshot.message)?.let { runtimeMessage = it }
     }
 
@@ -3862,13 +3824,12 @@ fun MallocGfwApp(
                 onClearResults = { AppController.edit { StateOps.clearTestResults(it) } },
                 // Settings mode never starts a test (onSave guards on
                 // settingsMode), so this is a defensive no-op.
-                onTestDownload = { _, _, _ -> },
+                onTestDownload = { _, _ -> },
                 onDismiss = { showSettingsSpeedTestDialog = false },
                 settingsMode = true,
                 initialScope = appSettings.speedTestScope,
-                initialForceRetest = appSettings.speedTestForceRetest,
-                onRunDefaultsChange = { scope, forceRetest ->
-                    AppController.edit { StateOps.setSpeedTestRunDefaults(it, scope, forceRetest) }
+                onRunDefaultsChange = { scope ->
+                    AppController.edit { StateOps.setSpeedTestRunDefaults(it, scope) }
                 },
             )
         }
@@ -4178,7 +4139,6 @@ fun MallocGfwApp(
                             oneTapLatencyNonce = serversOneTapLatencyNonce,
                             downloadTestNonce = serversDownloadNonce,
                             speedTestScope = appSettings.speedTestScope,
-                            speedTestForceRetest = appSettings.speedTestForceRetest,
                             hideTimeoutProxies = appSettings.hideTimeoutProxies,
                             freshMs = com.mallocgfw.app.model.AutoSelectEngine.freshMs(appSettings.autoSelect),
                             // P3 merge wiring: threads the shared-transition scopes into
@@ -4646,8 +4606,8 @@ fun MallocGfwApp(
                             keepTopPoolSize = keepTopPoolSize,
                             vpnConnected = connectionStatus == ConnectionStatus.Connected,
                             // Retest is the footer's path: a batch latency
-                            // run over all subscription nodes (forceRetest,
-                            // so the S8 15-minute skip does not swallow it);
+                            // run over all subscription nodes (a manual run
+                            // always tests the full set — 问题四);
                             // Local/manual nodes are excluded, as on the
                             // Nodes page. No results panel arms here — the
                             // panel lives on the Nodes page; the run still
@@ -4659,7 +4619,7 @@ fun MallocGfwApp(
                             keepTopRetestEnabled = servers.any { it.groupId != ImportParser.LOCAL_GROUP_ID } && latencyTestInFlight.isEmpty() && downloadGroupId == null && downloadTestInFlight.isEmpty(),
                             onRetestKeepTop = {
                                 val ids = servers.filter { it.groupId != ImportParser.LOCAL_GROUP_ID }.map { it.id }
-                                if (ids.isNotEmpty()) testGroupLatency(ids, true)
+                                if (ids.isNotEmpty()) testGroupLatency(ids)
                             },
                             onExportSettingsAnonymized = {
                                 runCatching { settingsExportLauncher.launch(com.mallocgfw.app.model.ConfigBackup.settingsFileName(System.currentTimeMillis())) }
@@ -4763,7 +4723,6 @@ fun MallocGfwApp(
                                     else -> tr("已启用子网：${nextEffectiveRoutes.joinToString()}", "Subnets enabled: ${nextEffectiveRoutes.joinToString()}", "Включены подсети: ${nextEffectiveRoutes.joinToString()}")
                                 }
                                 runtimeMessage = message
-                                showAppSnackbar(message)
                                 if (previousEffectiveRoutes != nextEffectiveRoutes) {
                                     reconnectForTailscaleChange("Tailscale 子网设置已变更，正在重新加载分流…")
                                 }
@@ -4783,7 +4742,6 @@ fun MallocGfwApp(
                                                 tr("已切换出口节点：${targetNodeName ?: "所选设备"}", "Exit node: ${targetNodeName ?: "the selected device"}", "Выходной узел: ${targetNodeName ?: "выбранное устройство"}")
                                             }
                                             runtimeMessage = successMessage
-                                            showAppSnackbar(successMessage)
                                             // Xray only needs a config reload when
                                             // the fallback changes between normal
                                             // proxy and Tailscale. Switching from
@@ -4797,7 +4755,6 @@ fun MallocGfwApp(
                                             AppController.edit { StateOps.setTailscaleExitNode(it, previousNodeId) }
                                             val failureMessage = error.message ?: "无法切换 Tailscale 出口节点。"
                                             runtimeMessage = failureMessage
-                                            showAppSnackbar(failureMessage)
                                         }
                                 }
                             },
@@ -5083,10 +5040,11 @@ fun MallocGfwApp(
                                 saveRuleSourceEdits(ruleEditorSourceId, name, content, type, sourceKind, policy)
                             },
                             // W4 item 7: onSubmit is now only reached by an
-                            // exit auto-save (Hiddify autoSave.success), so
-                            // the toast belongs here.
+                            // exit auto-save (Hiddify autoSave.success); the
+                            // confirmation is page state (runtimeMessage),
+                            // never a floating notice.
                             onAutoSaved = {
-                                showAppSnackbar(tr("已自动保存", "Auto-saved", "Автосохранено"))
+                                runtimeMessage = tr("已自动保存", "Auto-saved", "Автосохранено")
                             },
                             // W4 item 7: delete moved into the editor — the
                             // detail screen is no longer on the list's path.
@@ -5109,21 +5067,6 @@ fun MallocGfwApp(
                 }
                 }
             }
-
-                // Root snackbar (M4): sits above the glass tab bar, so it
-                // never covers it; messages are queued through
-                // showAppSnackbar, which replaced the 13 Toast sites.
-                SnackbarHost(
-                    hostState = appSnackbarHostState,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(
-                            start = Spacing.PageMargin,
-                            end = Spacing.PageMargin,
-                            bottom = GlassTabBarHeight + Spacing.XXXLarge,
-                        ),
-                )
 
                 ruleAnalysisReport?.takeIf { screen == AppScreen.Rules }?.let { report ->
                     RuleAnalysisReportOverlay(report = report, onDismiss = { ruleAnalysisReport = null })
@@ -5203,10 +5146,20 @@ private const val GROUP_LATENCY_WORKERS = 6
  * nodes that time out get one retry at the settings timeout. */
 private const val FIRST_PASS_TIMEOUT_SECONDS = 2
 
-/** S8: a batch test skips nodes tested within this window unless the
- * caller forces a full retest. Shared with the speed-test dialog, which
- * shows how many of the chosen nodes would be skipped. */
-internal const val LATENCY_RECENT_SKIP_MS = 15 * 60 * 1000L
+/**
+ * 问题四 (2026-12-06, user decision): the node set for a MANUAL group
+ * latency test is the full requested set — tapping 测延迟 tests every
+ * node, like other clients. There is no 15-minute freshness window and
+ * no "retest tested nodes" switch anymore (the S8 skip was removed):
+ * how long ago a node was measured, or a future-dated stamp (B-F4),
+ * never removes it from a manual run. This is a pure identity over the
+ * resolved nodes so the unit test can pin the contract. In-flight and
+ * requires-disconnect rejection still happen per node in
+ * beginLatencyTest; the auto-select freshness window
+ * (AutoSelectEngine.isFresh / freshMs) is a separate mechanism for the
+ * automatic path and is deliberately not touched here.
+ */
+internal fun manualLatencyTestTargets(nodes: List<ServerNode>): List<ServerNode> = nodes.toList()
 
 /**
  * F-LOCKOUT (2026-12-05): what a latency run does about a download run
@@ -5326,7 +5279,7 @@ internal fun canSelectServerNow(status: ConnectionStatus): Boolean =
  * the summary entirely — the user saw "检测完成：N 个节点" with no hint
  * that M more nodes were skipped for this reason.
  */
-internal fun latencySummaryMessage(tested: Int, failed: Int, skippedRecentCount: Int, requiresDisconnectCount: Int): String = buildString {
+internal fun latencySummaryMessage(tested: Int, failed: Int, requiresDisconnectCount: Int): String = buildString {
     append(
         if (failed > 0) {
             tr("检测完成：$tested 个节点，$failed 个失败。", "Test done: $tested nodes, $failed failed.", "Проверка завершена: узлов — $tested, неудач — $failed.")
@@ -5334,27 +5287,37 @@ internal fun latencySummaryMessage(tested: Int, failed: Int, skippedRecentCount:
             tr("检测完成：$tested 个节点。", "Test done: $tested nodes.", "Проверка завершена: узлов — $tested.")
         },
     )
-    // S8: say how many were skipped, so "检测完成：0 个节点"
-    // can never hide a run that tested nothing.
-    if (skippedRecentCount > 0) {
-        append(tr("另跳过 $skippedRecentCount 个（15 分钟内已测）。", " Skipped $skippedRecentCount more (tested in the last 15 min).", " Пропущено ещё $skippedRecentCount (проверялись за последние 15 мин)."))
-    }
+    // 问题四: there is no freshness-skip count anymore — a manual run
+    // tests the full set, so the summary only reports the tested /
+    // failed counts and the requires-disconnect skips below.
     if (requiresDisconnectCount > 0) {
         append(tr("另跳过 $requiresDisconnectCount 个（连接中无法检测，断开 VPN 后再测）。", " Skipped $requiresDisconnectCount more (cannot test while connected; disconnect the VPN and test again).", " Пропущено ещё $requiresDisconnectCount (нельзя проверить при подключении; отключите VPN и повторите)."))
     }
 }
 
 /**
- * T3-1 (2026-12-05): whether a runtimeMessage should be routed to the
- * root snackbar. Blank messages are no-ops. The "official Xray core is
- * ready" startup notice is filtered out — the detail page's NoteBox
- * already filters it (MainScreens.kt), and it is not an action result
- * worth surfacing on every screen. Pure decision — no state, no I/O —
- * so the unit test pins the behaviour.
+ * What a runtimeMessage becomes as a floating notice. Always null: the
+ * user ordered every black bar removed (twice; the second time on
+ * 2026-12-06 after the 1.0.3 real-device build still showed them), so
+ * runtimeMessage is page state only and no message — real, blank, the
+ * core-ready notice, the "preparing official Xray assets" progress line,
+ * or a speed-test summary — ever becomes a Snackbar. The root host is
+ * gone, so there is nothing to post to; this seam stays as the pinned
+ * decision the invariant test checks, mirroring
+ * [snackbarMessageForSnapshotMessage].
  */
-internal fun shouldShowRuntimeMessageAsSnackbar(message: String?): Boolean {
-    return !message.isNullOrBlank() && message != "官方 Xray 内核已就绪"
-}
+internal fun snackbarMessageForRuntimeMessage(message: String?): String? = null
+
+/**
+ * What a successful core-init status becomes as a runtimeMessage.
+ * Always null: initialize() can return the stale "正在准备官方 Xray
+ * 资产…" Preparing text (the status flow lags the Ready snapshot), and
+ * forwarding it put that progress line on the launch screen's black bar
+ * in the 1.0.3 real-device build. Core-init success needs no message at
+ * all — the launch screen proceeds on its own; failures still land in
+ * runtimeMessage through the onFailure branch as page state.
+ */
+internal fun runtimeMessageForCoreInitSuccess(statusMessage: String?): String? = null
 
 /**
  * B-F1 (2026-12-06): how confirming an import preview lands. Before this
@@ -5408,7 +5371,7 @@ internal fun resolveImportConfirm(groupType: ServerGroupType): ImportConfirmReso
 
 /**
  * A-F8 (2026-12-06): what a core/VPN snapshot message becomes as a
- * runtimeMessage (the root-Snackbar channel). Always null: snapshot
+ * runtimeMessage. Always null: snapshot
  * messages are page state, not transient notices. The core snapshot's
  * message can be raw libXray English text and the VPN snapshot's can be
  * a stale progress line; forwarding either to the Snackbar produced the

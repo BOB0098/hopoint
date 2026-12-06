@@ -51,6 +51,18 @@ object NodeLatencyTester {
      */
     class ProbeTimeoutException(message: String) : IllegalStateException(message)
 
+    /**
+     * Batch runs only: the probe pipe itself failed (the probe process
+     * couldn't run the measurement, or the pipe is in its failure
+     * cooldown), so this node was never actually probed. Deliberately not
+     * a [LatencyProbeClient.ProbeUnavailable]: [measureProbed] would
+     * swallow that into the per-node fallback and the batch would stamp
+     * a "failed" verdict on a node it never measured. Batch callers
+     * surface this as one batch-level failure instead (see
+     * [LatencyBatchRun]).
+     */
+    class BatchProbeUnavailableException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
     /** S1: timeouts are the only failures a longer second pass can rescue. */
     fun isTimeoutFailure(error: Throwable?): Boolean =
         error is ProbeTimeoutException || error is TimeoutCancellationException
@@ -136,10 +148,12 @@ object NodeLatencyTester {
         timeoutSeconds: Int = PROBE_TIMEOUT_SECONDS,
         /** B-F2: which entry point is measuring; the probe runs under that owner's arbiter lease. */
         owner: SpeedTestOwner = SpeedTestOwner.UI,
+        /** Batch runs: a probe-pipe failure aborts as [BatchProbeUnavailableException] instead of falling back per node. */
+        batchMode: Boolean = false,
     ): Int {
         SpeedTestArbiter.bindRuntimeStore(context)
         return SpeedTestArbiter.withSlot(owner, ArbiterKind.LATENCY) {
-            measureProbed(context, node, allowTemporaryCore, testUrl, timeoutSeconds)
+            measureProbed(context, node, allowTemporaryCore, testUrl, timeoutSeconds, batchMode)
         }!!
     }
 
@@ -149,15 +163,33 @@ object NodeLatencyTester {
         allowTemporaryCore: Boolean = true,
         testUrl: String = PROBE_URL,
         timeoutSeconds: Int = PROBE_TIMEOUT_SECONDS,
+        batchMode: Boolean = false,
     ): Int = withContext(Dispatchers.IO) {
-        if (!probePipeCoolingDown()) {
-            probeConfig(context, node)?.let { config ->
+        val config = probeConfig(context, node)
+        if (config != null) {
+            if (probePipeCoolingDown()) {
+                // The pipe is known-broken for a while. A single test
+                // falls back as before; a batch must not stamp every
+                // remaining node "failed" for a measurement that never
+                // ran, so it reports the pipe failure as a batch failure.
+                if (batchMode) {
+                    throw BatchProbeUnavailableException(
+                        tr("测速服务暂时不可用（探测进程连续失败，正在冷却）", "The speed-test service is briefly unavailable (the probe process failed repeatedly and is cooling down)", "Служба проверки скорости временно недоступна (процесс проверки несколько раз завершался ошибкой и находится в паузе)"),
+                    )
+                }
+            } else {
                 try {
                     val latency = realProbe(context, config, testUrl, timeoutSeconds)
                     probeFailureStreak = 0
                     return@withContext latency
                 } catch (error: LatencyProbeClient.ProbeUnavailable) {
                     noteProbePipeFailure()
+                    if (batchMode) {
+                        throw BatchProbeUnavailableException(
+                            tr("测速服务暂时不可用（探测进程未能完成测速）", "The speed-test service is temporarily unavailable (the probe process couldn't complete the test)", "Служба проверки скорости временно недоступна (процесс проверки не смог завершить проверку)"),
+                            error,
+                        )
+                    }
                     Log.w(TAG, "Real probe unavailable for ${node.name}, using the fallback test", error)
                 }
             }
@@ -195,8 +227,9 @@ object NodeLatencyTester {
         provisionalAfterMs: Long = PROVISIONAL_AFTER_MS,
         onProvisional: () -> Unit = {},
         owner: SpeedTestOwner = SpeedTestOwner.UI,
+        batchMode: Boolean = false,
     ): Int = coroutineScope {
-        val deferred = async { measure(context, node, allowTemporaryCore, testUrl, timeoutSeconds, owner = owner) }
+        val deferred = async { measure(context, node, allowTemporaryCore, testUrl, timeoutSeconds, owner = owner, batchMode = batchMode) }
         val answeredQuickly = withTimeoutOrNull(provisionalAfterMs) { deferred.join() } != null
         if (!answeredQuickly) onProvisional()
         deferred.await()
@@ -279,9 +312,17 @@ object NodeLatencyTester {
             // between the queue and the answer (a process that didn't
             // start, an aborted batch), and a caller blocked on
             // [CompletableDeferred.await] would then keep the UI's
-            // "testing" state for the rest of the session. The +12s is
-            // the worker's own start-up slack on top of the probe timeout.
-            withTimeout((timeoutSeconds + 12) * 1_000L) { request.result.await() }
+            // "testing" state for the rest of the session. The bound must
+            // cover the queue as well as the probe: callers run a bounded
+            // number of probes at once (the group test has 6 workers for
+            // batches of 5), so a request waits behind at most one batch
+            // whose binder call may itself run to its own bound
+            // (timeout + 10s) — two binder bounds plus the worker's 12s
+            // start-up slack. The old single-batch bound converted
+            // requests queued behind one slow batch into probe-pipe
+            // failures, which then tripped the pipe cooldown and the
+            // per-node fallbacks behind it.
+            withTimeout((2 * (timeoutSeconds + 10) + 12) * 1_000L) { request.result.await() }
         } catch (error: kotlinx.coroutines.TimeoutCancellationException) {
             throw LatencyProbeClient.ProbeUnavailable("the probe didn't answer in time", error)
         }
