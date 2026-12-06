@@ -120,12 +120,46 @@ class CoreFailureTest {
 
     @Test
     fun userFacingConfigMessageTranslatesRawCoreText() {
+        // 1.0.3 real-device feedback: the raw core text must not survive
+        // into the user message at all — not even appended after a
+        // Chinese prefix (that was the old behaviour and the bug).
         val message = CoreFailure.userFacingMessage(
             CoreFailureCategory.Config,
-            "failed to build outbound config: REALITY only supports RAW, XHTTP and gRPC for now.",
+            "infra/conf: failed to build outbound config with tag keetop-0: " +
+                "REALITY only supports RAW, XHTTP and gRPC for now.",
         )
-        assertTrue(message.startsWith("节点配置被核心拒绝："))
-        assertTrue(message.contains("REALITY"))
+        assertEquals("节点配置不兼容，核心拒绝启动，请更换节点或修正节点配置。", message)
+        assertFalse(message.contains("REALITY"))
+        assertFalse(message.contains("infra/conf"))
+    }
+
+    @Test
+    fun userFacingEnglishRawNeverSurvivesForAnyCategory() {
+        val raw = "failed to build outbound config: REALITY only supports RAW, XHTTP and gRPC for now."
+        for (category in CoreFailureCategory.entries) {
+            val message = CoreFailure.userFacingMessage(category, raw)
+            assertTrue(message.any { it in '\u4e00'..'\u9fff' })
+            assertFalse(message.contains("REALITY"))
+            assertFalse(message.contains("failed to build"))
+        }
+        // Category missing (older persisted snapshot): Chinese fallback.
+        val fallback = CoreFailure.displayMessage(null, raw)
+        assertEquals("连接失败，请稍后重试。", fallback)
+        assertEquals(null, CoreFailure.displayMessage(null, null))
+        assertEquals(null, CoreFailure.displayMessage(CoreFailureCategory.Config, "  "))
+    }
+
+    @Test
+    fun homeFailurePresentationIsTheChineseMapping() {
+        // What Home renders for a failed snapshot whose stored message is
+        // the REALITY core original: displayMessage with the snapshot's
+        // category yields exactly the Chinese mapped line.
+        val rendered = CoreFailure.displayMessage(
+            CoreFailureCategory.Config,
+            "infra/conf: failed to build outbound config with tag keetop-0: " +
+                "REALITY only supports RAW, XHTTP and gRPC for now.",
+        )
+        assertEquals("节点配置不兼容，核心拒绝启动，请更换节点或修正节点配置。", rendered)
     }
 
     @Test

@@ -140,7 +140,10 @@ object DiagnosticsManager {
             XrayCoreStatus.Failed -> fail(
                 "core",
                 tr("Xray 内核", "Xray core", "Ядро Xray"),
-                snapshot.message ?: tr("Xray 内核启动失败。", "The Xray core failed to start.", "Не удалось запустить ядро Xray."),
+                // Never the snapshot's raw message: mapped through the
+                // snapshot's failureCategory (see CoreFailure.displayMessage).
+                CoreFailure.displayMessage(snapshot.failureCategory, snapshot.message)
+                    ?: tr("Xray 内核启动失败。", "The Xray core failed to start.", "Не удалось запустить ядро Xray."),
             )
             XrayCoreStatus.Idle -> fail(
                 "core",
@@ -172,7 +175,10 @@ object DiagnosticsManager {
             ConnectionStatus.Disconnected -> fail(
                 "vpn",
                 "VPN 建立",
-                snapshot.message ?: tr("当前未建立系统 VPN。", "The system VPN isn't up.", "Системный VPN не установлен."),
+                // Same rule as Home: a stored failure message renders
+                // only through CoreFailure.displayMessage.
+                CoreFailure.displayMessage(snapshot.failureCategory, snapshot.message)
+                    ?: tr("当前未建立系统 VPN。", "The system VPN isn't up.", "Системный VPN не установлен."),
             )
         }
     }

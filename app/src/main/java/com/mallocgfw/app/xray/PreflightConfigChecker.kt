@@ -51,14 +51,19 @@ class PreflightConfigChecker(
     }
 
     companion object {
-        /** The page-state wording for a rejection: the fixed prefix plus the core's own reason. */
+        /**
+         * The page-state wording for a rejection: a fixed translated
+         * line only. The core's own reason ([PreflightResult.Rejected.coreMessage])
+         * is raw core text (e.g. "infra/conf: … REALITY only supports …")
+         * and goes to the log, never into this message — the old wording
+         * appended it after the Chinese prefix, which is exactly how the
+         * English original reached the home status area on a real device.
+         */
         fun failureMessage(result: PreflightResult.Rejected): String {
-            val reason = result.coreMessage?.takeIf { it.isNotBlank() }
-                ?: tr("核心未给出具体原因", "the core gave no specific reason", "ядро не указало конкретную причину")
             return tr(
-                "配置预检未通过：$reason",
-                "Config preflight failed: $reason",
-                "Предварительная проверка конфигурации не пройдена: $reason",
+                "配置预检未通过：节点配置不兼容，核心拒绝启动，请更换节点或修正节点配置。",
+                "Config preflight failed: this node's config is incompatible and the core refused to start. Switch nodes or fix the node's config.",
+                "Предварительная проверка не пройдена: конфигурация узла несовместима, ядро отказалось запускаться. Смените узел или исправьте его конфигурацию.",
             )
         }
     }

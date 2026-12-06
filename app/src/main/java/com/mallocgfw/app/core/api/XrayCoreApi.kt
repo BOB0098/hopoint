@@ -7,6 +7,7 @@ import com.mallocgfw.app.model.NodeCompatibility
 import com.mallocgfw.app.model.ServerNode
 import com.mallocgfw.app.model.tr
 import com.mallocgfw.app.xray.AppLogManager
+import com.mallocgfw.app.xray.CoreFailure as XrayCoreFailure
 import com.mallocgfw.app.xray.NodeLatencyTester
 import com.mallocgfw.app.xray.NodeSpeedTester
 import com.mallocgfw.app.xray.SpeedTestOwner
@@ -270,7 +271,10 @@ class XrayCoreApi(context: Context) : CoreApi {
             nodeId = nodeId,
             nodeName = nodeId?.let(::nameOf),
             message = when (phase) {
-                CorePhase.Failed -> core.message ?: vpn.message
+                // A failed phase publishes only the mapped user-facing
+                // wording, never a snapshot's raw core text.
+                CorePhase.Failed -> XrayCoreFailure.displayMessage(core.failureCategory, core.message)
+                    ?: XrayCoreFailure.displayMessage(vpn.failureCategory, vpn.message)
                 CorePhase.Connecting, CorePhase.Disconnecting -> vpn.message ?: core.message
                 else -> core.message ?: vpn.message
             },

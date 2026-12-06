@@ -21,6 +21,14 @@ data class VpnRuntimeSnapshot(
     val rxRateBytesPerSec: Long = 0L,
     val txRateBytesPerSec: Long = 0L,
     val interfaceName: String? = null,
+    /**
+     * Category of the failure [message] describes, when it is a failure
+     * (see [CoreFailure]); null for progress / status messages and for
+     * state persisted before this field existed. Renderers must show the
+     * message through [CoreFailure.displayMessage] with this category,
+     * never verbatim.
+     */
+    val failureCategory: CoreFailureCategory? = null,
 )
 
 object VpnRuntimeStore {
@@ -35,15 +43,65 @@ object VpnRuntimeStore {
         Context.MODE_PRIVATE,
     )
 
+    /**
+     * True until this process has done its cold-start load. The store is
+     * a process-wide singleton, so this flag is exactly "is this the
+     * first load in a fresh process": activity recreation and returns
+     * from the background within the same process keep it false.
+     */
+    @Volatile
+    private var coldStartPending = true
+
+    /**
+     * Cold-start entry (app composition start, tile service create).
+     * The first load in a process must NOT resurrect the previous
+     * session's state: a persisted snapshot was written by a process
+     * that may be dead, so unless the VPN service is actually running
+     * in THIS process, the store starts from the neutral disconnected
+     * snapshot — no stale failure message, no stale active node (the
+     * failure itself stays in the app log). Later loads in the same
+     * process are plain [refresh] reconciliations, so a failure that
+     * happens while the app is backgrounded still shows when the user
+     * comes back.
+     */
     fun initialize(context: Context) {
-        refresh(context)
+        if (!coldStartPending) {
+            refresh(context)
+            return
+        }
+        coldStartPending = false
+        val prefs = prefs(context)
+        val persisted = prefs.getString(STATE_KEY, null)?.let(::parseSnapshot) ?: VpnRuntimeSnapshot()
+        val restored = coldStartSnapshot(persisted, XrayVpnService.isRunning())
+        _snapshot.value = restored
+        if (restored != persisted) {
+            val editor = prefs.edit()
+            editor.putString(STATE_KEY, serializeSnapshot(restored).toString())
+            editor.apply()
+        }
     }
+
+    /**
+     * The cold-start decision, pure for unit tests: with the service
+     * running in this process the persisted snapshot is the live state
+     * and is reconciled as usual; without it, everything persisted is
+     * a previous session's leftover and the neutral snapshot wins.
+     */
+    internal fun coldStartSnapshot(
+        persisted: VpnRuntimeSnapshot,
+        serviceRunning: Boolean,
+    ): VpnRuntimeSnapshot =
+        if (serviceRunning) {
+            reconcileWithSystemState(persisted, serviceRunning = true)
+        } else {
+            VpnRuntimeSnapshot()
+        }
 
     fun refresh(context: Context) {
         val prefs = prefs(context)
         val raw = prefs.getString(STATE_KEY, null)
         val persisted = raw?.let(::parseSnapshot) ?: VpnRuntimeSnapshot()
-        val reconciled = reconcileWithSystemState(context, persisted)
+        val reconciled = reconcileWithSystemState(persisted, XrayVpnService.isRunning())
         _snapshot.value = reconciled
         if (reconciled != persisted) {
             val editor = prefs.edit()
@@ -60,6 +118,7 @@ object VpnRuntimeStore {
         connectedAtMs: Long? = _snapshot.value.connectedAtMs,
         interfaceName: String? = _snapshot.value.interfaceName,
         persist: Boolean = true,
+        failureCategory: CoreFailureCategory? = null,
     ) {
         write(
             context = context,
@@ -71,6 +130,7 @@ object VpnRuntimeStore {
                 speedTestInFlight = false,
                 speedTestTimedOut = false,
                 interfaceName = interfaceName,
+                failureCategory = failureCategory,
             ),
             persist = persist,
         )
@@ -151,6 +211,7 @@ object VpnRuntimeStore {
         activeServerId: String? = null,
         message: String? = null,
         persist: Boolean = true,
+        failureCategory: CoreFailureCategory? = null,
     ) {
         write(
             context = context,
@@ -160,6 +221,7 @@ object VpnRuntimeStore {
                 message = message,
                 speedTestInFlight = false,
                 speedTestTimedOut = false,
+                failureCategory = failureCategory,
             ),
             persist = persist,
         )
@@ -195,21 +257,23 @@ object VpnRuntimeStore {
                 rxRateBytesPerSec = json.optLong("rxRateBytesPerSec", 0L),
                 txRateBytesPerSec = json.optLong("txRateBytesPerSec", 0L),
                 interfaceName = json.optString("interfaceName").takeIf { it.isNotBlank() },
+                failureCategory = runCatching {
+                    enumValueOf<CoreFailureCategory>(json.optString("failureCategory"))
+                }.getOrNull(),
             )
         }.getOrDefault(VpnRuntimeSnapshot())
     }
 
-    @Suppress("UNUSED_PARAMETER")
     private fun reconcileWithSystemState(
-        context: Context,
         snapshot: VpnRuntimeSnapshot,
+        serviceRunning: Boolean,
     ): VpnRuntimeSnapshot {
         if (snapshot.status == ConnectionStatus.Disconnected) return snapshot
         // The tunnel lives in this process's XrayVpnService: a saved
         // "connected" without it is left over from a process that died.
         // Asking the system whether "a VPN" is up isn't enough, since that
         // can be another app's VPN, which took ours down.
-        if (XrayVpnService.isRunning()) return snapshot
+        if (serviceRunning) return snapshot
         return VpnRuntimeSnapshot(
             status = ConnectionStatus.Disconnected,
             activeServerId = null,
@@ -233,6 +297,7 @@ object VpnRuntimeStore {
             put("rxRateBytesPerSec", snapshot.rxRateBytesPerSec)
             put("txRateBytesPerSec", snapshot.txRateBytesPerSec)
             putOpt("interfaceName", snapshot.interfaceName)
+            putOpt("failureCategory", snapshot.failureCategory?.name)
         }
     }
 }

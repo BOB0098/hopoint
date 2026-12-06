@@ -4,6 +4,7 @@ import com.mallocgfw.app.model.AppTextLanguage
 import com.mallocgfw.app.model.TextLanguage
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -89,11 +90,14 @@ class PreflightConfigCheckerTest {
     }
 
     @Test
-    fun failureMessagePrefixesTheCoreReason() {
+    fun failureMessageNeverEmbedsTheCoreReason() {
+        // The core reason is raw English core text: it belongs in the log
+        // (Rejected.coreMessage), never in the page-state wording.
         val message = PreflightConfigChecker.failureMessage(
             PreflightResult.Rejected("REALITY only supports RAW, XHTTP and gRPC for now."),
         )
-        assertEquals("配置预检未通过：REALITY only supports RAW, XHTTP and gRPC for now.", message)
+        assertEquals("配置预检未通过：节点配置不兼容，核心拒绝启动，请更换节点或修正节点配置。", message)
+        assertFalse(message.contains("REALITY"))
     }
 
     @Test
@@ -102,7 +106,7 @@ class PreflightConfigCheckerTest {
         val result = checker.check(configWith(network = "tcp", security = "reality"))
         assertTrue(result is PreflightResult.Rejected)
         assertEquals(
-            "配置预检未通过：核心未给出具体原因",
+            "配置预检未通过：节点配置不兼容，核心拒绝启动，请更换节点或修正节点配置。",
             PreflightConfigChecker.failureMessage(result as PreflightResult.Rejected),
         )
     }

@@ -1047,6 +1047,7 @@ class XrayVpnService : VpnService() {
                             status = ConnectionStatus.Disconnected,
                             activeServerId = null,
                             message = failureMessage,
+                            failureCategory = failureCategory,
                         )
                         VpnQuickSettingsTileHelper.requestRefresh(applicationContext)
                         disconnect(updateRuntime = false)

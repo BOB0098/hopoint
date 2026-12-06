@@ -91,36 +91,67 @@ object CoreFailure {
         category != CoreFailureCategory.Config
 
     /**
-     * The message that may be shown to the user for a failure. A Config
-     * failure whose recorded message is already a user-readable (Chinese)
-     * incompatibility reason is used as-is; a raw libXray rejection is
-     * never shown verbatim — it becomes a short translated summary, and
-     * the original text stays in the log (the callers log it separately).
-     * Other categories keep their message, which is already translated
-     * at its source.
+     * The message that may be shown to the user for a failure.
+     *
+     * This is a pure mapping, never a pass-through of core text: a raw
+     * message that is already user-readable Chinese (a
+     * [NodeIncompatibleException] reason, a translated line written at
+     * its source) is kept as-is, but any other raw text — above all a
+     * raw libXray rejection such as "infra/conf: \u2026 REALITY only
+     * supports \u2026" — is replaced by the category's fixed translated
+     * summary. The original text stays in the log (the callers log it
+     * separately); it must never reach a screen, dialog or
+     * notification. (Real-device feedback on 1.0.3: the old Config
+     * branch appended the first 120 chars of the raw core text to the
+     * Chinese prefix, so the home status area showed the English core
+     * original verbatim.)
      */
     fun userFacingMessage(category: CoreFailureCategory, rawMessage: String?): String {
         val raw = rawMessage?.trim().orEmpty()
-        if (category != CoreFailureCategory.Config) {
-            return raw.ifBlank {
-                tr("VPN 建立失败。", "Couldn't set up the VPN.", "Не удалось установить VPN.")
-            }
-        }
-        if (raw.isBlank()) {
-            return tr(
+        if (raw.isNotBlank() && raw.any { it in '\u4e00'..'\u9fff' }) return raw
+        return when (category) {
+            CoreFailureCategory.Config -> tr(
                 "节点配置不兼容，核心拒绝启动，请更换节点或修正节点配置。",
                 "This node's config is incompatible and the core refused to start. Switch nodes or fix the node's config.",
                 "Конфигурация узла несовместима, ядро отказалось запускаться. Смените узел или исправьте его конфигурацию.",
             )
+            CoreFailureCategory.Network -> tr(
+                "连接中断或网络不可达，请检查网络后重试。",
+                "The connection dropped or the network is unreachable. Check the network and try again.",
+                "Соединение прервано или сеть недоступна. Проверьте сеть и попробуйте снова.",
+            )
+            CoreFailureCategory.Local -> tr(
+                "VPN 建立失败，请检查 VPN 权限与本地设置后重试。",
+                "Couldn't set up the VPN. Check the VPN permission and local settings, then try again.",
+                "Не удалось установить VPN. Проверьте разрешение VPN и локальные настройки, затем попробуйте снова.",
+            )
         }
-        if (raw.any { it in '一'..'鿿' }) return raw
-        val short = raw.take(MAX_CORE_REASON_CHARS)
+    }
+
+    /**
+     * The fallback for a snapshot whose failure category was not
+     * recorded (older persisted state, a producer that never classified
+     * its failure): Chinese raw text is kept, anything else becomes a
+     * generic Chinese failure line — never the raw text.
+     */
+    private fun fallbackMessage(rawMessage: String?): String {
+        val raw = rawMessage?.trim().orEmpty()
+        if (raw.isNotBlank() && raw.any { it in '\u4e00'..'\u9fff' }) return raw
         return tr(
-            "节点配置被核心拒绝：$short",
-            "Node config rejected by the core: $short",
-            "Ядро отклонило конфигурацию узла: $short",
+            "连接失败，请稍后重试。",
+            "Connection failed. Please try again later.",
+            "Не удалось подключиться. Попробуйте позже.",
         )
     }
 
-    private const val MAX_CORE_REASON_CHARS = 120
+    /**
+     * What a UI surface may render for a snapshot's message: null stays
+     * null (no message, no failure line), anything else goes through
+     * [userFacingMessage] so a raw core string stored on a snapshot can
+     * never be rendered verbatim.
+     */
+    fun displayMessage(category: CoreFailureCategory?, rawMessage: String?): String? =
+        rawMessage?.takeIf { it.isNotBlank() }?.let {
+            if (category != null) userFacingMessage(category, it) else fallbackMessage(it)
+        }
 }

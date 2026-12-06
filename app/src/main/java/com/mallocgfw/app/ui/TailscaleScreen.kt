@@ -36,6 +36,7 @@ import com.mallocgfw.app.model.AppSettings
 import com.mallocgfw.app.ui.theme.Error
 import com.mallocgfw.app.ui.theme.Success
 import com.mallocgfw.app.ui.theme.TextSecondary
+import com.mallocgfw.app.xray.CoreFailure
 import com.mallocgfw.app.xray.TailscaleRuntimeSnapshot
 import com.mallocgfw.app.xray.TailscaleRuntimeStatus
 import com.mallocgfw.app.xray.normalizePrivateTailscaleSubnet
@@ -108,7 +109,9 @@ internal fun TailscaleScreen(
                     text = when (snapshot.status) {
                         TailscaleRuntimeStatus.Connected -> uiText("已连接", "Connected") + snapshot.ipv4?.let { " · $it" }.orEmpty()
                         TailscaleRuntimeStatus.Connecting -> uiText("正在连接…")
-                        TailscaleRuntimeStatus.Failed -> uiText(snapshot.message ?: "连接失败")
+                        // A bridge error's raw text can be English: only
+                        // the mapped wording may render (CoreFailure.displayMessage).
+                        TailscaleRuntimeStatus.Failed -> uiText(CoreFailure.displayMessage(null, snapshot.message) ?: "连接失败")
                         TailscaleRuntimeStatus.Stopped -> uiText("未连接")
                     },
                     color = if (snapshot.status == TailscaleRuntimeStatus.Connected) Success else TextSecondary,
