@@ -136,6 +136,11 @@ internal class LatencyBatchRun {
     /** Nodes with a real verdict so far (measured or genuinely failed). */
     fun verdictCount(): Int = synchronized(lock) { latest.size }
 
+    /** Nodes this run measured with a real latency (> 0), latest verdict per node. */
+    fun successfulIds(): Set<String> = synchronized(lock) {
+        latest.filterValues { it != null && it > 0 }.keys.toSet()
+    }
+
     /** Nodes whose latest verdict is a failure. */
     fun failedCount(): Int = synchronized(lock) { latest.count { it.value == null } }
 

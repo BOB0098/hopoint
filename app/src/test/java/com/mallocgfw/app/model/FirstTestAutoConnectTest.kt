@@ -143,6 +143,78 @@ class FirstTestAutoConnectTest {
         assertEquals("good", target?.id)
     }
 
+    // ⑩ D: with runMeasuredIds, an hours-old fresh-window winner from
+    // OUTSIDE this run (another group, never measured now) cannot be
+    // picked — this run's own best wins instead.
+    @Test
+    fun runMeasuredIdsExcludeStaleWindowWinner() {
+        val runBest = node("run-best", "🇯🇵 A", latency = 836, testedAt = NOW)
+        // 5 minutes old: outside this run, but inside the test's
+        // freshness window (production's window is 16 h — same shape).
+        val outsider = node("outsider", "🇯🇵 B", latency = 60, testedAt = NOW - 300_000L)
+        // Premise: without the restriction the outsider would win.
+        assertEquals("outsider", decide(servers = listOf(runBest, outsider), selected = runBest)?.id)
+        val target = FirstTestAutoConnect.decide(
+            status = ConnectionStatus.Disconnected,
+            runCancelled = false,
+            realSuccessCount = 1,
+            batchLevelFailure = false,
+            servers = listOf(runBest, outsider),
+            selected = runBest,
+            settings = AutoSelectSettings(),
+            usable = all,
+            nowMs = NOW,
+            freshMs = FRESH_MS,
+            runMeasuredIds = setOf("run-best"),
+        )
+        assertEquals("run-best", target?.id)
+    }
+
+    // ⑪ D: an empty run-measured set leaves nothing to connect to, even
+    // with fresh saved results everywhere.
+    @Test
+    fun runMeasuredIdsEmptyReturnsNull() {
+        val cur = node("cur", "🇯🇵 A", latency = 500, testedAt = NOW)
+        val fast = node("fast", "🇯🇵 B", latency = 60, testedAt = NOW)
+        val target = FirstTestAutoConnect.decide(
+            status = ConnectionStatus.Disconnected,
+            runCancelled = false,
+            realSuccessCount = 1,
+            batchLevelFailure = false,
+            servers = listOf(cur, fast),
+            selected = cur,
+            settings = AutoSelectSettings(),
+            usable = all,
+            nowMs = NOW,
+            freshMs = FRESH_MS,
+            runMeasuredIds = emptySet(),
+        )
+        assertNull(target)
+    }
+
+    // ⑫ D: the keep-selected fallback also stays inside the run set —
+    // a selected node this run did not measure is not connected, and a
+    // run candidate with no success of its own yields nothing either.
+    @Test
+    fun keepSelectedFallbackStaysInsideRunSet() {
+        val cur = node("cur", "🇯🇵 A", latency = 500, testedAt = NOW)
+        val failed = node("failed", "🇯🇵 B", latency = 0, testedAt = NOW)
+        val target = FirstTestAutoConnect.decide(
+            status = ConnectionStatus.Disconnected,
+            runCancelled = false,
+            realSuccessCount = 1,
+            batchLevelFailure = false,
+            servers = listOf(cur, failed),
+            selected = cur,
+            settings = AutoSelectSettings(manualPaused = true),
+            usable = all,
+            nowMs = NOW,
+            freshMs = FRESH_MS,
+            runMeasuredIds = setOf("failed"),
+        )
+        assertNull(target)
+    }
+
     private companion object {
         const val NOW = 1_800_000_000_000L
         const val FRESH_MS = 600_000L

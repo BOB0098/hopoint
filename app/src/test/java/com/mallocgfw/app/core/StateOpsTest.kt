@@ -221,8 +221,9 @@ class StateOpsTest {
         assertEquals(200, afterSuccess.servers.single().latencyMs)
         val afterFailure = StateOps.setNodeLatency(afterSuccess, "a", null, nowMs = 2_000L)
         assertEquals(listOf(200, null), afterFailure.servers.single().qualityHistory.samples.map { it.latencyMs })
-        // A failure stamps the test time but leaves no latency, as before.
-        assertEquals(0, afterFailure.servers.single().latencyMs)
+        // G (2026-12-06): a failure stamps the test time and records the
+        // failure in the history, but never erases the last good value.
+        assertEquals(200, afterFailure.servers.single().latencyMs)
         assertEquals(2_000L, afterFailure.servers.single().latencyTestedAtMs)
         // Clearing saved results clears what auto-select learned, too.
         val cleared = StateOps.clearTestResults(afterFailure)

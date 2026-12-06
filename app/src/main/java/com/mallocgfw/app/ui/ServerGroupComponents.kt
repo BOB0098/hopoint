@@ -224,21 +224,30 @@ internal fun ServerGridCard(
     // The avatar already shows a leading flag; don't repeat it in the name.
     val flag = leadingFlagEmoji(server.name)
     val displayName = flag?.let { server.name.removePrefix(it).trimStart() }?.ifBlank { null } ?: server.name
+    // G: with the last good value preserved across failures, a node whose
+    // latest attempt failed (latencyError set) reads as stale too — the
+    // faded number + clock, never a fresh-looking number, never "--".
     val isStaleLatency = server.latencyMs > 0 &&
-        (measurementAgeMs(server.latencyTestedAtMs, System.currentTimeMillis())
-            ?.let { it > NodeLatencyStaleAfterMs } ?: true)
+        (server.latencyError != null ||
+            (measurementAgeMs(server.latencyTestedAtMs, System.currentTimeMillis())
+                ?.let { it > NodeLatencyStaleAfterMs } ?: true))
     SurfaceCard(
         // Cards on the 8dp tier (DESIGN.md §3.3, phase 2 radius consolidation).
         shape = Radius.MediumShape,
         border = if (selected) BorderStroke(1.dp, Primary) else null,
-        contentPadding = PaddingValues(horizontal = Spacing.ContentPadding, vertical = Spacing.Medium),
+        contentPadding = PaddingValues(horizontal = Spacing.ContentPadding, vertical = Spacing.XSmall),
         modifier = modifier
-            // Fixed height (phase 2): every card in the grid is the
-            // same height whether or not it carries test results.
-            // 120 = 8+8 card padding + 34 name row (2 lines) + 8 gap
-            // + 21 protocol/latency row + 4+15 meta line + 4+15
+            // Fixed height: every card in the grid is the same height
+            // whether or not it carries test results.
+            // F compact (2026-12-06, user: "卡片太大了留白有点多"):
+            // 100 = 4+4 card padding + 28 name row (avatar; the name is
+            // ONE line now, ellipsised — a 2-line name was pure air on
+            // short names and still truncated on long ones) + 6 gap
+            // + 21 protocol/latency row + 2+15 meta line + 2+15
             // download line, rounded up 3 for font-metric slack.
-            .height(120.dp)
+            // No information was dropped: flag, name, protocol,
+            // latency, security/transport and download all keep a slot.
+            .height(100.dp)
             .clip(Radius.MediumShape)
             // TalkBack action label: tap selects an unselected card and
             // opens the detail of the already-selected one; the label
@@ -277,7 +286,11 @@ internal fun ServerGridCard(
                 fontSize = TypeScale.Meta,
                 lineHeight = TypeScale.MetaLine,
                 fontWeight = FontWeight.SemiBold,
-                maxLines = 2,
+                // F: one line + ellipsis. Long names (e.g.
+                // "[www.v2nodes.com] ss-…") truncate inside the name's
+                // weighted slot — they can neither push the latency
+                // slot (a sibling row) nor stretch the card.
+                maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 // P3-A: name side of the shared pair ("node-<prefix>-<id>").
                 modifier = Modifier
@@ -307,7 +320,7 @@ internal fun ServerGridCard(
                 }
             }
         }
-        Spacer(modifier = Modifier.height(Spacing.Medium))
+        Spacer(modifier = Modifier.height(Spacing.Small))
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -403,7 +416,7 @@ internal fun ServerGridCard(
             lineHeight = TypeScale.TinyLine,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = Spacing.TightGap),
+            modifier = Modifier.padding(top = 2.dp),
         )
         // Download line: the measured rate + when it was measured
         // (user feedback 2026-12-04: the results panel is gone, the
@@ -432,7 +445,7 @@ internal fun ServerGridCard(
             lineHeight = TypeScale.TinyLine,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.padding(top = Spacing.TightGap),
+            modifier = Modifier.padding(top = 2.dp),
         )
     }
 }

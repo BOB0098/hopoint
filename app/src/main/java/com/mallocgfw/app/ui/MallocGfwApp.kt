@@ -413,6 +413,11 @@ fun MallocGfwApp(
     // each of them is what made the list stop responding. Five times a
     // second is plenty for numbers the user is only glancing at.
     var lastLatencyWarmAtMs by remember { mutableStateOf(0L) }
+    // E: the group latency run's progress for the nodes page status line.
+    // Written only from testGroupLatency (start / flushBatch rhythm /
+    // finally) out of LatencyBatchRun's own bookkeeping — the UI never
+    // estimates these numbers from list state.
+    var latencyRunProgress by remember { mutableStateOf<LatencyRunProgressUi?>(null) }
     // Same throttle for the download path: it used to rebuild the sections
     // after every single node (one at a time, but a group test is still
     // dozens of rebuilds); five times a second is plenty there too.
@@ -2797,7 +2802,9 @@ fun MallocGfwApp(
         } ?: return
         val current = servers.firstOrNull { it.id == currentId } ?: return
         val nowMs = System.currentTimeMillis()
-        if (current.latencyMs > 0 ||
+        // G: "latest result is a failure" is latencyError set (or no value
+        // at all) — a preserved good value must not mask a fresh failure.
+        if ((current.latencyMs > 0 && current.latencyError == null) ||
             !com.mallocgfw.app.model.AutoSelectEngine.isFresh(current, appSettings.autoSelect, nowMs)
         ) return
         AppLogManager.append(context, "AUTO", "当前节点 ${current.name} 最新延迟检测失败，触发自动选择复核")
@@ -3123,8 +3130,21 @@ fun MallocGfwApp(
             // reasons and B-F2's measurement starts ride along in its
             // stamps, as they did in the maps this replaces.)
             val batchRun = LatencyBatchRun()
+            // E: progress bookkeeping. Total = the distinct nodes this
+            // run enqueued (pending); the second pass only re-tests a
+            // subset of them, so it never inflates the total. Tested =
+            // batchRun.verdictCount() (distinct nodes with a real
+            // verdict; a retest replaces a verdict, never double-counts).
+            val runStartedAtMs = System.currentTimeMillis()
+            latencyRunProgress = LatencyRunProgressUi(tested = 0, total = pending.size, elapsedSeconds = 0L, finished = false)
             fun flushBatch() {
                 val stamps = batchRun.drainStamps()
+                latencyRunProgress = LatencyRunProgressUi(
+                    tested = batchRun.verdictCount(),
+                    total = pending.size,
+                    elapsedSeconds = (System.currentTimeMillis() - runStartedAtMs) / 1000L,
+                    finished = false,
+                )
                 if (stamps.isEmpty) return
                 AppController.edit { StateOps.setNodeLatencies(it, stamps.results, stamps.errors, startedAtMs = stamps.startedAtMs.values.minOrNull() ?: System.currentTimeMillis(), methods = stamps.methods) }
             }
@@ -3203,6 +3223,14 @@ fun MallocGfwApp(
                 NodeLatencyTester.endDnsRound()
                 flushJob.cancel()
                 flushBatch()
+                // E: freeze the run's final tally as page state (the
+                // nodes page shows it until the next run starts).
+                latencyRunProgress = LatencyRunProgressUi(
+                    tested = batchRun.verdictCount(),
+                    total = pending.size,
+                    elapsedSeconds = (System.currentTimeMillis() - runStartedAtMs) / 1000L,
+                    finished = true,
+                )
                 // T2-3: the summary now also counts nodes skipped because
                 // they require disconnect to test (see latencySummaryMessage).
                 runtimeMessage = if (batchRun.isBatchLevelFailure()) {
@@ -3245,6 +3273,11 @@ fun MallocGfwApp(
                     usable = AutoSelectRunner.usable(context),
                     nowMs = System.currentTimeMillis(),
                     freshMs = AutoSelectEngine.freshMs(appSettings.autoSelect),
+                    // D: candidates are this run's own measured successes
+                    // (both passes are done and the final flushBatch has
+                    // landed above, so `servers` already carries them) —
+                    // never a stale-window result from another group.
+                    runMeasuredIds = batchRun.successfulIds(),
                 )
                 if (autoConnectTarget != null) {
                     AppLogManager.append(context, "AUTO", "F4：测速完成自动连接 ${autoConnectTarget.name}")
@@ -4192,6 +4225,7 @@ fun MallocGfwApp(
                             speedTestScope = appSettings.speedTestScope,
                             hideTimeoutProxies = appSettings.hideTimeoutProxies,
                             freshMs = com.mallocgfw.app.model.AutoSelectEngine.freshMs(appSettings.autoSelect),
+                            latencyProgress = latencyRunProgress,
                             // P3 merge wiring: threads the shared-transition scopes into
                             // ServersScreen -> ServerGridCard ("servers"
                             // prefix matches nodeDetailSharedPrefix on the detail side).
@@ -5445,9 +5479,9 @@ internal fun snackbarMessageForSnapshotMessage(snapshotMessage: String?): String
  * go last. Pure function — no state, no I/O.
  */
 private fun orderNodesForLatencyTest(nodes: List<ServerNode>): List<ServerNode> {
-    val tested = nodes.filter { it.latencyMs > 0 }.sortedBy { it.latencyMs }
-    val untested = nodes.filter { it.latencyTestedAtMs == 0L }
-    val failed = nodes.filter { it.latencyMs <= 0 && it.latencyTestedAtMs > 0L }
+    val tested = nodes.filter { it.latencyMs > 0 && it.latencyError == null }.sortedBy { it.latencyMs }
+    val untested = nodes.filter { it.latencyTestedAtMs == 0L && it.latencyError == null }
+    val failed = nodes.filter { (it.latencyMs <= 0 || it.latencyError != null) && it.latencyTestedAtMs > 0L }
     if (untested.isEmpty()) return tested + failed
     if (tested.isEmpty()) return untested + failed
     val total = tested.size + untested.size

@@ -354,7 +354,7 @@ internal fun HomeScreen(
                 val heroServer = currentServer
                 if (!appSettings.autoSelect.enabled && onSwitchToFastest != null && fastestServer != null &&
                     heroServer != null && fastestServer.id != heroServer.id && fastestServer.latencyMs > 0 &&
-                    heroServer.latencyMs <= 0 && heroServer.latencyTestedAtMs > 0L &&
+                    (heroServer.latencyMs <= 0 || heroServer.latencyError != null) && heroServer.latencyTestedAtMs > 0L &&
                     measurementAgeMs(heroServer.latencyTestedAtMs, System.currentTimeMillis())
                         ?.let { it <= AutoSelectEngine.freshMs(appSettings.autoSelect) } == true
                 ) {
@@ -885,7 +885,6 @@ private fun HomeStatsCard(
 private const val MAX_HOME_LIVE_CONNECTIONS = 20
 
 /** B5: a tap with no test behind it holds its card still for this long, then the pin releases. */
-private const val PIN_IDLE_TIMEOUT_MS = 5_000L
 
 /**
  * a2: live connections on Home (FlClash `ConnectionsTableCard`, connections
@@ -1518,6 +1517,10 @@ internal fun ServersScreen(
      * compiling unchanged.
      */
     freshMs: Long = Long.MAX_VALUE,
+    /** E: live progress of the group latency run in flight (or its final
+     * tally), fed from LatencyBatchRun bookkeeping in MallocGfwApp — the
+     * page renders it as a status line above the grid, never a toast. */
+    latencyProgress: LatencyRunProgressUi? = null,
     // P3 merge wiring: shared-transition scopes + key prefix ("servers"), null from any
     // other call site. See sharedElementOrSelf in MallocGfwApp.kt.
     sharedTransitionScope: SharedTransitionScope? = null,
@@ -1539,38 +1542,17 @@ internal fun ServersScreen(
     // fixed top bar next to "+", and the top bar is rendered by the
     // scaffold, outside this screen). They arrive as nonce parameters
     // above and are observed with LaunchedEffect below.
-    // bulkTestingActive still gates the Hiddify pin release (below) —
-    // the results panel it used to auto-open is gone (user feedback
-    // 2026-12-04: results are read straight off the cards).
+    // bulkTestingActive gates the B one-shot locates below — the results
+    // panel it used to auto-open is gone (user feedback 2026-12-04:
+    // results are read straight off the cards).
     val bulkTestingActive = latencyTestingIds.isNotEmpty() || downloadGroupId != null
-    // Hiddify pin (research pattern 7): the just-tapped node keeps its
-    // displayed index inside its section while latency results arrive and
-    // re-sort around it. There is no sort/filter control anymore to clear
-    // it with, so the pin releases when the test run ends instead, and the
-    // row takes its true speed position.
-    // B5: the pin lives for one gesture / one run (Hiddify:
-    // "Cleared by a new connection or sort"), not forever. It used to be
-    // rememberSaveable — surviving rotation, group switches and
-    // subscription refreshes, where its index is meaningless — and only
-    // released when a batch run ended, while background writers (monitor,
-    // auto-select) re-sort without ever touching bulkTestingActive. The
-    // extra releases (group change, another node selected, the pinned
-    // node's own result landing, idle timeout) live below, next to the
-    // group state they read.
-    var pinnedNodeId by remember { mutableStateOf<String?>(null) }
-    var pinnedIndex by remember { mutableStateOf<Int?>(null) }
-    var pinnedAtMs by remember { mutableStateOf(0L) }
-    // The pin holds while a test run is in flight (bulkTestingActive stays
-    // true until the last node of the run finishes — every id is marked
-    // in-flight up front) and releases the moment the run ends, so the
-    // final order is the true speed order. First composition also lands
-    // here with testing inactive; clearing an already-null pin is a no-op.
-    LaunchedEffect(bulkTestingActive) {
-        if (!bulkTestingActive) {
-            pinnedNodeId = null
-            pinnedIndex = null
-        }
-    }
+    // C (2026-12-06 field fix): the Hiddify pin is GONE. It re-inserted the
+    // tapped node at its recorded index while results re-sorted around it,
+    // and together with the grid's key anchoring it dragged the viewport
+    // after a tapped node when that node sank (a tapped timeout node took
+    // the user to the bottom of the list). Selection now only marks /
+    // connects; it never moves a row and never moves the viewport. The
+    // only automatic scrolls left are the one-shot best-node locates (B).
 
     // FlClash proxies tab: one group at a time. The chip bar shows the
     // stored group (or the group holding the selected node, or the
@@ -1591,12 +1573,10 @@ internal fun ServersScreen(
     // refused and DNS failure all land here, exactly like FlClash's
     // single int delay, which does not distinguish them either.
     // Display filter only: sort + pin run first, unchanged.
-    val visible = remember(currentSection, pinnedNodeId, pinnedIndex, hideTimeoutProxies, selectedServerId, freshMs) {
+    val visible = remember(currentSection, hideTimeoutProxies, selectedServerId, latencyTestingIds) {
         val sorted = sortSectionNodes(
             nodes = currentSection?.servers.orEmpty(),
-            pinnedNodeId = pinnedNodeId,
-            pinnedIndex = pinnedIndex,
-            freshMs = freshMs,
+            testingIds = latencyTestingIds,
         )
         if (!hideTimeoutProxies) {
             sorted
@@ -1657,38 +1637,35 @@ internal fun ServersScreen(
     val gridGroupId = currentSection?.group?.id.orEmpty()
     val gridState = rememberSaveable(key = "servers-grid-$gridGroupId", saver = LazyGridState.Saver) { LazyGridState() }
 
-    // B5: the rest of the pin's lifetime (Hiddify: cleared by a new
-    // connection or sort — here the equivalents are a group change and
-    // another node becoming selected). An index from another group's list
-    // is meaningless, and the pin only ever applies to the selected node.
-    // The pinned node's own result landing ends the gesture too: its
-    // position is final then, so it takes its true place while the rest
-    // keeps sorting around it. Last, an idle timeout: a tap with no test
-    // behind it must not freeze the card forever while background writes
-    // re-sort around it. (During a run the timeout stays out of the way:
-    // the run-end release above owns that case.)
-    LaunchedEffect(gridGroupId) {
-        pinnedNodeId = null
-        pinnedIndex = null
+    // B (2026-12-06): one-shot locates to the best node. Two triggers,
+    // each firing at most once per run, so the page never fights a user
+    // who is scrolling by hand: (1) the first measured success appears
+    // mid-run while the user has not scrolled during this run — the best
+    // node surfaces at the top; (2) the run completes — the grid returns
+    // to the top where the final best node sits. Tapping a card (C)
+    // never scrolls.
+    var runWasActive by remember { mutableStateOf(false) }
+    var firstBestLocated by remember { mutableStateOf(false) }
+    var userScrolledDuringRun by remember { mutableStateOf(false) }
+    LaunchedEffect(gridState.isScrollInProgress) {
+        if (gridState.isScrollInProgress && bulkTestingActive) userScrolledDuringRun = true
     }
-    LaunchedEffect(selectedServerId) {
-        if (pinnedNodeId != null && selectedServerId != pinnedNodeId) {
-            pinnedNodeId = null
-            pinnedIndex = null
+    val bestVisibleId = visible.firstOrNull()
+        ?.takeIf { it.latencyMs > 0 && it.id !in latencyTestingIds }?.id
+    LaunchedEffect(bestVisibleId, bulkTestingActive) {
+        if (bulkTestingActive && bestVisibleId != null && !firstBestLocated && !userScrolledDuringRun) {
+            firstBestLocated = true
+            gridState.animateScrollToItem(0)
         }
     }
-    val pinnedTestedAtMs = currentSection?.servers?.firstOrNull { it.id == pinnedNodeId }?.latencyTestedAtMs
-    LaunchedEffect(pinnedNodeId, pinnedTestedAtMs) {
-        if (pinnedNodeId != null && pinnedTestedAtMs != null && pinnedTestedAtMs > pinnedAtMs) {
-            pinnedNodeId = null
-            pinnedIndex = null
+    LaunchedEffect(bulkTestingActive) {
+        if (bulkTestingActive) {
+            firstBestLocated = false
+            userScrolledDuringRun = false
+        } else if (runWasActive && visible.isNotEmpty()) {
+            gridState.animateScrollToItem(0)
         }
-    }
-    LaunchedEffect(pinnedNodeId, bulkTestingActive) {
-        if (pinnedNodeId == null || bulkTestingActive) return@LaunchedEffect
-        delay(PIN_IDLE_TIMEOUT_MS)
-        pinnedNodeId = null
-        pinnedIndex = null
+        runWasActive = bulkTestingActive
     }
 
     // b3 (FlClash proxies.dart:169 top-bar locate icon → tab.dart:79
@@ -1715,14 +1692,6 @@ internal fun ServersScreen(
     // empty state, never both (research pattern 8).
     val showLoading = serversLoading && subscriptionSections.isEmpty()
     val showEmpty = !showLoading && allNodes.isEmpty()
-    // Records the tapped card's displayed index for the pin (research
-    // pattern 7). Set before the select/detail action runs.
-    fun pinRow(id: String) {
-        pinnedNodeId = id
-        pinnedIndex = visible.indexOfFirst { it.id == id }.takeIf { it >= 0 }
-        pinnedAtMs = System.currentTimeMillis()
-    }
-
     // The page is a fixed column now (FlClash proxies tab): the chip
     // bar stays put, only the grid scrolls. The summary header is gone
     // (user feedback 2026-12-04: its numbers now live on the cards), so
@@ -1758,6 +1727,30 @@ internal fun ServersScreen(
                 currentGroupId = currentSection?.group?.id.orEmpty(),
                 onSelectGroup = onSelectGroup,
                 modifier = Modifier.padding(bottom = Spacing.XXLarge),
+            )
+        }
+        // E: run progress as page state (top area, above the grid):
+        // same numbers the engine's LatencyBatchRun keeps — tested/total
+        // and elapsed — updated on the flush rhythm, never a toast.
+        latencyProgress?.let { progress ->
+            Text(
+                text = if (progress.finished) {
+                    uiText(
+                        "测速完成 已测 ${progress.tested}/${progress.total} · 用时 ${progress.elapsedSeconds}s",
+                        "Test done ${progress.tested}/${progress.total} · ${progress.elapsedSeconds}s",
+                        "Готово ${progress.tested}/${progress.total} · ${progress.elapsedSeconds} с",
+                    )
+                } else {
+                    uiText(
+                        "测速中 已测 ${progress.tested}/${progress.total} · ${progress.elapsedSeconds}s",
+                        "Testing ${progress.tested}/${progress.total} · ${progress.elapsedSeconds}s",
+                        "Проверка ${progress.tested}/${progress.total} · ${progress.elapsedSeconds} с",
+                    )
+                },
+                color = TextSecondary,
+                fontSize = TypeScale.Meta,
+                lineHeight = TypeScale.MetaLine,
+                modifier = Modifier.padding(start = Spacing.TightGap, bottom = Spacing.XSmall),
             )
         }
         Box(modifier = Modifier.weight(1f)) {
@@ -1860,14 +1853,10 @@ internal fun ServersScreen(
                             selected = selectedServerId == server.id,
                             testing = latencyTestingIds.contains(server.id),
                             provisional = latencyProvisionalIds.contains(server.id),
-                            onSelect = {
-                                pinRow(server.id)
-                                onSelectServer(server.id)
-                            },
-                            onOpenDetail = {
-                                pinRow(server.id)
-                                onOpenServerDetail(server.id)
-                            },
+                            // C: a tap only selects / opens detail —
+                            // no pin, no scroll, the viewport stays put.
+                            onSelect = { onSelectServer(server.id) },
+                            onOpenDetail = { onOpenServerDetail(server.id) },
                             onTestLatency = { onTestLatency(server.id) },
                             sharedTransitionScope = sharedTransitionScope,
                             animatedVisibilityScope = animatedVisibilityScope,
@@ -1893,74 +1882,66 @@ internal fun ServersScreen(
 }
 
 /**
- * Sorts one section's visible rows by measured speed — the Hiddify
- * default (ProxiesSort 延迟). Groups, in order: fresh tested nodes by
- * latency ascending, then by measured download speed descending when
- * latencies tie, then by name for a stable order; stale tested nodes
- * next (same inner order — they are measurements, just old); never
- * tested nodes after that; failed nodes (tested, latencyMs <= 0) last.
- * The two tail groups keep subscription order: the sort is stable and
- * the comparator returns 0 inside them, so a failed node no longer
- * outranks a never-tested one just because it still carries an old
- * download speed. Only real measurements rank: there is no per-node
- * upload measurement in this app (the engine has no upload test), so
- * download speed is the only speed key and nothing is fabricated. The
- * list re-sorts itself as results land, so after a speed test the
- * fastest nodes are on top with no user action — batch dialog and
- * single-node tests alike. A pinned node (just tapped) is moved back to
- * its recorded display index, so latency results re-sort around it
- * instead of flinging it away (Hiddify pin, research pattern 7); the pin
- * releases when the test run ends (ServersScreen).
+ * E: the nodes page's speed-test progress line state. [tested] and
+ * [total] come straight from the run's LatencyBatchRun bookkeeping in
+ * MallocGfwApp (distinct nodes with a real verdict / distinct nodes
+ * enqueued this run — second-pass retries are already inside [total]
+ * and never double-counted); [elapsedSeconds] is wall time since the
+ * run started. Rendered as page state above the grid, never a toast.
+ */
+internal data class LatencyRunProgressUi(
+    val tested: Int,
+    val total: Int,
+    val elapsedSeconds: Long,
+    val finished: Boolean,
+)
+
+/**
+ * Sorts one section's rows for display — the user's rule (2026-12-06
+ * field report), in order:
  *
- * B4: a stale latency is demoted below fresh ones — a 3-day-old 100 ms
- * no longer outranks a just-measured 500 ms. [freshMs] is the shared
- * auto-select window (A3/A4), not a new one; the default (no window)
- * keeps the old behaviour for callers that don't pass settings.
- * B7: failed sorts after never-tested, and the tail keeps subscription
- * order — the old comparator's downloadBps/name tie-breaks let a failed
- * node outrank a never-tested one and said "subscription order" while
- * doing name order.
+ *  0. measured-and-working nodes (latencyMs > 0) first, latency
+ *     ascending across the WHOLE list — no untested or in-flight node
+ *     may interleave, and there is no fresh/stale split: an older real
+ *     measurement still outranks "not measured yet" (the old B4 split
+ *     put a just-measured 1605 ms BELOW a still-in-flight node whose
+ *     hours-old 300 ms sat in the 16 h freshness window, which is
+ *     exactly the disorder in the field screenshot);
+ *  1. not-yet-measured nodes next: still in flight this run
+ *     ([testingIds]) or never tested — input order. An in-flight node
+ *     ranks HERE, never by its stored previous latency: while its card
+ *     shows "…" the old number must not buy it a front seat (the F5
+ *     misjudgement: the comparator never saw the in-flight set, so
+ *     mid-run the page mixed fresh numbers with ellipses ordered by
+ *     stale results);
+ *  2. failed nodes (tested, latencyMs <= 0) sink to the bottom, input
+ *     order — unless they are being re-tested, in which case tier 1
+ *     applies until the new verdict lands.
+ *
+ * Inside tier 0, equal latencies break by download speed descending,
+ * then name, for a stable readable order. Pure and deterministic.
  */
 internal fun sortSectionNodes(
     nodes: List<ServerNode>,
-    pinnedNodeId: String?,
-    pinnedIndex: Int?,
-    nowMs: Long = System.currentTimeMillis(),
-    freshMs: Long = Long.MAX_VALUE,
-): List<ServerNode> {
-    var list = nodes.sortedWith(Comparator { a, b ->
-        // B7 group rank: 0 fresh tested, 1 stale tested, 2 never tested,
-        // 3 failed. Inside the tested groups the old keys apply
-        // (latency, then download, then name); inside the tail groups the
-        // comparator returns 0 and the stable sort keeps subscription
-        // order.
-        fun rank(node: ServerNode): Int = when {
-            node.latencyMs > 0 && measurementAgeMs(node.latencyTestedAtMs, nowMs)?.let { it <= freshMs } == true -> 0
-            node.latencyMs > 0 -> 1
-            node.latencyTestedAtMs == 0L -> 2
-            else -> 3
-        }
-        val rankA = rank(a)
-        val rankB = rank(b)
-        if (rankA != rankB) return@Comparator rankA - rankB
-        if (rankA > 1) return@Comparator 0
-        val byLatency = a.latencyMs.compareTo(b.latencyMs)
-        if (byLatency != 0) return@Comparator byLatency
-        val byDownload = b.downloadBps.coerceAtLeast(0L).compareTo(a.downloadBps.coerceAtLeast(0L))
-        if (byDownload != 0) return@Comparator byDownload
-        a.name.lowercase().compareTo(b.name.lowercase())
-    })
-    if (pinnedNodeId != null && pinnedIndex != null) {
-        val current = list.indexOfFirst { it.id == pinnedNodeId }
-        if (current >= 0 && current != pinnedIndex) {
-            val mutable = list.toMutableList()
-            val node = mutable.removeAt(current)
-            mutable.add(pinnedIndex.coerceIn(0, mutable.size), node)
-            list = mutable
-        }
+    testingIds: Set<String> = emptySet(),
+): List<ServerNode> = nodes.sortedWith(Comparator { a, b ->
+    fun rank(node: ServerNode): Int = when {
+        node.id in testingIds -> 1
+        node.latencyMs > 0 && node.latencyError == null -> 0
+        node.latencyError != null -> 2
+        node.latencyTestedAtMs == 0L -> 1
+        else -> 2
     }
-    return list
-}
+    val rankA = rank(a)
+    val rankB = rank(b)
+    if (rankA != rankB) return@Comparator rankA - rankB
+    if (rankA != 0) return@Comparator 0
+    val byLatency = a.latencyMs.compareTo(b.latencyMs)
+    if (byLatency != 0) return@Comparator byLatency
+    val byDownload = b.downloadBps.coerceAtLeast(0L).compareTo(a.downloadBps.coerceAtLeast(0L))
+    if (byDownload != 0) return@Comparator byDownload
+    a.name.lowercase().compareTo(b.name.lowercase())
+})
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -2116,7 +2097,7 @@ internal fun NodeDetailScreen(
             SurfaceCard {
                 // F3: failed means tested but no latency (same definition
                 // as the grid card), so the pill carries the reason.
-                val detailFailed = server != null && server.latencyMs <= 0 && server.latencyTestedAtMs > 0L
+                val detailFailed = server != null && (server.latencyMs <= 0 || server.latencyError != null) && server.latencyTestedAtMs > 0L
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,

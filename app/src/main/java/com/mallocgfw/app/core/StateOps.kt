@@ -892,7 +892,19 @@ object StateOps {
                     )
                 }
                 node.copy(
-                    latencyMs = latency ?: 0,
+                    // G (2026-12-06): a failed probe NEVER erases the last
+                    // good value. Every latency writer funnels through
+                    // here (UI batch/single tests, NodeMonitor heartbeat,
+                    // AutoSelectRunner, the service's health/connect
+                    // failure recorders, MCP), and the old `?: 0` let any
+                    // one of them blank a healthy node's latency — the
+                    // home hero then flipped number -> "--" -> number as
+                    // writers alternated during a batch run. A failure
+                    // now only moves the freshness/failure markers:
+                    // latencyTestedAtMs (last attempt), latencyError
+                    // (cleared by the next success) and stable=false;
+                    // the value itself is replaced only by a success.
+                    latencyMs = latency ?: node.latencyMs,
                     stable = latency != null,
                     latencyTestedAtMs = nowMs,
                     latencyError = when {
