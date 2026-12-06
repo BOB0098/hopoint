@@ -40,7 +40,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -84,28 +83,16 @@ import com.mallocgfw.app.ui.theme.Surface as SurfaceTone
 import com.mallocgfw.app.ui.theme.SurfaceLow
 import com.mallocgfw.app.ui.theme.TextPrimary
 import com.mallocgfw.app.ui.theme.TextSecondary
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import org.json.JSONArray
 import org.json.JSONObject
 
-/**
- * The app's single snackbar queue (P0 M4, X1). The host lives at the root in
- * [MallocGfwApp]; this state is shared so any screen or plain callback can
- * post a message without threading a host state through every call site.
- * Messages queue in order; posting never blocks the caller.
- */
-internal val appSnackbarHostState = SnackbarHostState()
-private val appSnackbarScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-
-/** Posts [message] to the root snackbar. No-op for blank text. */
-internal fun showAppSnackbar(message: String) {
-    if (message.isBlank()) return
-    appSnackbarScope.launch { appSnackbarHostState.showSnackbar(message) }
-}
+// No floating notice channel exists in this app anymore: the root
+// Snackbar host and its queue were removed at the user's request (every
+// black bar is gone, 2026-12-06). Transient outcomes are page state
+// (runtimeMessage / per-screen message state) or are not presented at
+// all. Do not reintroduce a Snackbar or Toast presentation channel;
+// NoSnackbarInvariantTest pins this.
 
 
 @Composable

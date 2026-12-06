@@ -7,7 +7,6 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.PersistableBundle
-import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -261,10 +260,9 @@ private fun copySensitiveText(context: Context, text: String) {
         clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
     }
     clipboard.setPrimaryClip(clip)
-    // Android 13+ shows its own confirmation.
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-        Toast.makeText(context, tr("已复制", "Copied", "Скопировано"), Toast.LENGTH_SHORT).show()
-    }
+    // Android 13+ shows its own confirmation; below it copy is silent.
+    // No Toast: the user ordered every black bar removed (2026-12-06),
+    // including this previously-kept "Copied" toast.
 }
 
 /** Before writing a backup: what it holds and that it isn't encrypted. */

@@ -5,9 +5,11 @@ import org.junit.Test
 
 /**
  * A-F8 (2026-12-06): every xraySnapshot.message / vpnSnapshot.message used
- * to be forwarded unconditionally to runtimeMessage, which the root
- * LaunchedEffect routes to the Snackbar — the "black toast" showing raw
- * core text / stale progress lines on every core state change. The two
+ * to be forwarded unconditionally to runtimeMessage, which at the time
+ * the root LaunchedEffect routed to the Snackbar — the "black toast"
+ * showing raw core text / stale progress lines on every core state
+ * change. (The Snackbar channel itself has since been removed entirely;
+ * see NoSnackbarInvariantTest.) The two
  * snapshot effects in MallocGfwApp now go through
  * [snackbarMessageForSnapshotMessage], which must never produce a
  * Snackbar message: snapshot messages are page state (VpnRuntimeStore →
@@ -35,6 +37,8 @@ class SnapshotMessageSnackbarTest {
         assertNull(snackbarMessageForSnapshotMessage("官方 Xray 内核已就绪"))
         assertNull(snackbarMessageForSnapshotMessage("正在启动 Xray 内核…"))
         assertNull(snackbarMessageForSnapshotMessage("Xray 已停止"))
+        // The 1.0.3 real-device black bar on the launch screen.
+        assertNull(snackbarMessageForSnapshotMessage("正在准备官方 Xray 资产…"))
     }
 
     @Test

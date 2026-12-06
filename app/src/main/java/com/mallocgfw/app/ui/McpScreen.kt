@@ -109,12 +109,11 @@ internal fun McpScreen(
         McpRuntime.restartIfRunning(context)
     }
 
-    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (!granted) {
-            showAppSnackbar(
-                tr3("未授予通知权限：需要确认的操作只能在打开 App 时处理。", "No notification permission: approvals only work while the app is open.", "Нет разрешения на уведомления: подтверждать можно только в открытом приложении."),
-            )
-        }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        // A denied notification permission is not announced with a
+        // floating notice (the app has none anymore); approvals simply
+        // only work while the app is open, which the screen's own
+        // status text reflects.
         McpRuntime.start(context)
     }
 
@@ -527,11 +526,8 @@ internal fun copyToClipboard(context: Context, text: String, sensitive: Boolean)
         clip.description.extras = PersistableBundle().apply { putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true) }
     }
     clipboard.setPrimaryClip(clip)
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-        // Android 13+ shows its own "Copied" notice; below it the snackbar is the feedback.
-        showAppSnackbar(com.mallocgfw.app.model.tr("已复制", "Copied", "Скопировано"))
-    }
+    // No in-app "Copied" feedback: Android 13+ shows the system's own
+    // clipboard notice, and below it copy is silent — the app has no
+    // Snackbar/Toast channel anymore (user instruction, 2026-12-06).
 }
-
-private fun tr3(zh: String, en: String, ru: String) = com.mallocgfw.app.model.tr(zh, en, ru)
 
