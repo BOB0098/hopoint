@@ -208,17 +208,23 @@ object NodeMonitor {
             // B-F2 freshness: when each node's measurement started, so a
             // long round cannot overwrite fresher results with late ones.
             val batchedStartedAt = mutableMapOf<String, Long>()
+            // F2 (RC1): the producing method per node, for method-aware
+            // write-back (a TCP result never lands in latencyMs).
+            val batchedMethods = mutableMapOf<String, String>()
             var tested = 0
             var succeeded = 0
             fun flushBatch() {
                 var starts: Map<String, Long> = emptyMap()
+                var methods: Map<String, String> = emptyMap()
                 val batch = synchronized(batched) {
                     if (batched.isEmpty()) return
                     starts = batchedStartedAt.toMap()
                     batchedStartedAt.clear()
+                    methods = batchedMethods.toMap()
+                    batchedMethods.clear()
                     batched.toMap().also { batched.clear() }
                 }
-                AppController.edit { StateOps.setNodeLatencies(it, batch, startedAtMs = starts.values.minOrNull() ?: System.currentTimeMillis()) }
+                AppController.edit { StateOps.setNodeLatencies(it, batch, startedAtMs = starts.values.minOrNull() ?: System.currentTimeMillis(), methods = methods) }
             }
             try {
                 val work = Channel<ServerNode>(Channel.UNLIMITED)
@@ -232,24 +238,40 @@ object NodeMonitor {
                                 // cancelled round must not stamp the node
                                 // failed (runCatching would swallow it).
                                 val nodeStartedAtMs = System.currentTimeMillis()
+                                // F2: the monitor is a batch path — no TCP
+                                // or temporary-core fallback, and a node
+                                // that couldn't be measured (or a broken
+                                // probe pipe) is skipped unstamped rather
+                                // than stamped failed.
+                                var skipNode = false
+                                var method = ""
                                 val latency = try {
-                                    NodeLatencyTester.measure(
+                                    NodeLatencyTester.measureDetailed(
                                         app,
                                         node,
                                         allowTemporaryCore = false,
                                         testUrl = state.settings.delayTestUrl,
                                         timeoutSeconds = state.settings.delayTestTimeoutSeconds,
                                         owner = SpeedTestOwner.MONITOR,
-                                    )
+                                        batchMode = true,
+                                    ).also { method = it.method }.latencyMs
                                 } catch (cancelled: CancellationException) {
                                     throw cancelled
+                                } catch (_: NodeLatencyTester.NodeUnmeasurableException) {
+                                    skipNode = true
+                                    null
+                                } catch (_: NodeLatencyTester.BatchProbeUnavailableException) {
+                                    skipNode = true
+                                    null
                                 } catch (_: Exception) {
                                     null
                                 }
+                                if (skipNode) continue
                                 var flushNow = false
                                 synchronized(batched) {
                                     batched[node.id] = latency
                                     batchedStartedAt[node.id] = nodeStartedAtMs
+                                    if (method.isNotBlank()) batchedMethods[node.id] = method
                                     tested++
                                     if (latency != null) succeeded++
                                     flushNow = batched.size >= FLUSH_EVERY

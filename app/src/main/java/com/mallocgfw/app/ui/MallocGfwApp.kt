@@ -2840,7 +2840,7 @@ fun MallocGfwApp(
         announce: Boolean,
         timeoutSecondsOverride: Int? = null,
         batchMode: Boolean = false,
-        report: ((String, Int?, Throwable?, Long) -> Unit)? = null,
+        report: ((String, Int?, Throwable?, Long, String) -> Unit)? = null,
     ) {
         // B-F2 freshness: when this measurement started. The result is
         // stamped with its completion time, but a measurement that
@@ -2865,7 +2865,7 @@ fun MallocGfwApp(
             // S3: the staged probe reports "no result yet" after 1 s so
             // the row can say so; the real answer still replaces it.
             runCatching {
-                NodeLatencyTester.measureStaged(
+                NodeLatencyTester.measureStagedDetailed(
                     context,
                     server,
                     allowTemporaryCore,
@@ -2875,13 +2875,16 @@ fun MallocGfwApp(
                     batchMode = batchMode,
                 )
             }
-                .onSuccess { latency ->
+                .onSuccess { outcome ->
+                    val latency = outcome.latencyMs
                     if (report != null) {
-                        report(nodeId, latency, null, startedAtMs)
+                        report(nodeId, latency, null, startedAtMs, outcome.method)
                         latencyStateChanged = true
                     } else {
                         val before = servers.firstOrNull { it.id == nodeId }
-                        AppController.edit { StateOps.setNodeLatency(it, nodeId, latency, startedAtMs = startedAtMs) }
+                        // F2 (RC1): the method rides along — a TCP result
+                        // is downgraded by StateOps to tcpLatencyMs only.
+                        AppController.edit { StateOps.setNodeLatency(it, nodeId, latency, startedAtMs = startedAtMs, method = outcome.method) }
                         if (before != null && before != servers.firstOrNull { it.id == nodeId }) latencyStateChanged = true
                     }
                     AppLogManager.append(context, "LATENCY", "节点检测成功：${server.name} -> ${latency} ms")
@@ -2895,8 +2898,14 @@ fun MallocGfwApp(
                     // can say why it failed instead of just "failed".
                     val failureReason = error.message?.take(200)
                     if (report != null) {
-                        report(nodeId, null, error, startedAtMs)
+                        report(nodeId, null, error, startedAtMs, "")
                         latencyStateChanged = true
+                    } else if (error is NodeLatencyTester.NodeUnmeasurableException) {
+                        // F2: the probe never ran for this node (no config
+                        // / gate refusal) — that is not a node verdict, so
+                        // nothing is stamped; the message above still
+                        // tells the user why nothing was measured.
+                        AppLogManager.append(context, "LATENCY", "节点本轮未测：${server.name}（${error.message}）")
                     } else {
                         singleTestFailed = true
                         val before = servers.firstOrNull { it.id == nodeId }
@@ -3114,7 +3123,7 @@ fun MallocGfwApp(
             fun flushBatch() {
                 val stamps = batchRun.drainStamps()
                 if (stamps.isEmpty) return
-                AppController.edit { StateOps.setNodeLatencies(it, stamps.results, stamps.errors, startedAtMs = stamps.startedAtMs.values.minOrNull() ?: System.currentTimeMillis()) }
+                AppController.edit { StateOps.setNodeLatencies(it, stamps.results, stamps.errors, startedAtMs = stamps.startedAtMs.values.minOrNull() ?: System.currentTimeMillis(), methods = stamps.methods) }
             }
             val flushJob = scope.launch {
                 while (isActive) {
@@ -3148,8 +3157,8 @@ fun MallocGfwApp(
                                     announce = false,
                                     timeoutSecondsOverride = timeoutSecondsOverride,
                                     batchMode = true,
-                                ) { nodeId, latency, error, startedAt ->
-                                    batchRun.record(nodeId, latency, error, startedAt)
+                                ) { nodeId, latency, error, startedAt, method ->
+                                    batchRun.record(nodeId, latency, error, startedAt, method)
                                     if (batchRun.pendingCount() >= 10) flushBatch()
                                 }
                             }

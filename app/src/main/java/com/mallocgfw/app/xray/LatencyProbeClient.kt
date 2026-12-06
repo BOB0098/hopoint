@@ -52,8 +52,18 @@ object LatencyProbeClient {
     private var connection: ServiceConnection? = null
     private var idleJob: Job? = null
 
-    suspend fun pingBatch(context: Context, items: List<Item>, timeoutSeconds: Int, url: String): List<Result> {
+    /**
+     * [url] is the primary target (kept for callers that have only one);
+     * [urls] is the full ordered target list (F2: the Go side tries them
+     * in order inside the one shared budget and the first answer wins).
+     * The payload always carries both: `url` for older cores, `urls` for
+     * the libxray-0003 multi-target probe. The binder wait stays
+     * timeout + 10 s — the Go side already shares the budget across its
+     * attempts, so no retry allowance is stacked on here.
+     */
+    suspend fun pingBatch(context: Context, items: List<Item>, timeoutSeconds: Int, url: String, urls: List<String> = listOf(url)): List<Result> {
         require(items.isNotEmpty() && items.size <= MAX_BATCH)
+        val targets = urls.ifEmpty { listOf(url) }
         val request = JSONObject()
             .put("apiVersion", LIBXRAY_API_VERSION)
             .put("method", "pingBatch")
@@ -62,7 +72,8 @@ object LatencyProbeClient {
                 JSONObject()
                     .put("configs", JSONArray().apply { items.forEach { put(JSONObject().put("xrayJson", it.xrayJson).put("outboundTag", it.outboundTag)) } })
                     .put("timeout", timeoutSeconds)
-                    .put("url", url),
+                    .put("url", targets.first())
+                    .put("urls", JSONArray().apply { targets.forEach { put(it) } }),
             )
             .toString()
         val raw = try {

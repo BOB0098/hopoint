@@ -173,16 +173,22 @@ object AutoSelectRunner {
             // moment this round's measuring started (nowMs, taken just
             // above), so a result this round queued for cannot
             // overwrite a fresher one a later-starting run landed.
-            val measured = measureLatencies(app, toMeasure, state.settings.delayTestUrl, state.settings.delayTestTimeoutSeconds).toMutableMap()
+            val measuredDetailed = measureLatencies(app, toMeasure, state.settings.delayTestUrl, state.settings.delayTestTimeoutSeconds)
+            val measured = measuredDetailed.mapValues { it.value.latencyMs }.toMutableMap()
+            // F2 (RC1): the producing method per node, so a TCP result is
+            // downgraded at write-back and never poses as a real latency.
+            val measuredMethods = measuredDetailed.mapValues { it.value.method }.toMutableMap()
             val latencies = (measured + cached.associate { it.id to it.latencyMs.takeIf { ms -> ms > 0 } }).toMutableMap()
             // One failed check of the node in use isn't enough to leave it.
             if (current != null && current.id in latencies && latencies[current.id] == null) {
-                latencies[current.id] = runCatching {
-                    NodeLatencyTester.measure(app, current, true, state.settings.delayTestUrl, state.settings.delayTestTimeoutSeconds, owner = SpeedTestOwner.AUTO_SELECT)
+                val outcome = runCatching {
+                    NodeLatencyTester.measureDetailed(app, current, true, state.settings.delayTestUrl, state.settings.delayTestTimeoutSeconds, owner = SpeedTestOwner.AUTO_SELECT)
                 }.getOrNull()
+                latencies[current.id] = outcome?.latencyMs
                 measured[current.id] = latencies[current.id]
+                outcome?.let { measuredMethods[current.id] = it.method }
             }
-            AppController.edit { StateOps.setNodeLatencies(it, measured, startedAtMs = nowMs) }
+            AppController.edit { StateOps.setNodeLatencies(it, measured, startedAtMs = nowMs, methods = measuredMethods) }
             val measurements = AutoSelectEngine.Measurements(latencies)
 
             if (settings.usesDownload && (!settings.speedOnUnmeteredOnly || NodeSpeedTester.onUnmeteredNetwork(app))) {
@@ -222,9 +228,15 @@ object AutoSelectRunner {
         }
     }
 
-    private suspend fun measureLatencies(context: Context, nodes: List<ServerNode>, testUrl: String, timeoutSeconds: Int): Map<String, Int?> = coroutineScope {
+    /** One measured node: the latency (null = failed) and the method that produced it (F2, RC1). */
+    private data class MeasuredLatency(val latencyMs: Int?, val method: String)
+
+    private suspend fun measureLatencies(context: Context, nodes: List<ServerNode>, testUrl: String, timeoutSeconds: Int): Map<String, MeasuredLatency> = coroutineScope {
         nodes.map { node ->
-            async { node.id to runCatching { NodeLatencyTester.measure(context, node, true, testUrl, timeoutSeconds, owner = SpeedTestOwner.AUTO_SELECT) }.getOrNull() }
+            async {
+                val outcome = runCatching { NodeLatencyTester.measureDetailed(context, node, true, testUrl, timeoutSeconds, owner = SpeedTestOwner.AUTO_SELECT) }.getOrNull()
+                node.id to MeasuredLatency(outcome?.latencyMs, outcome?.method ?: "")
+            }
         }.awaitAll().toMap()
     }
 

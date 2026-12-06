@@ -227,11 +227,21 @@ data class ServerNode(
     val qualityHistory: NodeQualityHistory = NodeQualityHistory(),
     /** Last latency failure, in the probe's own words (F3); null when the last test succeeded or never ran. */
     val latencyError: String? = null,
+    /**
+     * F2 (RC1): which probe produced [latencyMs] — "" (never / legacy),
+     * "real" (a real request through the node), "tempCore" (a real request
+     * through a temporary core) or "tcp" (a bare TCP connect). A "tcp"
+     * result never lands in [latencyMs] at all: it lives in [tcpLatencyMs]
+     * only, so a weak signal can never pose as a real latency.
+     */
+    val latencyProbeMethod: String = "",
+    /** F2 (RC1): the bare-TCP connect time, kept apart from [latencyMs]; null when never TCP-probed. */
+    val tcpLatencyMs: Int? = null,
 )
 
 /** Keeps [old]'s latency time and download result (the same node, re-imported or edited). */
 fun ServerNode.withMeasurementsOf(old: ServerNode): ServerNode =
-    copy(latencyTestedAtMs = old.latencyTestedAtMs, downloadBps = old.downloadBps, downloadTestedAtMs = old.downloadTestedAtMs, qualityHistory = old.qualityHistory, latencyError = old.latencyError)
+    copy(latencyTestedAtMs = old.latencyTestedAtMs, downloadBps = old.downloadBps, downloadTestedAtMs = old.downloadTestedAtMs, qualityHistory = old.qualityHistory, latencyError = old.latencyError, latencyProbeMethod = old.latencyProbeMethod, tcpLatencyMs = old.tcpLatencyMs)
 
 /** [ServerNode.downloadBps] of a node whose download test failed. */
 const val DOWNLOAD_FAILED = -1L
@@ -650,7 +660,16 @@ enum class SpeedTestScope(val count: Int?) {
 }
 
 /** Delay test defaults (a8): the probe address and per-request timeout. */
-const val DEFAULT_DELAY_TEST_URL = "http://www.gstatic.com/generate_204"
+const val DEFAULT_DELAY_TEST_URL = "https://www.gstatic.com/generate_204"
+
+/**
+ * F2 (RC1): the pre-F2 default probe URL. A stored settings value equal
+ * to it was never a user choice — it is the old default riding along —
+ * so the settings load migrates it to [DEFAULT_DELAY_TEST_URL] (see
+ * AppStateStore). Any other stored value is a real user choice and is
+ * kept as-is.
+ */
+const val LEGACY_DEFAULT_DELAY_TEST_URL = "http://www.gstatic.com/generate_204"
 // Settings subtraction 2026-12-06 (baseline section 7 item 4, peers
 // section 3.4): the timeout left the settings UI; the built-in value is
 // 5 s — the old default of 4 s sat below the 5-8 s range every peer that

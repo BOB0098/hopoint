@@ -454,6 +454,8 @@ object AppStateStore {
                         put("downloadTestedAtMs", server.downloadTestedAtMs)
                         put("latencyError", server.latencyError)
                         put("qualityHistory", server.qualityHistory.toJson())
+                        put("latencyProbeMethod", server.latencyProbeMethod)
+                        putOpt("tcpLatencyMs", server.tcpLatencyMs)
                     })
                 }
             })
@@ -629,7 +631,11 @@ object AppStateStore {
             speedTestForceRetest = optBoolean("speedTestForceRetest", defaults.speedTestForceRetest),
             speedTestServer = optString("speedTestServer", defaults.speedTestServer)
                 .takeIf { SpeedTestServers.isPreset(it) || SpeedTestServers.isValidCustomUrl(it) } ?: defaults.speedTestServer,
+            // F2: a stored value equal to the old http default was the
+            // default riding along, not a user choice — migrate it to
+            // the new https default. Any other stored value is kept.
             delayTestUrl = optString("delayTestUrl", defaults.delayTestUrl)
+                .let { if (it == LEGACY_DEFAULT_DELAY_TEST_URL) defaults.delayTestUrl else it }
                 .takeIf { SpeedTestServers.isValidCustomUrl(it) } ?: defaults.delayTestUrl,
             delayTestTimeoutSeconds = optInt("delayTestTimeoutSeconds", defaults.delayTestTimeoutSeconds)
                 .takeIf { it in 1..15 } ?: defaults.delayTestTimeoutSeconds,
@@ -733,6 +739,9 @@ object AppStateStore {
                 latencyError = item.optString("latencyError", "").takeIf { it.isNotBlank() },
                 // Missing on saves from before scoring: nothing learned yet.
                 qualityHistory = NodeQualityHistory.fromJson(item.optJSONArray("qualityHistory")),
+                // Missing on saves from before F2: no probe method recorded yet.
+                latencyProbeMethod = item.optString("latencyProbeMethod", ""),
+                tcpLatencyMs = if (item.has("tcpLatencyMs") && !item.isNull("tcpLatencyMs")) item.optInt("tcpLatencyMs") else null,
             )
         }
     }
