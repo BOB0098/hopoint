@@ -105,6 +105,68 @@ internal class LatencyRunController {
 
     fun isStopped(runId: Long): Boolean = synchronized(lock) { runId in stoppedRunIds }
 
+    // ── 生命周期批次 (2026-12-06): attach-or-start + invalidation ──
+    //
+    // The group latency run is started from more than one place (the
+    // nodes page's one-tap effect replays an already-handled nonce on
+    // page re-entry; the user can switch groups mid-run). The entry
+    // must ATTACH to the in-flight run instead of opening a new
+    // generation over it, and deleting the group under test must
+    // invalidate the run outright. [tryStartRun] is the single
+    // decision point; [invalidate] is the deletion channel.
+
+    private var runInFlight = false
+    private var inFlightPendingIds: Set<String> = emptySet()
+
+    /**
+     * Opens a new run generation over [pendingIds] and returns its
+     * runId, or returns null when a run is already in flight — the
+     * caller then attaches to the existing run (no new runId, no Job
+     * overwrite, no first-frame reset).
+     */
+    fun tryStartRun(pendingIds: Set<String>): Long? = synchronized(lock) {
+        if (runInFlight) return null
+        runInFlight = true
+        inFlightPendingIds = pendingIds
+        currentRunId = ++nextRunId
+        currentRunId
+    }
+
+    fun isRunInFlight(): Boolean = synchronized(lock) { runInFlight }
+
+    /** The pending set of the in-flight run (empty when none). */
+    fun inFlightPendingIds(): Set<String> = synchronized(lock) { inFlightPendingIds }
+
+    /** Marks [runId] finished: the next [tryStartRun] may open a run. */
+    fun endRun(runId: Long) {
+        synchronized(lock) {
+            if (runId == currentRunId) {
+                runInFlight = false
+                inFlightPendingIds = emptySet()
+            }
+        }
+    }
+
+    /**
+     * Invalidates the current generation (its runId loses publish
+     * rights forever), drops every in-flight mark and the stopped
+     * memory, and frees the start slot — the deletion收口 for a group
+     * (or node) that disappears under a run.
+     */
+    fun invalidate() {
+        synchronized(lock) {
+            // A fresh phantom generation takes over: the invalidated
+            // runId can never be current again, so its late publish /
+            // finally writes are dropped at the gate, and no frame it
+            // produced can be resurrected.
+            currentRunId = ++nextRunId
+            runInFlight = false
+            inFlightPendingIds = emptySet()
+            markOwners.clear()
+            stoppedRunIds.clear()
+        }
+    }
+
     /** Wall-clock budget for the second (retry) pass: the first pass's actual elapsed time. */
     fun secondPassBudgetMs(firstPassElapsedMs: Long): Long = firstPassElapsedMs.coerceAtLeast(0L)
 

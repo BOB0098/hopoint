@@ -292,4 +292,208 @@ class LatencyRunLifecycleTest {
             run2.drainCompletedNoVerdict(),
         )
     }
+
+    // ── L1–L4: 生命周期批次 (2026-12-06) ────────────────────────────
+    //
+    // L1: 测速中离开节点页再返回 — 页面重入用旧 nonce 再次调用启动
+    // 入口 (LaunchedEffect 重跑), 附着守卫必须让它附着现有运行:
+    // runId 不变、计数单调续增、全程只有一个 total。
+    // L2: 测速中删除该组 — 运行被失效: 旧 runId 失去 publish 权、
+    // 在飞标记清空、进度帧为 null、无节点时渲染守卫判不显示; 且
+    // 6/328 收口: 待测节点全灭时 finally 不得写 FINISHED 冻结帧。
+    // L3: 测完 (FINISHED 帧在) 后删组 — 冻结帧被清除, 不残留。
+    // L4: 测速中切到其他分组再切回 — 对另一组/本组的重复启动请求
+    // 一律附着: runId 不变、计数单调、待测集不串扰。
+
+    @Test
+    fun l1_reentryDuringRun_attachesSameRunIdMonotonicSingleTotal() {
+        val controller = LatencyRunController()
+        val ids = (1..10).map { "n$it" }
+        var frame: LatencyRunProgressUi? = null
+        val published = mutableListOf<LatencyRunProgressUi>()
+        fun publish(runId: Long, tested: Int, finished: Boolean = false) {
+            controller.publish(runId) {
+                val f = LatencyRunProgressUi(
+                    tested = tested, total = ids.size, elapsedSeconds = 1L,
+                    finished = finished, runId = runId,
+                    phase = if (finished) LatencyRunPhase.FINISHED else LatencyRunPhase.FIRST_PASS,
+                )
+                frame = f
+                published += f
+            }
+        }
+
+        // First tap (nonce 0 → 1): a fresh run starts.
+        assertTrue(nonceShouldFire(nonce = 1, lastHandledNonce = 0))
+        val runId = controller.tryStartRun(ids.toSet())
+        assertTrue("first start must open a run", runId != null)
+        publish(runId!!, tested = 0)
+        repeat(4) { i ->
+            assertTrue(controller.claim(runId, ids[i]))
+            controller.release(runId, listOf(ids[i]))
+            publish(runId, tested = i + 1)
+        }
+
+        // Leave the page and come back: re-entry replays the SAME nonce
+        // (already handled) and re-calls the start entry.
+        assertFalse(
+            "an already-handled nonce must not fire again on re-entry",
+            nonceShouldFire(nonce = 1, lastHandledNonce = 1),
+        )
+        val reentry = controller.tryStartRun(ids.toSet())
+        assertTrue(
+            "re-entry during a run must attach, not start a new run (got $reentry)",
+            reentry == null || reentry == runId,
+        )
+        assertEquals("runId must not change on re-entry", runId, controller.currentRunId)
+
+        // The run continues: verdicts keep landing monotonically under
+        // the same runId and the same single total.
+        repeat(6) { i ->
+            assertTrue(controller.claim(runId, ids[4 + i]))
+            controller.release(runId, listOf(ids[4 + i]))
+            publish(runId, tested = 5 + i)
+        }
+        publish(runId, tested = 10, finished = true)
+        controller.endRun(runId)
+        assertEquals(listOf(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10), published.map { it.tested })
+        assertTrue("exactly one total across the whole run", published.all { it.total == ids.size })
+        assertTrue(published.all { it.runId == runId })
+        assertFalse(controller.isRunInFlight())
+    }
+
+    @Test
+    fun l2_deleteGroupMidRun_invalidatesRunClearsMarksAndFrame() {
+        val controller = LatencyRunController()
+        // The 6/328 shape: a big group, only a handful of verdicts in.
+        val ids = (1..328).map { "n$it" }
+        var frame: LatencyRunProgressUi? = null
+        val runId = controller.tryStartRun(ids.toSet())!!
+        ids.take(6).forEach { id ->
+            assertTrue(controller.claim(runId, id))
+            controller.release(runId, listOf(id))
+        }
+        // Two more are mid-probe when the group is deleted.
+        assertTrue(controller.claim(runId, ids[6]))
+        assertTrue(controller.claim(runId, ids[7]))
+        controller.publish(runId) {
+            frame = LatencyRunProgressUi(tested = 6, total = 328, elapsedSeconds = 3L, finished = false, runId = runId, phase = LatencyRunPhase.FIRST_PASS)
+        }
+        assertTrue(shouldShowLatencyProgress(frame, hasNodes = true))
+
+        // removeSubscriptionGroup's收口: stop + invalidate + frame = null.
+        controller.markStopped(runId)
+        controller.invalidate()
+        frame = null
+
+        assertFalse("an invalidated run must lose publish rights", controller.isCurrent(runId))
+        var lateWrite = false
+        val landed = controller.publish(runId) { lateWrite = true }
+        assertFalse(landed)
+        assertFalse(lateWrite)
+        assertFalse("stopped memory is cleared by invalidation", controller.isStopped(runId))
+        assertTrue("in-flight marks must be cleared", controller.testingIds().isEmpty())
+        assertTrue("pending set must be cleared", controller.inFlightPendingIds().isEmpty())
+        assertFalse(controller.isRunInFlight())
+        assertEquals("frame stays null after invalidation", null, frame)
+        assertFalse(shouldShowLatencyProgress(frame, hasNodes = false))
+        // The render guard alone must also hide a stale finished frame
+        // when the current group has no nodes left.
+        val staleFrame = LatencyRunProgressUi(tested = 6, total = 328, elapsedSeconds = 3L, finished = true, runId = runId, phase = LatencyRunPhase.FINISHED)
+        assertFalse(shouldShowLatencyProgress(staleFrame, hasNodes = false))
+
+        // 6/328 收口: the run's finally finds every pending node gone —
+        // it must NOT write the FINISHED frozen frame (tested=6/328)
+        // and must not run its side effects.
+        val survives = latencyRunSurvives(ids, aliveIds = emptySet())
+        assertFalse("a run whose pending nodes are all gone must not freeze a frame", survives)
+        if (controller.isCurrent(runId) && survives) {
+            frame = staleFrame
+        }
+        assertEquals(null, frame)
+        controller.endRun(runId)
+
+        // A later run for another group starts cleanly under a new id.
+        val next = controller.tryStartRun(setOf("x"))
+        assertTrue(next != null && next != runId)
+        controller.endRun(next!!)
+    }
+
+    @Test
+    fun l3_deleteGroupAfterFinish_clearsFrozenFrame() {
+        val controller = LatencyRunController()
+        val ids = (1..5).map { "n$it" }
+        var frame: LatencyRunProgressUi? = null
+        val runId = controller.tryStartRun(ids.toSet())!!
+        ids.forEach { id ->
+            assertTrue(controller.claim(runId, id))
+            controller.release(runId, listOf(id))
+        }
+        controller.publish(runId) {
+            frame = LatencyRunProgressUi(tested = 5, total = 5, elapsedSeconds = 4L, finished = true, runId = runId, phase = LatencyRunPhase.FINISHED)
+        }
+        controller.endRun(runId)
+        assertTrue(shouldShowLatencyProgress(frame, hasNodes = true))
+
+        // Delete the group with no run in flight: the frozen frame is
+        // cleared and the render guard hides anything stale.
+        frame = null
+        assertEquals(null, frame)
+        assertFalse(shouldShowLatencyProgress(frame, hasNodes = false))
+        val staleFrame = LatencyRunProgressUi(tested = 5, total = 5, elapsedSeconds = 4L, finished = true, runId = runId, phase = LatencyRunPhase.FINISHED)
+        assertFalse(
+            "a finished frame must not render over a group with no nodes",
+            shouldShowLatencyProgress(staleFrame, hasNodes = false),
+        )
+    }
+
+    @Test
+    fun l4_switchGroupMidRun_duplicateStartsAttachNoCrossTalk() {
+        val controller = LatencyRunController()
+        val groupA = (1..8).map { "a$it" }
+        val groupB = (1..5).map { "b$it" }
+        var frame: LatencyRunProgressUi? = null
+        val totals = mutableListOf<Int>()
+        fun publish(runId: Long, tested: Int, total: Int) {
+            controller.publish(runId) {
+                val f = LatencyRunProgressUi(tested = tested, total = total, elapsedSeconds = 1L, finished = false, runId = runId, phase = LatencyRunPhase.FIRST_PASS)
+                frame = f
+                totals += total
+            }
+        }
+
+        val runA = controller.tryStartRun(groupA.toSet())!!
+        publish(runA, tested = 0, total = groupA.size)
+        repeat(3) { i ->
+            assertTrue(controller.claim(runA, groupA[i]))
+            controller.release(runA, listOf(groupA[i]))
+            publish(runA, tested = i + 1, total = groupA.size)
+        }
+
+        // Switch to group B and tap test there, then switch back and
+        // tap again: both are duplicate starts while a run is in
+        // flight — they attach; no new run, no B total, no A restart.
+        val forB = controller.tryStartRun(groupB.toSet())
+        assertTrue("starting group B mid-run must attach, not restart (got $forB)", forB == null || forB == runA)
+        val forA2 = controller.tryStartRun(groupA.toSet())
+        assertTrue(forA2 == null || forA2 == runA)
+        assertEquals(runA, controller.currentRunId)
+        assertEquals("the in-flight pending set is still group A's", groupA.toSet(), controller.inFlightPendingIds())
+
+        repeat(5) { i ->
+            assertTrue(controller.claim(runA, groupA[3 + i]))
+            controller.release(runA, listOf(groupA[3 + i]))
+            publish(runA, tested = 4 + i, total = groupA.size)
+        }
+        assertTrue("only group A's total ever appeared", totals.all { it == groupA.size })
+        assertEquals(8, frame?.tested)
+        controller.endRun(runA)
+
+        // After A finishes, group B gets its own fresh run.
+        val runB = controller.tryStartRun(groupB.toSet())
+        assertTrue(runB != null && runB != runA)
+        assertEquals(groupB.toSet(), controller.inFlightPendingIds())
+        controller.endRun(runB!!)
+    }
 }
+

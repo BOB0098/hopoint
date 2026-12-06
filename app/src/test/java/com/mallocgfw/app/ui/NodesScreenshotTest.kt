@@ -144,6 +144,37 @@ class NodesScreenshotTest {
      * E7: no sections at all — the "暂无节点" card, not a blank page.
      * Light + dark.
      */
+    /**
+     * 生命周期批次 L3 (UI layer): the empty state handed a stale
+     * FINISHED frame at the same time (the group was deleted after
+     * its run completed) — only the empty state may render; the
+     * frozen "测速完成 6/328" line must not appear. The golden is
+     * expected to be pixel-identical to nodes_empty_light.
+     */
+    @Test
+    fun nodesEmptyWithStaleFinishedFrame_light() {
+        paparazzi.snapshot("nodes_empty_stale_frame_light") {
+            ScreenshotTheme(light = true) {
+                ServersScreen(
+                    padding = ScreenshotFixtures.noPadding,
+                    sections = emptyList(),
+                    currentGroupId = "",
+                    onSelectGroup = {},
+                    selectedServerId = "",
+                    onSelectServer = {},
+                    onOpenServerDetail = {},
+                    latencyTestingIds = emptySet(),
+                    onTestLatency = {},
+                    onTestGroupLatency = { _ -> },
+                    downloadGroupId = null,
+                    speedTestSizeMb = 5,
+                    onTestGroupDownload = { _, _ -> },
+                    latencyProgress = LatencyRunProgressUi(tested = 6, total = 328, elapsedSeconds = 3L, finished = true),
+                )
+            }
+        }
+    }
+
     @Test
     fun nodesEmpty_light() {
         paparazzi.snapshot("nodes_empty_light") {

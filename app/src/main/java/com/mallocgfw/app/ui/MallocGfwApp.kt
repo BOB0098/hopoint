@@ -1619,7 +1619,23 @@ fun MallocGfwApp(
 
     fun removeServerNode(nodeId: String) {
         val wasLocal = servers.firstOrNull { it.id == nodeId }?.groupId == ImportParser.LOCAL_GROUP_ID
+        // 生命周期批次 (2026-12-06): same收口 as group deletion when
+        // the deleted node belongs to the in-flight run's pending set.
+        val affectsRun = latencyRunController.isRunInFlight() &&
+            nodeId in latencyRunController.inFlightPendingIds()
         AppController.removeNodes { StateOps.removeNode(it, nodeId) } ?: return
+        if (affectsRun) {
+            // stopGroupLatency()'s sequence, inlined: it is declared
+            // further down and local functions cannot be called before
+            // their declaration point.
+            latencyRunController.markStopped(latencyRunController.currentRunId)
+            latencyRunController.endRun(latencyRunController.currentRunId)
+            latencyGroupJob?.cancel()
+            latencyRunController.invalidate()
+            latencyTestInFlight.remove(nodeId)
+            latencyProvisionalIds.remove(nodeId)
+            latencyRunProgress = null
+        }
         if (screen == AppScreen.NodeDetail) {
             // A deleted manual node came from Settings → 手动节点, so go
             // back there — not to the Nodes page, where Local no longer
@@ -1826,7 +1842,35 @@ fun MallocGfwApp(
     }
 
     fun removeSubscriptionGroup(groupId: String) {
+        // 生命周期批次 (2026-12-06): captured BEFORE the delete —
+        // whether this group feeds the in-flight run's pending set.
+        val groupNodeIds = servers.filter { it.groupId == groupId }.map { it.id }.toSet()
+        val affectsRun = latencyRunController.isRunInFlight() &&
+            groupNodeIds.any { it in latencyRunController.inFlightPendingIds() }
         AppController.removeNodes { StateOps.removeSubscriptionGroup(it, groupId) } ?: return
+        // 生命周期批次 (2026-12-06): deletion now收口s run state.
+        // The progress frame is cleared in ALL cases (the first null
+        // write of latencyRunProgress in the codebase — a frozen
+        // frame for a group that no longer exists must never
+        // survive); when the in-flight run's pending set is hit, the
+        // run is also stopped and invalidated, so its finally cannot
+        // resurrect a FINISHED frame over the empty state (the
+        // 6/328 mechanism), and its claimed marks are mirrored out of
+        // the page's in-flight set.
+        if (affectsRun) {
+            // stopGroupLatency()'s sequence, inlined: it is declared
+            // further down and local functions cannot be called before
+            // their declaration point.
+            latencyRunController.markStopped(latencyRunController.currentRunId)
+            latencyRunController.endRun(latencyRunController.currentRunId)
+            latencyGroupJob?.cancel()
+            latencyRunController.invalidate()
+            groupNodeIds.forEach { id ->
+                latencyTestInFlight.remove(id)
+                latencyProvisionalIds.remove(id)
+            }
+        }
+        latencyRunProgress = null
         // W4 item 6 (Hiddify: back Home only when the last subscription is
         // gone). Deleting one of several stays on the list; NodeDetail still
         // exits, because the node it showed is gone. Before, any delete from
@@ -2673,6 +2717,10 @@ fun MallocGfwApp(
         // 线4 fix: remember WHICH run was stopped — its frozen frame is
         // the stopped state and it must not fire auto-connect/failover.
         latencyRunController.markStopped(latencyRunController.currentRunId)
+        // 生命周期批次 (2026-12-06): free the start slot here too —
+        // the run body's finally also calls endRun, but a Job cancelled
+        // before its body ever ran has no finally to do it.
+        latencyRunController.endRun(latencyRunController.currentRunId)
         latencyGroupJob?.cancel()
     }
 
@@ -3052,6 +3100,14 @@ fun MallocGfwApp(
      * results panel from firing early.
      */
     fun testGroupLatency(nodeIds: List<String>) {
+        // 生命周期批次 (2026-12-06): attach guard — while a group run
+        // is in flight, EVERY repeat call (page re-entry replaying an
+        // old nonce, a tap aimed at another group, the dialog's
+        // Start) attaches to the existing run and returns: no new
+        // runId, no Job overwrite (the old run's Job used to be
+        // orphaned here), no first-frame reset. The decision is
+        // LatencyRunController.tryStartRun's (unit-tested, L1/L4).
+        if (latencyRunController.isRunInFlight()) return
         // T2-1: a single download test is running — the group latency run
         // would contend with it on the probe lock. (A group download is
         // preempted instead — F-LOCKOUT — but a single download has no Job
@@ -3086,6 +3142,12 @@ fun MallocGfwApp(
             // already messaged the reason) — the old silent return.
             return
         }
+        // 生命周期批次 (2026-12-06): the run generation is claimed
+        // HERE, at the entry — the launched body below publishes under
+        // this runId from its first frame (it used to call startRun()
+        // inside the body, so a repeat call landing in between could
+        // interleave generations). A lost race attaches instead.
+        val runId = latencyRunController.tryStartRun(pending.toSet()) ?: return
         // F-LOCKOUT (2026-12-05): a download run no longer refuses the
         // fast latency check. B3's mutual exclusion stays — the two runs
         // still never probe at once (the probes would queue behind the
@@ -3127,7 +3189,7 @@ fun MallocGfwApp(
             // Every progress write below goes through the controller's
             // publish gate for this runId, and the finally may only
             // clear latencyGroupJob if it still holds THIS job.
-            val runId = latencyRunController.startRun()
+            // (runId was claimed at the entry by tryStartRun — see above.)
             val myJob = kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]
             if (downloadJob != null) {
                 // B3: wait for the download run to actually end before
@@ -3272,6 +3334,7 @@ fun MallocGfwApp(
                     }
                 }
             } finally {
+                latencyRunController.endRun(runId)
                 latencyLeaseHolder.cancel()
                 // 线2 fix: identity check — an old run's finally must
                 // never clear a NEWER run's stop handle.
@@ -3291,7 +3354,19 @@ fun MallocGfwApp(
                 // cancelled mid-flight). A newer run's marks survive.
                 val sweptIds = latencyRunController.sweep(runId)
                 if (sweptIds.isNotEmpty()) releaseLatencyClaims(runId, sweptIds)
-                if (stillCurrent) {
+                // 生命周期批次 (2026-12-06): frozen-frame liveness
+                // gate — when EVERY pending node vanished mid-run
+                // (its group was deleted; deleted ids are skipped
+                // silently at probe entry, so the queue drains into
+                // a "normal" finish — the 6/328 mechanism), there is
+                // nothing to freeze: the frame is dropped (null) and
+                // the failover / first-test auto-connect side effects
+                // inside the block are skipped with it.
+                val frameSurvives = latencyRunSurvives(pending, servers.map { it.id }.toSet())
+                if (stillCurrent && !frameSurvives) {
+                    latencyRunProgress = null
+                }
+                if (stillCurrent && frameSurvives) {
                     latencyRunProgress = LatencyRunProgressUi(
                         tested = batchRun.verdictCount(),
                         total = pending.size,

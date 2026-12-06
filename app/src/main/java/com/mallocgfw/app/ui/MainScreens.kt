@@ -1657,12 +1657,22 @@ internal fun ServersScreen(
     // group's FULL list, not the display-filtered `visible` — otherwise
     // a timed-out node that the switch hides would never be re-tested
     // and could never come back. Hide only filters rendering.
+    // 生命周期批次 (2026-12-06): one-shot nonce consumption. The
+    // nonce is root-level rememberSaveable and never reset, so this
+    // effect replays on every page re-entry; only an ADVANCING nonce
+    // is a fresh tap (nonceShouldFire), and the handled value is
+    // itself rememberSaveable, so leaving and returning can no longer
+    // re-fire the old tap as a new test.
+    var lastHandledLatencyNonce by rememberSaveable { mutableStateOf(0) }
     LaunchedEffect(oneTapLatencyNonce) {
-        val allIds = currentSection?.servers.orEmpty().map { it.id }
-        if (oneTapLatencyNonce > 0 && allIds.isNotEmpty()) {
-            // 问题四 (2026-12-06): a tap tests the whole group, every
-            // time — no retest switch, no 15-minute skip.
-            onTestGroupLatency(allIds)
+        if (nonceShouldFire(oneTapLatencyNonce, lastHandledLatencyNonce)) {
+            lastHandledLatencyNonce = oneTapLatencyNonce
+            val allIds = currentSection?.servers.orEmpty().map { it.id }
+            if (allIds.isNotEmpty()) {
+                // 问题四 (2026-12-06): a tap tests the whole group, every
+                // time — no retest switch, no 15-minute skip.
+                onTestGroupLatency(allIds)
+            }
         }
     }
     // Direct download run (2026-12-05): the top-bar download button no
@@ -1673,8 +1683,13 @@ internal fun ServersScreen(
     // engine no longer partitions out recently-tested nodes; it only
     // filters unsupported ones and reports when nothing will run,
     // exactly as it did for the dialog's Start.
+    // 生命周期批次 (2026-12-06): same one-shot consumption as the
+    // latency nonce above — a page re-entry must not replay an old
+    // download tap either.
+    var lastHandledDownloadNonce by rememberSaveable { mutableStateOf(0) }
     LaunchedEffect(downloadTestNonce) {
-        if (downloadTestNonce > 0) {
+        if (nonceShouldFire(downloadTestNonce, lastHandledDownloadNonce)) {
+            lastHandledDownloadNonce = downloadTestNonce
             val section = currentSection
             val chosen = selectSpeedTestScope(
                 section?.servers.orEmpty(),
@@ -1801,7 +1816,11 @@ internal fun ServersScreen(
         // E: run progress as page state (top area, above the grid):
         // same numbers the engine's LatencyBatchRun keeps — tested/total
         // and elapsed — updated on the flush rhythm, never a toast.
-        latencyProgress?.let { progress ->
+        // 生命周期批次 (2026-12-06): existence guard — the frame
+        // renders only while the current group still has nodes; a
+        // deleted group's frozen frame never shows over the empty
+        // state (shouldShowLatencyProgress, unit-tested).
+        latencyProgress.takeIf { shouldShowLatencyProgress(it, currentSection?.servers?.isNotEmpty() == true) }?.let { progress ->
             Text(
                 text = when (latencyProgressTextKind(progress)) {
                     LatencyProgressTextKind.STOPPED -> uiText(
@@ -1982,6 +2001,38 @@ internal data class LatencyRunProgressUi(
 
 /** Which wording the progress line uses for a frame (pure; unit-tested). */
 internal enum class LatencyProgressTextKind { RUNNING, RETESTING, DONE, STOPPED }
+
+/**
+ * 生命周期批次 (2026-12-06): the progress line renders only while the
+ * current group still HAS nodes — a frame whose group was deleted
+ * must never render over the empty state (the two used to be
+ * independent state sources that knew nothing of each other).
+ * Pure; unit-tested. Sits with [latencyProgressTextKind].
+ */
+internal fun shouldShowLatencyProgress(progress: LatencyRunProgressUi?, hasNodes: Boolean): Boolean =
+    progress != null && hasNodes
+
+/**
+ * 生命周期批次 (2026-12-06): a finishing run may write its frozen
+ * FINISHED frame (and run failover / first-test auto-connect) only
+ * when at least one of its pending nodes still exists. When the
+ * whole pending set vanished mid-run (the group was deleted — the
+ * 6/328 mechanism: deleted ids are skipped silently at probe entry,
+ * so the queue drains into a "normal" finish), the frame is dropped
+ * instead. Pure; unit-tested.
+ */
+internal fun latencyRunSurvives(pendingIds: Collection<String>, aliveIds: Set<String>): Boolean =
+    pendingIds.any { it in aliveIds }
+
+/**
+ * 生命周期批次 (2026-12-06): a top-bar nonce fires its effect only
+ * when it ADVANCES past the last handled value. The nonce lives in
+ * root-level rememberSaveable state and is never reset, so without
+ * this one-shot consumption a page re-entry replays the old nonce as
+ * if it were a fresh tap. Pure; unit-tested.
+ */
+internal fun nonceShouldFire(nonce: Int, lastHandledNonce: Int): Boolean =
+    nonce > lastHandledNonce
 
 internal fun latencyProgressTextKind(progress: LatencyRunProgressUi): LatencyProgressTextKind = when {
     progress.stopped || progress.phase == LatencyRunPhase.STOPPED -> LatencyProgressTextKind.STOPPED
