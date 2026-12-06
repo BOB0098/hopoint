@@ -23,6 +23,8 @@ enum class AppScreen {
     Settings,
     SettingsGeneral,
     SettingsAdvanced,
+    SettingsBackup,
+    SettingsReset,
     Tailscale,
     OpenSourceLicenses,
     About,

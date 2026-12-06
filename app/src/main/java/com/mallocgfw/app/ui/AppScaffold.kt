@@ -268,7 +268,8 @@ internal fun screenMatchesTab(screen: AppScreen, tab: MainTab): Boolean {
             screen == AppScreen.PerApp || screen == AppScreen.PerAppNodePicker ||
             screen == AppScreen.MediaRouting || screen == AppScreen.MediaRoutingNodePicker ||
             screen == AppScreen.Settings || screen == AppScreen.SettingsGeneral ||
-            screen == AppScreen.SettingsAdvanced || screen == AppScreen.Diagnostics ||
+            screen == AppScreen.SettingsAdvanced || screen == AppScreen.SettingsBackup ||
+            screen == AppScreen.SettingsReset || screen == AppScreen.Diagnostics ||
             screen == AppScreen.Permission || screen == AppScreen.LogViewer || screen == AppScreen.Update ||
             screen == AppScreen.OpenSourceLicenses || screen == AppScreen.About || screen == AppScreen.Tailscale || screen == AppScreen.Mcp ||
             screen == AppScreen.Stats || screen == AppScreen.WifiRules

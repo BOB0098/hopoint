@@ -14,6 +14,9 @@ import org.junit.Test
  * [com.mallocgfw.app.model.AppStateStore.defaultSettings] — the real
  * baked-in defaults, not hand-written values, so the shots show what a
  * first-run user actually sees.
+ *
+ * Apple-style redo (C segment): the backup and reset detail pages are
+ * new surfaces in this redo, so they get their own fixtures here too.
  */
 class SettingsScreenshotTest {
 
@@ -178,6 +181,64 @@ class SettingsScreenshotTest {
                     onBack = {},
                     onToggleDeveloperMode = {},
                     onSelectLogLevel = {},
+                )
+            }
+        }
+    }
+
+    // Apple-style redo: backup detail page (export / import rows).
+    @Test
+    fun settingsBackup_light() {
+        paparazzi.snapshot("settings_backup_light") {
+            ScreenshotTheme(light = true) {
+                BackupSettingsScreen(
+                    padding = ScreenshotFixtures.noPadding,
+                    onBack = {},
+                    onExportBackup = {},
+                    onImportBackup = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun settingsBackup_dark() {
+        paparazzi.unsafeUpdateConfig(deviceConfig = ScreenshotFixtures.darkConfig)
+        paparazzi.snapshot("settings_backup_dark") {
+            ScreenshotTheme(light = false) {
+                BackupSettingsScreen(
+                    padding = ScreenshotFixtures.noPadding,
+                    onBack = {},
+                    onExportBackup = {},
+                    onImportBackup = {},
+                )
+            }
+        }
+    }
+
+    // Apple-style redo: reset detail page (single destructive row).
+    @Test
+    fun settingsReset_light() {
+        paparazzi.snapshot("settings_reset_light") {
+            ScreenshotTheme(light = true) {
+                ResetSettingsScreen(
+                    padding = ScreenshotFixtures.noPadding,
+                    onBack = {},
+                    onResetSettings = {},
+                )
+            }
+        }
+    }
+
+    @Test
+    fun settingsReset_dark() {
+        paparazzi.unsafeUpdateConfig(deviceConfig = ScreenshotFixtures.darkConfig)
+        paparazzi.snapshot("settings_reset_dark") {
+            ScreenshotTheme(light = false) {
+                ResetSettingsScreen(
+                    padding = ScreenshotFixtures.noPadding,
+                    onBack = {},
+                    onResetSettings = {},
                 )
             }
         }

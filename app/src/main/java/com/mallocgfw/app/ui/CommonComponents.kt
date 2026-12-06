@@ -192,6 +192,7 @@ internal fun GroupDivider(startIndent: Dp = 16.dp) {
 internal fun SectionLabel(
     text: String,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     Row(
@@ -208,9 +209,9 @@ internal fun SectionLabel(
         Text(
             text = uiText(text),
             color = TextSecondary,
-            fontSize = TypeScale.CardTitle,
-            lineHeight = TypeScale.CardTitleLine,
-            fontWeight = FontWeight.SemiBold,
+            fontSize = if (compact) TypeScale.Meta else TypeScale.CardTitle,
+            lineHeight = if (compact) TypeScale.MetaLine else TypeScale.CardTitleLine,
+            fontWeight = if (compact) FontWeight.Medium else FontWeight.SemiBold,
             modifier = Modifier.weight(1f),
         )
         trailing?.invoke()
@@ -365,10 +366,11 @@ internal fun SettingsGroup(
     title: String?,
     contentPadding: PaddingValues = PaddingValues(Spacing.XLarge),
     contentArrangement: Arrangement.Vertical = Arrangement.Top,
+    compactHeader: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(Spacing.Small)) {
-        if (title != null) SectionLabel(title)
+        if (title != null) SectionLabel(title, compact = compactHeader)
         SurfaceCard(contentPadding = contentPadding, contentArrangement = contentArrangement, content = content)
     }
 }

@@ -4589,14 +4589,10 @@ fun MallocGfwApp(
                             onOpenAdvanced = { navigateSecondary(AppScreen.SettingsAdvanced) },
                             onViewLogs = ::openLogViewer,
                             onOpenRequestLog = ::openRequestLog,
-                            // G3: same full-backup export / restore pair as
-                            // Advanced's backup group (second entry).
-                            onExportBackup = {
-                                runCatching { backupExportLauncher.launch(com.mallocgfw.app.model.ConfigBackup.fileName(System.currentTimeMillis())) }
-                                    .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
-                            },
-                            onImportBackup = { pickBackupFile() },
-                            onResetSettings = ::resetAllSettings,
+                            // Apple redo: backup / reset are sub-pages
+                            // now; the root rows only navigate there.
+                            onOpenBackup = { navigateSecondary(AppScreen.SettingsBackup) },
+                            onOpenReset = { navigateSecondary(AppScreen.SettingsReset) },
                         )
 
                         AppScreen.SettingsGeneral -> GeneralSettingsScreen(
@@ -4711,6 +4707,25 @@ fun MallocGfwApp(
                                     .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
                             },
                             onImportSettingsAnonymized = { pickSettingsImportFile() },
+                        )
+
+                        AppScreen.SettingsBackup -> BackupSettingsScreen(
+                            padding = padding,
+                            onBack = ::onBack,
+                            // The full-backup export the Settings root
+                            // used to fire inline (same runCatching block,
+                            // moved verbatim); restore reuses pickBackupFile.
+                            onExportBackup = {
+                                runCatching { backupExportLauncher.launch(com.mallocgfw.app.model.ConfigBackup.fileName(System.currentTimeMillis())) }
+                                    .onFailure { settingsMessage = tr("无法打开文件选择器。", "Couldn't open the file picker.", "Не удалось открыть выбор файла.") }
+                            },
+                            onImportBackup = { pickBackupFile() },
+                        )
+
+                        AppScreen.SettingsReset -> ResetSettingsScreen(
+                            padding = padding,
+                            onBack = ::onBack,
+                            onResetSettings = ::resetAllSettings,
                         )
 
                         AppScreen.CustomConfig -> CustomConfigScreen(

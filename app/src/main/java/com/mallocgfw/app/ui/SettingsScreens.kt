@@ -38,6 +38,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Article
+import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.ReceiptLong
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Public
@@ -48,6 +52,8 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material3.ripple
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Slider
@@ -237,7 +243,7 @@ internal fun PerAppScreen(
         }
         item(key = "perapp-mode") {
             // Two ways, at most one on: only the picked apps use the VPN, or all but the picked ones.
-            SettingsGroup(title = "模式", contentPadding = SettingsRowGroupPadding) {
+            SettingsGroup(title = "模式", contentPadding = SettingsRowGroupPadding, compactHeader = true) {
                 SettingToggleRow(
                     title = "只代理选中的应用",
                     subtitle = "仅选中的应用进入 VPN，其余应用直接联网。",
@@ -514,21 +520,21 @@ internal fun SettingsScreen(
     onOpenAdvanced: () -> Unit,
     onViewLogs: () -> Unit = {},
     onOpenRequestLog: () -> Unit = {},
-    /** G3: full-backup export / restore, the same callbacks Advanced's backup group uses (second entry to the same capability). */
-    onExportBackup: () -> Unit = {},
-    onImportBackup: () -> Unit = {},
-    /** G3: settings reset (StateOps.resetSettings); the coordinator wires it with the running-VPN guard. */
-    onResetSettings: () -> Unit = {},
+    /** Apple redo: backup and reset each got their own sub-page; the root rows only navigate there. */
+    onOpenBackup: () -> Unit = {},
+    onOpenReset: () -> Unit = {},
 ) {
-    var showResetConfirm by rememberSaveable { mutableStateOf(false) }
-    // Two doors only (FlClash-style, research §3.2 / §7 item 3): the landing
-    // shows 通用 and 高级 plus one plain-language line each. The one
-    // exception is Logs (b5, FlClash navigation.dart:51 puts Logs in the
-    // nav "more" menu instead of burying it in settings): the two log
-    // rows moved up here from Settings → 高级 → 诊断, so a user chasing
-    // "打不开" reaches them in two taps from the tab bar. No subtitle —
-    // the old "偏好与高级" (research §7 item 10) is gone, and no row here
-    // points at a deleted setting.
+    // Root page = entry rows only (Apple-style grouped list): every row
+    // navigates to a sub-page, no inline actions live here. 通用 and 高级
+    // are the two setting doors; Logs is the one exception that sits at
+    // the root (b5, FlClash navigation.dart:51 puts Logs in the nav
+    // "more" menu instead of burying it in settings): the two log rows
+    // moved up here from Settings → 高级 → 诊断, so a user chasing
+    // "打不开" reaches them in two taps from the tab bar. Backup and
+    // reset likewise open their own pages (BackupSettingsScreen /
+    // ResetSettingsScreen below). No subtitle — the old "偏好与高级"
+    // (research §7 item 10) is gone, and no row here points at a
+    // deleted setting.
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -547,7 +553,7 @@ internal fun SettingsScreen(
             // leading icons, because they navigate to sub-pages
             // (FLCLASH-SETTINGS.md §7.3). The divider starts at the title
             // edge, past the icon badge.
-            SettingsGroup(title = null, contentPadding = PaddingValues(0.dp)) {
+            SettingsGroup(title = null, contentPadding = PaddingValues(0.dp), compactHeader = true) {
                 ListRow(
                     title = uiText("通用", "General", "Общие"),
                     subtitle = uiText("语言、外观、连接、测速", "Language, appearance, connection, speed test", "Язык, оформление, подключение, скорость"),
@@ -569,47 +575,170 @@ internal fun SettingsScreen(
             // won't open, so they live one tap from the tab bar. The
             // Advanced 诊断 group keeps 系统诊断 / VPN 权限 / 核心资产;
             // the two log rows live in exactly one place, here.
-            SettingsGroup(title = uiText("日志", "Logs", "Журналы"), contentPadding = SettingsRowGroupPadding) {
-                SettingActionRow(
+            SettingsGroup(title = uiText("日志", "Logs", "Журналы"), contentPadding = PaddingValues(0.dp), compactHeader = true) {
+                ListRow(
                     title = uiText("查看日志", "View logs", "Просмотр журналов"),
                     subtitle = uiText("本机保存的运行日志。", "Logs saved on this phone.", "Журналы, сохранённые на телефоне."),
-                    actionText = uiText("查看", "Open", "Открыть"),
-                    onAction = onViewLogs,
+                    icon = Icons.Rounded.Article,
+                    onClick = onViewLogs,
                 )
-                GroupDivider(startIndent = 0.dp)
-                SettingActionRow(
+                GroupDivider(startIndent = ListRowIconTitleIndent)
+                ListRow(
                     title = uiText("请求日志", "Request log", "Журнал запросов"),
                     subtitle = uiText("每次请求的去向与出口。", "Where each request went, and via which outbound.", "Куда ушёл каждый запрос и через какой выход."),
-                    actionText = uiText("查看", "Open", "Открыть"),
-                    onAction = onOpenRequestLog,
+                    icon = Icons.Rounded.ReceiptLong,
+                    onClick = onOpenRequestLog,
                 )
             }
         }
         item(key = "settings-data") {
-            // G3 (Hiddify settings_page.dart:146-173): import / export /
-            // reset at the root, not buried in Advanced. Import/export
-            // reuse the full-backup capability (same callbacks as the
-            // Advanced backup group — a second entry, not a second
-            // implementation). Reset restores settings defaults only.
-            SettingsGroup(title = uiText("导入 / 导出 / 重置", "Import / export / reset", "Импорт / экспорт / сброс"), contentPadding = SettingsRowGroupPadding) {
-                SettingDualActionRow(
+            // Backup & reset (Hiddify settings_page.dart:146-173 keeps
+            // them one tap from the root): both rows navigate — export /
+            // restore live on BackupSettingsScreen, the destructive
+            // confirm on ResetSettingsScreen. The full-backup capability
+            // itself is unchanged (same callbacks as the Advanced backup
+            // group, wired by the coordinator on the sub-pages).
+            SettingsGroup(title = uiText("备份与重置", "Backup & reset", "Резервная копия и сброс"), contentPadding = PaddingValues(0.dp), compactHeader = true) {
+                ListRow(
                     title = uiText("配置备份", "Settings backup", "Копия настроек"),
                     subtitle = uiText(
                         "把节点、订阅、规则和设置导出成文件，或从文件恢复。",
                         "Export nodes, subscriptions, rules and settings to a file, or restore from one.",
                         "Экспорт узлов, подписок, правил и настроек в файл или восстановление из файла.",
                     ),
-                    primaryActionText = uiText("导出", "Export", "Экспорт"),
-                    onPrimaryAction = onExportBackup,
-                    secondaryActionText = uiText("恢复", "Restore", "Восстановить"),
-                    onSecondaryAction = onImportBackup,
+                    icon = Icons.Rounded.Backup,
+                    onClick = onOpenBackup,
                 )
-                GroupDivider(startIndent = 0.dp)
-                SettingActionRow(
+                GroupDivider(startIndent = ListRowIconTitleIndent)
+                ListRow(
                     title = uiText("重置设置", "Reset settings", "Сбросить настройки"),
                     subtitle = uiText("把所有设置恢复成默认值；订阅、节点和规则都不动。", "Restores all settings to their defaults; subscriptions, nodes and rules are untouched.", "Возвращает все настройки к значениям по умолчанию; подписки, узлы и правила не трогаются."),
-                    actionText = uiText("重置", "Reset", "Сбросить"),
-                    onAction = { showResetConfirm = true },
+                    icon = Icons.Rounded.RestartAlt,
+                    onClick = onOpenReset,
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 配置备份 sub-page (Apple redo): the root row only navigates here; the
+ * export / restore actions themselves live on this page. The callbacks
+ * are the same full-backup capability the Advanced backup group uses.
+ */
+@Composable
+internal fun BackupSettingsScreen(
+    padding: PaddingValues,
+    onBack: () -> Unit,
+    onExportBackup: () -> Unit,
+    onImportBackup: () -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(padding),
+        state = rememberRetainedLazyListState(),
+        contentPadding = screenPadding(),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
+    ) {
+        item(key = "backup-topbar") {
+            AppTopBar(title = uiText("配置备份"), onBack = onBack)
+        }
+        item(key = "backup-info") {
+            SettingsGroup(title = null, contentPadding = SettingsRowGroupPadding, compactHeader = true) {
+                SettingInfoRow(
+                    title = uiText("配置备份", "Settings backup", "Копия настроек"),
+                    subtitle = uiText(
+                        "把节点、订阅、规则和设置导出成文件，或从文件恢复。",
+                        "Export nodes, subscriptions, rules and settings to a file, or restore from one.",
+                        "Экспорт узлов, подписок, правил и настроек в файл или восстановление из файла.",
+                    ),
+                )
+            }
+        }
+        item(key = "backup-actions") {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
+                PrimaryActionButton(
+                    text = uiText("导出备份", "Export backup", "Экспорт копии"),
+                    onClick = onExportBackup,
+                )
+                OutlinedActionButton(
+                    text = uiText("从文件恢复", "Restore from file", "Восстановить из файла"),
+                    onClick = onImportBackup,
+                )
+            }
+        }
+        item(key = "backup-footnote") {
+            Text(
+                text = uiText(
+                    "备份文件包含节点密码和订阅链接，请妥善保管。",
+                    "The backup file contains node passwords and subscription links — keep it safe.",
+                    "Файл копии содержит пароли узлов и ссылки подписок — храните его в безопасности.",
+                ),
+                color = TextSecondary,
+                fontSize = SettingsTokens.FootnoteSize,
+                lineHeight = SettingsTokens.FootnoteLine,
+            )
+        }
+    }
+}
+
+/**
+ * 重置设置 sub-page (Apple redo): the full warning text that used to sit
+ * inside the root page's confirm dialog is the page copy here; the
+ * destructive button still opens that same confirm dialog before
+ * anything is reset.
+ */
+@Composable
+internal fun ResetSettingsScreen(
+    padding: PaddingValues,
+    onBack: () -> Unit,
+    onResetSettings: () -> Unit,
+) {
+    var showResetConfirm by rememberSaveable { mutableStateOf(false) }
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(padding),
+        state = rememberRetainedLazyListState(),
+        contentPadding = screenPadding(),
+        verticalArrangement = Arrangement.spacedBy(Spacing.SectionGap),
+    ) {
+        item(key = "reset-topbar") {
+            AppTopBar(title = uiText("重置设置"), onBack = onBack)
+        }
+        item(key = "reset-info") {
+            SettingsGroup(title = null, contentPadding = SettingsRowGroupPadding, compactHeader = true) {
+                SettingInfoRow(
+                    title = uiText("重置设置", "Reset settings", "Сбросить настройки"),
+                    subtitle = uiText(
+                        "所有设置恢复成默认值，订阅、节点和规则都不动。这个操作不能撤销。\n\n将被清除的内容包括：Tailscale 密钥、WebDAV 服务器账号和密码（自动备份随之关闭）、以及手写自定义配置文本——这些都没有备份，清除后无法恢复。",
+                        "All settings go back to their defaults. Subscriptions, nodes and rules are untouched. This can't be undone.\n\nThis also clears your Tailscale key, WebDAV server account and password (automatic backup stops with it), and hand-written custom config text — none of these are backed up, and they can't be recovered after clearing.",
+                        "Все настройки вернутся к значениям по умолчанию. Подписки, узлы и правила не трогаются. Отменить нельзя.\n\nПри этом будут удалены ключ Tailscale, учётная запись и пароль сервера WebDAV (автобэкап тоже отключится) и ручная пользовательская конфигурация — их резервной копии нет, восстановить не получится.",
+                    ),
+                )
+            }
+        }
+        item(key = "reset-actions") {
+            // Destructive action: PrimaryActionButton takes no colour
+            // override and OutlinedActionButton no text colour, so this
+            // is OutlinedActionButton's exact shape/tokens with the
+            // label dyed Error.
+            Button(
+                onClick = { showResetConfirm = true },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = ButtonHeight.Medium),
+                shape = Radius.SmallShape,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ControlSurfaceStrongColor,
+                    contentColor = Error,
+                ),
+            ) {
+                Text(
+                    uiText("重置设置", "Reset settings", "Сбросить настройки"),
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = TypeScale.Body,
                 )
             }
         }
@@ -852,7 +981,7 @@ internal fun GeneralSettingsScreen(
         // behaviour, speed tests, system integrations, about. Headers
         // name the function family, not the single row inside them.
         item(key = "general-appearance-language") {
-            SettingsGroup(title = uiText("外观与语言", "Appearance & language", "Оформление и язык"), contentPadding = SettingsRowGroupPadding) {
+            SettingsGroup(title = uiText("外观与语言", "Appearance & language", "Оформление и язык"), contentPadding = SettingsRowGroupPadding, compactHeader = true) {
                 SettingActionRow(
                     title = uiText("界面语言"),
                     subtitle = if (settings.language == AppLanguage.System) {
@@ -877,7 +1006,7 @@ internal fun GeneralSettingsScreen(
             }
         }
         item(key = "general-connection") {
-            SettingsGroup(title = uiText("连接", "Connection", "Подключение"), contentPadding = SettingsRowGroupPadding) {
+            SettingsGroup(title = uiText("连接", "Connection", "Подключение"), contentPadding = SettingsRowGroupPadding, compactHeader = true) {
                 // Moved from the Nodes page (ServersScreen): auto-select is
                 // connection behaviour — FlClash General's Connection
                 // section (general.dart:412-417) holds the same kind of
@@ -922,7 +1051,7 @@ internal fun GeneralSettingsScreen(
             }
         }
         item(key = "general-speed-test") {
-            SettingsGroup(title = uiText("测速", "Speed test", "Проверка скорости"), contentPadding = SettingsRowGroupPadding) {
+            SettingsGroup(title = uiText("测速", "Speed test", "Проверка скорости"), contentPadding = SettingsRowGroupPadding, compactHeader = true) {
                 SettingActionRow(
                     // a8 (FlClash general delayTestTimeout + per-group
                     // testUrl): the delay-test probe address + timeout.
@@ -996,7 +1125,7 @@ internal fun GeneralSettingsScreen(
             // two near-identical names — 开机自动连接 (system Always-on
             // VPN, here) vs 启动后自动连接 (app behaviour, Connection
             // group) — which used to sit two rows apart in one group.
-            SettingsGroup(title = uiText("系统", "System", "Система"), contentPadding = SettingsRowGroupPadding) {
+            SettingsGroup(title = uiText("系统", "System", "Система"), contentPadding = SettingsRowGroupPadding, compactHeader = true) {
                 SettingActionRow(
                     title = uiText("开机自动连接", "Connect on boot", "Подключение при загрузке"),
                     subtitle = uiText(
@@ -1034,7 +1163,7 @@ internal fun GeneralSettingsScreen(
             }
         }
         item(key = "general-about") {
-            SettingsGroup(title = uiText("关于", "About", "О приложении"), contentPadding = SettingsRowGroupPadding) {
+            SettingsGroup(title = uiText("关于", "About", "О приложении"), contentPadding = SettingsRowGroupPadding, compactHeader = true) {
                 SettingActionRow(
                     title = uiText("关于 $APP_BRAND_NAME", "About $APP_BRAND_NAME", "О $APP_BRAND_NAME"),
                     subtitle = uiText(
@@ -1171,7 +1300,7 @@ internal fun AdvancedSettingsScreen(
             }
         }
         item(key = "advanced-network") {
-            SettingsGroup(title = uiText("网络", "Network", "Сеть"), contentPadding = SettingsRowGroupPadding) {
+            SettingsGroup(title = uiText("网络", "Network", "Сеть"), contentPadding = SettingsRowGroupPadding, compactHeader = true) {
                 SettingActionRow(
                     title = "自定义 DNS",
                     subtitle = uiText("当前 ${settings.dnsSummary()}。", "Current ${uiText(settings.dnsSummary())}.", "Сейчас ${uiText(settings.dnsSummary())}."),
@@ -1197,7 +1326,7 @@ internal fun AdvancedSettingsScreen(
             }
         }
         item(key = "advanced-rules") {
-            SettingsGroup(title = uiText("路由与规则", "Routing & rules", "Маршрутизация и правила"), contentPadding = SettingsRowGroupPadding) {
+            SettingsGroup(title = uiText("路由与规则", "Routing & rules", "Маршрутизация и правила"), contentPadding = SettingsRowGroupPadding, compactHeader = true) {
                 // Settings reorg: the outbound-mode picker lived only in
                 // the Home quick-settings sheet; the Rules group is its
                 // canonical home (the sheet keeps it as a shortcut).
@@ -1229,7 +1358,7 @@ internal fun AdvancedSettingsScreen(
             // and hand-added nodes live here as their own entry, so the
             // page stays clean for subscription-only users. The count
             // keeps the row honest about what is waiting inside.
-            SettingsGroup(title = uiText("节点", "Nodes", "Узлы"), contentPadding = SettingsRowGroupPadding) {
+            SettingsGroup(title = uiText("节点", "Nodes", "Узлы"), contentPadding = SettingsRowGroupPadding, compactHeader = true) {
                 // IA regroup 2026-12-05: KeepTop is node-pool behaviour —
                 // it moved here from the 路由与规则 group to sit with the
                 // other node item （手动节点）. Auto-select stays in
@@ -1332,7 +1461,7 @@ internal fun AdvancedSettingsScreen(
             // Hand-written full Xray config + runtime preview (a4, FlClash
             // custom profile / preview): the editor replaces the generated
             // config wholesale; the preview shows what the core runs.
-            SettingsGroup(title = uiText("高级配置", "Advanced config", "Расширенная конфигурация"), contentPadding = SettingsRowGroupPadding) {
+            SettingsGroup(title = uiText("高级配置", "Advanced config", "Расширенная конфигурация"), contentPadding = SettingsRowGroupPadding, compactHeader = true) {
                 SettingActionRow(
                     title = uiText("自定义配置", "Custom config", "Пользовательская конфигурация"),
                     subtitle = if (settings.customConfigEnabled) {
@@ -1365,7 +1494,7 @@ internal fun AdvancedSettingsScreen(
             // About: FlClash puts core links in About, but Hopoint users
             // already find the build here, and moving it would change
             // where it lives.
-            SettingsGroup(title = uiText("诊断", "Diagnostics", "Диагностика"), contentPadding = SettingsRowGroupPadding) {
+            SettingsGroup(title = uiText("诊断", "Diagnostics", "Диагностика"), contentPadding = SettingsRowGroupPadding, compactHeader = true) {
                 SettingActionRow(
                     title = uiText("VPN 权限", "VPN permission", "Разрешение VPN"),
                     subtitle = uiText("系统 VPN 授权状态。", "System VPN authorization status.", "Статус разрешения системного VPN."),
@@ -1420,7 +1549,7 @@ internal fun AdvancedSettingsScreen(
             }
         }
         item(key = "advanced-backup") {
-            SettingsGroup(title = uiText("数据与备份", "Data & backup", "Данные и резервная копия"), contentPadding = SettingsRowGroupPadding) {
+            SettingsGroup(title = uiText("数据与备份", "Data & backup", "Данные и резервная копия"), contentPadding = SettingsRowGroupPadding, compactHeader = true) {
                 // IA regroup 2026-12-05: resource sync moved here from
                 // the 路由与规则 group — syncing subscriptions / rules /
                 // Geo data is a data operation, like backup below.
@@ -1645,7 +1774,7 @@ internal fun OpenSourceLicensesScreen(
             )
         }
         item {
-            SettingsGroup(title = "Xray") {
+            SettingsGroup(title = "Xray", compactHeader = true) {
                 SelectionContainer {
                     Text(
                         text = """
@@ -1661,7 +1790,7 @@ internal fun OpenSourceLicensesScreen(
             }
         }
         item {
-            SettingsGroup(title = "Tailscale") {
+            SettingsGroup(title = "Tailscale", compactHeader = true) {
                 SelectionContainer {
                     Text(
                         text = """
@@ -1682,7 +1811,7 @@ internal fun OpenSourceLicensesScreen(
             }
         }
         item {
-            SettingsGroup(title = "Backdrop") {
+            SettingsGroup(title = "Backdrop", compactHeader = true) {
                 SelectionContainer {
                     Text(
                         text = """
@@ -1730,7 +1859,7 @@ internal fun UpdateScreen(
             }
         }
         item {
-            SettingsGroup(title = "版本状态") {
+            SettingsGroup(title = "版本状态", compactHeader = true) {
                 UpdateStatusContent(
                     state = state,
                     currentVersionName = currentVersionName,
@@ -1822,7 +1951,7 @@ private fun ReleaseNotes(
 ) {
     val publishedPrefix = uiText("发布于 ", "Published ")
     val emptyReleaseNotes = uiText("此版本没有填写更新说明。")
-    SettingsGroup(title = uiText(if (isCurrentVersion) "当前版本描述" else "更新版本描述")) {
+    SettingsGroup(title = uiText(if (isCurrentVersion) "当前版本描述" else "更新版本描述"), compactHeader = true) {
         SettingInfoRow(
             title = if (isCurrentVersion) {
                 uiText("当前已安装：${info.releaseName}", "Installed: ${info.releaseName}", "Установлено: ${info.releaseName}")
@@ -1959,7 +2088,7 @@ internal fun MediaRoutingScreen(
             }
         }
         item {
-            SettingsGroup(title = "总开关") {
+            SettingsGroup(title = "总开关", compactHeader = true) {
                 SettingToggleRow(
                     title = "启用流媒体分流",
                     subtitle = if (connectionStatus == ConnectionStatus.Connected) {
@@ -1988,7 +2117,7 @@ internal fun MediaRoutingScreen(
             }
         }
         item {
-            SettingsGroup(title = "流媒体列表") {
+            SettingsGroup(title = "流媒体列表", compactHeader = true) {
                 var region by mediaRoutingRegion
                 // In a country tab, that country's own services come before global ones.
                 val shown = region?.let { tab ->
@@ -2106,7 +2235,7 @@ internal fun MediaRoutingNodePickerScreen(
             )
         }
         item {
-            SettingsGroup(title = uiText("基本", "Basics", "Основное")) {
+            SettingsGroup(title = uiText("基本", "Basics", "Основное"), compactHeader = true) {
                 Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                     MediaRoutingNodeRow(
                         title = uiText("默认节点", "Default node", "Узел по умолчанию"),
@@ -2128,7 +2257,7 @@ internal fun MediaRoutingNodePickerScreen(
             }
         }
         item {
-            SettingsGroup(title = uiText("指定节点", "Its own node", "Свой узел")) {
+            SettingsGroup(title = uiText("指定节点", "Its own node", "Свой узел"), compactHeader = true) {
                 if (sections.isEmpty()) {
                     Text(uiText("当前还没有 Local 或订阅节点可选。"), color = TextSecondary)
                 } else {
@@ -2202,7 +2331,7 @@ internal fun PerAppNodePickerScreen(
             )
         }
         item {
-            SettingsGroup(title = uiText("基本", "Basics", "Основное")) {
+            SettingsGroup(title = uiText("基本", "Basics", "Основное"), compactHeader = true) {
                 Column(verticalArrangement = Arrangement.spacedBy(Spacing.Large)) {
                     MediaRoutingNodeRow(
                         title = uiText("默认节点", "Default node", "Узел по умолчанию"),
@@ -2220,7 +2349,7 @@ internal fun PerAppNodePickerScreen(
             }
         }
         item {
-            SettingsGroup(title = uiText("指定节点", "Its own node", "Свой узел")) {
+            SettingsGroup(title = uiText("指定节点", "Its own node", "Свой узел"), compactHeader = true) {
                 if (sections.isEmpty()) {
                     Text(uiText("当前还没有 Local 或订阅节点可选。"), color = TextSecondary)
                 } else {

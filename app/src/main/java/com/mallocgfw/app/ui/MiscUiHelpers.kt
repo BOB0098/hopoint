@@ -108,7 +108,7 @@ internal fun AppScreen.toMainTab(fallback: MainTab): MainTab = when (this) {
     AppScreen.Rules, AppScreen.RuleSourceDetail, AppScreen.AddRuleSource,
     AppScreen.CustomRules, AppScreen.DefaultRules,
     AppScreen.PerApp, AppScreen.PerAppNodePicker, AppScreen.MediaRouting, AppScreen.MediaRoutingNodePicker,
-    AppScreen.Settings, AppScreen.SettingsGeneral, AppScreen.SettingsAdvanced, AppScreen.Diagnostics, AppScreen.Permission,
+    AppScreen.Settings, AppScreen.SettingsGeneral, AppScreen.SettingsAdvanced, AppScreen.SettingsBackup, AppScreen.SettingsReset, AppScreen.Diagnostics, AppScreen.Permission,
     AppScreen.OpenSourceLicenses, AppScreen.About, AppScreen.Mcp, AppScreen.LogViewer,
     AppScreen.Tailscale, AppScreen.Stats, AppScreen.WifiRules -> MainTab.Settings
     AppScreen.Import, AppScreen.ConfirmImport -> MainTab.Import
