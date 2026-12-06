@@ -348,7 +348,7 @@ class XrayConfigFactoryTest {
         assertEquals("dns-module", dns.getString("tag"))
         val servers = dns.getJSONArray("servers")
         val directSide = (0 until servers.length()).mapNotNull { servers.optJSONObject(it) }
-            .single { it.optString("tag") == "domestic-dns" && it.domainValues().contains("geosite:private") }
+            .single { it.optString("tag") == "domestic-dns" && it.dnsDomains().contains("geosite:private") }
         assertEquals("192.168.1.1", directSide.getString("address"))
         val rules = config.getJSONObject("routing").getJSONArray("rules")
         val pinned = rules.getJSONObject(rules.indexOfFirstRule { it.optString("port") == "53" && !it.has("ip") })
@@ -811,26 +811,26 @@ class XrayConfigFactoryTest {
         assertEquals(6, servers.length())
         val google = servers.getJSONObject(0)
         assertEquals("https://cloudflare-dns.com/dns-query", google.getString("address"))
-        assertEquals(listOf("geosite:google"), google.domainValues())
+        assertEquals(listOf("geosite:google"), google.dnsDomains())
         assertTrue(google.getBoolean("finalQuery"))
         val privateDirect = servers.getJSONObject(1)
         assertEquals("223.5.5.5", privateDirect.getString("address"))
-        assertEquals(listOf("geosite:private"), privateDirect.domainValues())
+        assertEquals(listOf("geosite:private"), privateDirect.dnsDomains())
         assertEquals("domestic-dns", privateDirect.getString("tag"))
         assertTrue(privateDirect.getBoolean("skipFallback"))
         val domesticDomains = servers.getJSONObject(2)
         assertEquals(
             listOf("domain:alidns.com", "domain:doh.pub", "domain:dot.pub", "domain:360.cn", "domain:onedns.net"),
-            domesticDomains.domainValues(),
+            domesticDomains.dnsDomains(),
         )
         assertEquals("domestic-dns", domesticDomains.getString("tag"))
         val cnDirect = servers.getJSONObject(3)
-        assertEquals(listOf("geosite:cn"), cnDirect.domainValues())
+        assertEquals(listOf("geosite:cn"), cnDirect.dnsDomains())
         assertEquals(listOf("geoip:cn"), List(cnDirect.getJSONArray("expectIPs").length()) { cnDirect.getJSONArray("expectIPs").getString(it) })
         assertEquals("domestic-dns", cnDirect.getString("tag"))
         val cnRemote = servers.getJSONObject(4)
         assertEquals("https://cloudflare-dns.com/dns-query", cnRemote.getString("address"))
-        assertEquals(listOf("geosite:cn"), cnRemote.domainValues())
+        assertEquals(listOf("geosite:cn"), cnRemote.dnsDomains())
         assertTrue(cnRemote.getBoolean("skipFallback"))
         assertEquals("https://cloudflare-dns.com/dns-query", servers.getString(5))
     }
@@ -842,8 +842,8 @@ class XrayConfigFactoryTest {
         )
         val servers = config.getJSONObject("dns").getJSONArray("servers")
         assertEquals(3, servers.length())
-        assertEquals(listOf("geosite:google"), servers.getJSONObject(0).domainValues())
-        assertEquals(listOf("geosite:private"), servers.getJSONObject(1).domainValues())
+        assertEquals(listOf("geosite:google"), servers.getJSONObject(0).dnsDomains())
+        assertEquals(listOf("geosite:private"), servers.getJSONObject(1).dnsDomains())
         assertEquals("192.168.1.1", servers.getJSONObject(1).getString("address"))
         assertEquals("https://cloudflare-dns.com/dns-query", servers.getString(2))
     }
@@ -861,7 +861,7 @@ class XrayConfigFactoryTest {
         val servers = domestic.getJSONObject("dns").getJSONArray("servers")
         assertEquals(2, servers.length())
         assertTrue(List(servers.length()) { servers.get(it).toString() }.none { it.contains("cloudflare") })
-        assertEquals(listOf("geosite:private"), servers.getJSONObject(0).domainValues())
+        assertEquals(listOf("geosite:private"), servers.getJSONObject(0).dnsDomains())
         assertEquals("domestic-dns", servers.getJSONObject(0).getString("tag"))
         // A domestic user server goes direct: its main entry carries the
         // domestic tag, not the proxied dns-module tag.
@@ -949,6 +949,12 @@ class XrayConfigFactoryTest {
 
     private fun JSONObject.domainValues(): List<String> {
         val domains = optJSONArray("domain") ?: return emptyList()
+        return List(domains.length()) { index -> domains.getString(index) }
+    }
+
+    /** DNS server entries name their domain list "domains" (routing rules use "domain"). */
+    private fun JSONObject.dnsDomains(): List<String> {
+        val domains = optJSONArray("domains") ?: return emptyList()
         return List(domains.length()) { index -> domains.getString(index) }
     }
 }
