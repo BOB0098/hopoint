@@ -415,9 +415,21 @@ object AutoSelectEngine {
     fun freshMs(settings: AutoSelectSettings): Long =
         settings.checkIntervalMinutes.coerceAtLeast(1) * 2 * MINUTE_MS
 
+    /**
+     * THE freshness boundary for every auto-select decision (single-source
+     * latency, 2026-12-06): an age of exactly [freshMs] still counts as
+     * fresh (<=). Before this was defined once, isFresh used `<` while
+     * pickBeforeConnect, KeepTopPool, FirstTestAutoConnect and the speed
+     * dialog each inlined `<=` — the same measurement could be fresh for
+     * one decision and stale for another at the boundary. Every site now
+     * goes through this function; the window VALUES (freshMs itself) are
+     * unchanged.
+     */
+    fun isFreshAge(ageMs: Long?, freshMs: Long): Boolean = ageMs != null && ageMs <= freshMs
+
     /** A latency result counts as fresh for auto-select decisions. */
     fun isFresh(node: ServerNode, settings: AutoSelectSettings, nowMs: Long = System.currentTimeMillis()): Boolean =
-        measurementAgeMs(node.latencyTestedAtMs, nowMs)?.let { it < freshMs(settings) } == true
+        isFreshAge(measurementAgeMs(node.latencyTestedAtMs, nowMs), freshMs(settings))
 
     /**
      * A4: the fastest node by the same aperture [pickBeforeConnect] uses —
@@ -464,10 +476,10 @@ object AutoSelectEngine {
         // the dead node. Only the selected node's own fresh failure is
         // added; the pool still ranks on fresh successes.
         val cachedResults = mutableMapOf<String, Int?>()
-        pool.filter { it.latencyMs > 0 && it.stable && measurementAgeMs(it.latencyTestedAtMs, nowMs)?.let { age -> age <= freshMs } == true }
+        pool.filter { it.latencyMs > 0 && it.stable && isFreshAge(measurementAgeMs(it.latencyTestedAtMs, nowMs), freshMs) }
             .forEach { cachedResults[it.id] = it.latencyMs }
         if (selected != null && (selected.latencyMs <= 0 || selected.latencyError != null) &&
-            measurementAgeMs(selected.latencyTestedAtMs, nowMs)?.let { age -> age <= freshMs } == true
+            isFreshAge(measurementAgeMs(selected.latencyTestedAtMs, nowMs), freshMs)
         ) {
             cachedResults[selected.id] = null
         }

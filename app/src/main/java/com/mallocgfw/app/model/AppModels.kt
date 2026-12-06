@@ -232,12 +232,20 @@ data class ServerNode(
     /**
      * F2 (RC1): which probe produced [latencyMs] — "" (never / legacy),
      * "real" (a real request through the node), "tempCore" (a real request
-     * through a temporary core) or "tcp" (a bare TCP connect). A "tcp"
-     * result never lands in [latencyMs] at all: it lives in [tcpLatencyMs]
-     * only, so a weak signal can never pose as a real latency.
+     * through a temporary core) or "tunnel" (a real request through the
+     * running tunnel, session health / heartbeat tier). Legacy saves may
+     * also carry "tcp" (a bare TCP connect from before the single-source
+     * rework, 2026-12-06): such values were never in [latencyMs] and no
+     * writer produces them anymore.
      */
     val latencyProbeMethod: String = "",
-    /** F2 (RC1): the bare-TCP connect time, kept apart from [latencyMs]; null when never TCP-probed. */
+    /**
+     * F2 (RC1): the bare-TCP connect time, kept apart from [latencyMs].
+     * Since the single-source latency rework (2026-12-06) nothing writes
+     * this field anymore; it is kept ONLY so old saves still parse (and
+     * [withMeasurementsOf] still carries it across re-imports) — stored
+     * values are legacy data, never refreshed, and no screen reads them.
+     */
     val tcpLatencyMs: Int? = null,
 )
 

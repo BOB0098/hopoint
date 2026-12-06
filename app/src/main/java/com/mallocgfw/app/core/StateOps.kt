@@ -879,17 +879,20 @@ object StateOps {
                 if (node.id !in results) return@map node
                 if (node.latencyTestedAtMs > startedAtMs) return@map node
                 val latency = results[node.id]
-                // F2 (RC1) write-back guard: a bare-TCP result is a weaker
-                // signal than a real request through the node, and the two
-                // never share a field. A "tcp" result may only land in
-                // tcpLatencyMs + latencyProbeMethod — never latencyMs, the
-                // stable flag or the learned quality history — and a TCP
-                // failure records nothing but the method that ran.
+                // Single-source latency (2026-12-06): TCP write-back has
+                // STOPPED. The bare-TCP fallback that produced "tcp"
+                // results is deleted (NodeLatencyTester), so no in-tree
+                // writer passes this method anymore; the branch stays as
+                // a hard discard so a result produced by an old build or
+                // a foreign caller can never land ANYWHERE — not in
+                // latencyMs (a weaker signal must never pose as a real
+                // latency: the original F2 RC1 guard), and not in
+                // tcpLatencyMs either (the field is kept only so old
+                // saves still parse; its stored values are legacy data,
+                // never updated again). A discarded write changes
+                // nothing at all: no stamp, no history, no error.
                 if (methods[node.id] == "tcp") {
-                    return@map node.copy(
-                        tcpLatencyMs = latency ?: node.tcpLatencyMs,
-                        latencyProbeMethod = "tcp",
-                    )
+                    return@map node
                 }
                 node.copy(
                     // G (2026-12-06): a failed probe NEVER erases the last

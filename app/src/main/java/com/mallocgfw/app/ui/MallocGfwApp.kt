@@ -409,19 +409,16 @@ fun MallocGfwApp(
      * show "暂无结果" instead of the pre-test state until the real result
      * lands. Cleared with the in-flight mark in runLatencyTest. */
     val latencyProvisionalIds = remember { mutableStateMapOf<String, Boolean>() }
-    // A group test finishes hundreds of nodes; rebuilding every section for
-    // each of them is what made the list stop responding. Five times a
-    // second is plenty for numbers the user is only glancing at.
-    var lastLatencyWarmAtMs by remember { mutableStateOf(0L) }
+    // (Single-source latency, 2026-12-06: the old warm-throttle state that
+    // gated snapshot rebuilds is gone with the snapshot itself — sections
+    // now derive from the live servers state, see serverSections below.
+    // The 200 ms rhythm that remains is the batch flush's write-back
+    // cadence, LATENCY_FLUSH_INTERVAL_MS.)
     // E: the group latency run's progress for the nodes page status line.
     // Written only from testGroupLatency (start / flushBatch rhythm /
     // finally) out of LatencyBatchRun's own bookkeeping — the UI never
     // estimates these numbers from list state.
     var latencyRunProgress by remember { mutableStateOf<LatencyRunProgressUi?>(null) }
-    // Same throttle for the download path: it used to rebuild the sections
-    // after every single node (one at a time, but a group test is still
-    // dozens of rebuilds); five times a second is plenty there too.
-    var lastDownloadWarmAtMs by remember { mutableStateOf(0L) }
     val downloadTestInFlight = remember { mutableStateMapOf<String, Boolean>() }
     var downloadGroupJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     // B-F2: every speed-test run keeps its own cancellation handle —
@@ -441,32 +438,15 @@ fun MallocGfwApp(
     var downloadGroupProgress by remember { mutableStateOf<String?>(null) }
     val ruleUpdateInFlight = remember { mutableStateMapOf<String, Boolean>() }
     val subscriptionRefreshInFlight = remember { mutableStateMapOf<String, Boolean>() }
-    var preloadedDefaultServerSections by remember { mutableStateOf<List<ServerSection>>(emptyList()) }
-    // Loading gate for the nodes screen: false until the first async warm
-    // lands, so the screen never flashes its empty state first. The screen
-    // agent reads this as serversLoading = !serverSectionsWarmed.
-    var serverSectionsWarmed by remember { mutableStateOf(false) }
-    var serverPreloadRevision by remember { mutableIntStateOf(0) }
-
-    fun warmServerSections() {
-        val revision = ++serverPreloadRevision
-        val groupsSnapshot = serverGroups.toList()
-        val serversSnapshot = servers.toList()
-        scope.launch {
-            val warmed = withContext(Dispatchers.Default) {
-                groupedServers(
-                    groups = groupsSnapshot,
-                    servers = serversSnapshot,
-                    filter = "all",
-                    search = "",
-                )
-            }
-            if (serverPreloadRevision == revision) {
-                preloadedDefaultServerSections = warmed
-                serverSectionsWarmed = true
-            }
-        }
-    }
+    // Single-source latency (2026-12-06): there is deliberately NO cached
+    // copy of the node sections here anymore. The old warmServerSections()
+    // snapshot froze whatever latency values existed when some UI action
+    // last remembered to warm it, while service-side writers (NodeMonitor,
+    // AutoSelectRunner, MonitorWorker, the session health checker) never
+    // warmed at all — so cards showed indefinitely old numbers while Home
+    // read the live state. serverSections below derives from the live
+    // servers/serverGroups state on every state change, so every reader
+    // sees the one ServerNode.latencyMs fact source at the same moment.
 
     fun currentPersistedState(): PersistedAppState = AppController.current()
 
@@ -484,7 +464,6 @@ fun MallocGfwApp(
 
     fun applyPersistedState(nextState: PersistedAppState) {
         AppController.edit { nextState }
-        warmServerSections()
     }
 
     fun goToMain(tab: MainTab) {
@@ -836,7 +815,6 @@ fun MallocGfwApp(
         // Downloaded rule lists aren't in a backup: fetch the ones that are on.
         defaultRulesBootstrapped = false
         ruleBootstrapNonce += 1
-        warmServerSections()
         AppLogManager.append(context, "BACKUP", "已从备份恢复配置：${restored.servers.size} 个节点，${restored.subscriptions.size} 个订阅")
         settingsMessage = tr(
             "配置已恢复：${restored.servers.size} 个节点，${restored.subscriptions.size} 个订阅。",
@@ -1374,7 +1352,6 @@ fun MallocGfwApp(
         AppController.editNodes(reconnect = false, preferConnectedSelection = false) { state ->
             StateOps.applyImport(state, preview, connectedServerId, AppController.runningNodeIds()).also { applied = it }.state
         }
-        warmServerSections()
         val outcome = checkNotNull(applied)
         // The import dropped the connected node and left nothing usable
         // (the app's own disconnect: lockdown mode doesn't block it).
@@ -1470,7 +1447,6 @@ fun MallocGfwApp(
             )?.also { applied = it }?.state
         }
         val outcome = applied ?: return null
-        warmServerSections()
         outcome.disconnectMessage?.let { AppController.uiHost?.disconnect(internal = true) }
         return ImportApplyResult(
             selectedServerChanged = outcome.selectedServerChanged,
@@ -1575,7 +1551,6 @@ fun MallocGfwApp(
         val result = outcome ?: return
         if (!result.changed) return
         runtimeMessage = result.message
-        warmServerSections()
     }
 
     fun updateNodeFallback(nodeId: String, fallbackNodeId: String) {
@@ -1584,7 +1559,6 @@ fun MallocGfwApp(
         var outcome: StateOps.LinkOutcome? = null
         AppController.edit { state -> StateOps.setFallback(state, nodeId, target).also { outcome = it }.state }
         val result = outcome ?: return
-        if (result.changed) warmServerSections()
         (result.error ?: result.message)?.let { runtimeMessage = it }
     }
 
@@ -1630,7 +1604,6 @@ fun MallocGfwApp(
             AppController.edit { StateOps.saveLocalNode(it, node, editingLocalNodeId, description) }
             editingLocalNodeId = null
             localNodeCompatibilityWarning = null
-            warmServerSections()
             // Back to wherever the builder was opened from: the manual-nodes
             // list (create) or the node detail (edit). It used to land on
             // the Nodes page, but Local no longer renders there.
@@ -1647,7 +1620,6 @@ fun MallocGfwApp(
     fun removeServerNode(nodeId: String) {
         val wasLocal = servers.firstOrNull { it.id == nodeId }?.groupId == ImportParser.LOCAL_GROUP_ID
         AppController.removeNodes { StateOps.removeNode(it, nodeId) } ?: return
-        warmServerSections()
         if (screen == AppScreen.NodeDetail) {
             // A deleted manual node came from Settings → 手动节点, so go
             // back there — not to the Nodes page, where Local no longer
@@ -1855,7 +1827,6 @@ fun MallocGfwApp(
 
     fun removeSubscriptionGroup(groupId: String) {
         AppController.removeNodes { StateOps.removeSubscriptionGroup(it, groupId) } ?: return
-        warmServerSections()
         // W4 item 6 (Hiddify: back Home only when the last subscription is
         // gone). Deleting one of several stays on the list; NodeDetail still
         // exits, because the node it showed is gone. Before, any delete from
@@ -1955,7 +1926,6 @@ fun MallocGfwApp(
                 AppController.editNodes(reconnect = true) { state ->
                     report.applyTo(state) { source, compiled -> RuleSourceManager.commitCompiled(context, source, compiled) }
                 }
-                warmServerSections()
                 geoDataSnapshot = report.geoDataSnapshot
                 settingsMessage = report.summary
                 ruleMessage = report.summary
@@ -2574,7 +2544,6 @@ fun MallocGfwApp(
             }
             downloadTestInFlight.remove(nodeId)
             singleDownloadJobs.remove(nodeId)
-            warmServerSections()
         }
     }
 
@@ -2654,13 +2623,8 @@ fun MallocGfwApp(
                     if (result.getOrNull() == null) failed++
                     tested++
                     downloadTestInFlight.remove(node.id)
-                    // Same 200 ms throttle as the latency path: rebuilding
-                    // the sections after every node is what froze the list.
-                    val warmNow = android.os.SystemClock.elapsedRealtime()
-                    if (warmNow - lastDownloadWarmAtMs >= LATENCY_WARM_THROTTLE_MS) {
-                        lastDownloadWarmAtMs = warmNow
-                        warmServerSections()
-                    }
+                    // Sections derive from live state: nothing to refresh
+                    // here (the download write itself drives recomposition).
                 }
                 // `skipped` counts the unsupported ones among the
                 // targets, so a run that tested nothing can never hide
@@ -2696,7 +2660,6 @@ fun MallocGfwApp(
                 downloadGroupId = null
                 downloadGroupProgress = null
                 downloadGroupJob = null
-                warmServerSections()
             }
         }
     }
@@ -2768,7 +2731,6 @@ fun MallocGfwApp(
                         ),
                     )
                 }
-                warmServerSections()
                 // Failover (2026-12-04): say why the selection moved, or
                 // the node changes under the user with no explanation.
                 runtimeMessage = message
@@ -2906,8 +2868,11 @@ fun MallocGfwApp(
                         latencyStateChanged = true
                     } else {
                         val before = servers.firstOrNull { it.id == nodeId }
-                        // F2 (RC1): the method rides along — a TCP result
-                        // is downgraded by StateOps to tcpLatencyMs only.
+                        // The method rides along so StateOps records the
+                        // producing tier; since the single-source rework
+                        // (2026-12-06) only real-request tiers exist here
+                        // (real / tempCore / tunnel) — the bare-TCP tier
+                        // and its downgrade path are deleted.
                         AppController.edit { StateOps.setNodeLatency(it, nodeId, latency, startedAtMs = startedAtMs, method = outcome.method) }
                         if (before != null && before != servers.firstOrNull { it.id == nodeId }) latencyStateChanged = true
                     }
@@ -2956,13 +2921,8 @@ fun MallocGfwApp(
             // finally sweeps any mark a cancellation left behind.)
             if (!deferUnmark) latencyTestInFlight.remove(nodeId)
             latencyProvisionalIds.remove(nodeId)
-            if (latencyStateChanged) {
-                val now = android.os.SystemClock.elapsedRealtime()
-                if (now - lastLatencyWarmAtMs >= LATENCY_WARM_THROTTLE_MS) {
-                    lastLatencyWarmAtMs = now
-                    warmServerSections()
-                }
-            }
+            // Sections derive from live state: a landed latency write
+            // recomposes the nodes page by itself, no refresh call needed.
             // Failover (2026-12-04): a manual single-node test of the node
             // in use just failed — same wake-up as the group test's. The
             // group test passes a report, so it never lands here; its own
@@ -3178,10 +3138,9 @@ fun MallocGfwApp(
                 // still proceeds instead of hanging on the join.
                 withTimeoutOrNull(DOWNLOAD_PREEMPT_WAIT_MS) { downloadJob.join() }
             }
-            // S7: one DNS answer per hostname for the whole round (both
-            // passes share it — a dead domain resolved in pass 1 is not
-            // re-resolved for its pass-2 retry).
-            NodeLatencyTester.beginDnsRound()
+            // (S7's per-round DNS cache bracketed the group run for the
+            // old direct-TCP probe; both are gone — single-source latency,
+            // 2026-12-06.)
             // Batch the results: hundreds of per-node state edits arriving
             // in bursts recomposed the whole nodes list per result and the
             // page stopped scrolling. Collect for up to 200 ms (or 10
@@ -3241,7 +3200,7 @@ fun MallocGfwApp(
             // run, making the progress line jump back and forth).
             val flushJob = launch {
                 while (isActive) {
-                    delay(LATENCY_WARM_THROTTLE_MS)
+                    delay(LATENCY_FLUSH_INTERVAL_MS)
                     flushBatch()
                 }
             }
@@ -3317,7 +3276,6 @@ fun MallocGfwApp(
                 // 线2 fix: identity check — an old run's finally must
                 // never clear a NEWER run's stop handle.
                 if (latencyGroupJob === myJob) latencyGroupJob = null
-                NodeLatencyTester.endDnsRound()
                 flushJob.cancel()
                 // 线4 fix: frozen-frame / summary / side-effect writes
                 // happen only while this run is still the current one;
@@ -3343,9 +3301,8 @@ fun MallocGfwApp(
                         phase = if (wasStopped) com.mallocgfw.app.xray.LatencyRunPhase.STOPPED else com.mallocgfw.app.xray.LatencyRunPhase.FINISHED,
                         stopped = wasStopped,
                     )
-                    // One last rebuild so the fastest-node line isn't a second stale.
-                    lastLatencyWarmAtMs = 0L
-                    warmServerSections()
+                    // Sections derive from live state, so the final flush's
+                    // writes are visible on the nodes page immediately.
                     if (wasStopped) {
                         runtimeMessage = tr(
                             "测速已停止：已测 ${batchRun.verdictCount()} 个节点。",
@@ -3426,10 +3383,6 @@ fun MallocGfwApp(
                 AppLogManager.append(context, "CORE", "Xray 内核加载失败：${error.message.orEmpty()}")
                 runtimeMessage = "无法加载 Xray 内核。"
             }
-    }
-
-    LaunchedEffect(Unit) {
-        warmServerSections()
     }
 
     LaunchedEffect(launchRequest?.nonce) {
@@ -3572,11 +3525,6 @@ fun MallocGfwApp(
         onDispose {
             if (AppController.uiHost === host) AppController.uiHost = null
         }
-    }
-
-    // Keep the preloaded node list current when nodes change elsewhere (MCP, sync).
-    LaunchedEffect(servers, serverGroups) {
-        warmServerSections()
     }
 
     LaunchedEffect(Unit) {
@@ -4058,15 +4006,19 @@ fun MallocGfwApp(
         }
     }
     val needsServerSections = screen == AppScreen.Servers || screen == AppScreen.NodeDetail
-    val serverSections by remember(
-        needsServerSections,
-        preloadedDefaultServerSections,
-    ) {
+    // Single-source latency (2026-12-06): sections are DERIVED from the
+    // live servers/serverGroups state, keyed on that state — every state
+    // change (a batch flush landing, a service-side write from the VPN
+    // service, a subscription refresh) recomputes them from the current
+    // values, and no code path can resurrect a frozen copy. The grouping
+    // itself is the same groupedServers() as before (comparator
+    // untouched); derivedStateOf confines recomputation to reads of a
+    // changed snapshot, so a group run's 200 ms flush rhythm — not frame
+    // rate — still bounds how often the list rebuilds.
+    val serverSections by remember(servers, serverGroups, needsServerSections) {
         derivedStateOf {
             if (!needsServerSections) {
                 emptyList()
-            } else if (preloadedDefaultServerSections.isNotEmpty()) {
-                preloadedDefaultServerSections
             } else {
                 // No search or filter exists anymore (Nodes page, user
                 // decision 2026-12-04): sections always arrive unfiltered.
@@ -4314,7 +4266,7 @@ fun MallocGfwApp(
                             onTestGroupLatency = ::testGroupLatency,
                             downloadGroupId = downloadGroupId,
                             speedTestSizeMb = appSettings.speedTestSizeMb,
-                            serversLoading = !serverSectionsWarmed,
+                            serversLoading = false,
                             onTestGroupDownload = ::testGroupDownload,
                             // Top-bar action triggers (hoisted state above):
                             // locate / one-tap latency / direct download
@@ -4438,7 +4390,6 @@ fun MallocGfwApp(
                             onDeleteGroup = ::removeSubscriptionGroup,
                             onToggleFavorite = { id ->
                                 AppController.edit { StateOps.toggleFavorite(it, id) }
-                                warmServerSections()
                             },
                             sharedTransitionScope = this@SharedTransitionLayout,
                             animatedVisibilityScope = this@AnimatedContent,
@@ -5617,9 +5568,13 @@ private fun orderNodesForLatencyTest(nodes: List<ServerNode>): List<ServerNode> 
     return merged + failed
 }
 
-/** Rebuild the node list at most this often while a group test runs.
- * S6: 500 ms -> 200 ms. Still batched (one state edit per batch, at most
- * five a second), so the 12:46 result-storm fix still holds — only the
- * refresh rhythm is quicker. The download warm update shares this
- * constant, so it quickens too. */
-private const val LATENCY_WARM_THROTTLE_MS = 200L
+/**
+ * The group latency run's flush cadence: landed verdicts are written back
+ * to state at most this often while a run is in flight. S6: 500 ms ->
+ * 200 ms. Still batched (one state edit per flush, at most five a second),
+ * so the 12:46 result-storm fix still holds. Since the single-source
+ * latency rework (2026-12-06) this is purely a WRITE-back rhythm: the
+ * nodes page derives its sections from live state, so a flush landing is
+ * visible immediately and nothing needs a separate UI refresh.
+ */
+private const val LATENCY_FLUSH_INTERVAL_MS = 200L

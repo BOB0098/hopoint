@@ -87,7 +87,7 @@ object FirstTestAutoConnect {
         if (runMeasuredIds != null && selected?.id !in runMeasuredIds) return null
         if (selected == null || selected.hiddenUnsupported || !usable(selected)) return null
         if (selected.latencyMs <= 0 || selected.latencyError != null) return null
-        val age = measurementAgeMs(selected.latencyTestedAtMs, nowMs) ?: return null
-        return if (age <= freshMs) selected else null
+        val age = measurementAgeMs(selected.latencyTestedAtMs, nowMs)
+        return if (AutoSelectEngine.isFreshAge(age, freshMs)) selected else null
     }
 }

@@ -43,6 +43,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.PowerSettingsNew
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Sync
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -357,8 +359,10 @@ internal fun HomeScreen(
                 if (!appSettings.autoSelect.enabled && onSwitchToFastest != null && fastestServer != null &&
                     heroServer != null && fastestServer.id != heroServer.id && fastestServer.latencyMs > 0 &&
                     (heroServer.latencyMs <= 0 || heroServer.latencyError != null) && heroServer.latencyTestedAtMs > 0L &&
-                    measurementAgeMs(heroServer.latencyTestedAtMs, System.currentTimeMillis())
-                        ?.let { it <= AutoSelectEngine.freshMs(appSettings.autoSelect) } == true
+                    AutoSelectEngine.isFreshAge(
+                        measurementAgeMs(heroServer.latencyTestedAtMs, System.currentTimeMillis()),
+                        AutoSelectEngine.freshMs(appSettings.autoSelect),
+                    )
                 ) {
                     GroupedCard {
                         ListRow(
@@ -699,11 +703,52 @@ private fun ConnectHero(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    LatencyText(
+                    // Single-source latency (2026-12-06): the hero now
+                    // classifies through the SAME latencyDisplayState the
+                    // node cards use — Home previously had no stale
+                    // concept and always rendered its number fresh-bright
+                    // while the card for the same node showed it faded.
+                    when (com.mallocgfw.app.model.latencyDisplayState(
                         latencyMs = currentServer.latencyMs,
+                        latencyError = currentServer.latencyError,
+                        latencyTestedAtMs = currentServer.latencyTestedAtMs,
                         testing = latencyTesting,
-                        provisional = latencyProvisional,
-                    )
+                        nowMs = System.currentTimeMillis(),
+                    )) {
+                        com.mallocgfw.app.model.LatencyDisplayState.Testing -> LatencyText(
+                            latencyMs = currentServer.latencyMs,
+                            testing = true,
+                            provisional = latencyProvisional,
+                        )
+                        com.mallocgfw.app.model.LatencyDisplayState.Fresh -> LatencyText(latencyMs = currentServer.latencyMs)
+                        com.mallocgfw.app.model.LatencyDisplayState.Stale -> Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(Spacing.TightGap),
+                        ) {
+                            // Same stale presentation as the cards: the
+                            // last value faded + a clock beside it.
+                            Box(modifier = Modifier.alpha(0.55f)) {
+                                LatencyText(latencyMs = currentServer.latencyMs)
+                            }
+                            Icon(
+                                Icons.Rounded.Schedule,
+                                contentDescription = null,
+                                tint = TextSecondary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        com.mallocgfw.app.model.LatencyDisplayState.Failed -> Text(
+                            text = latencyFailureShortLabel(currentServer.latencyError),
+                            color = Error,
+                            fontSize = TypeScale.Meta,
+                            lineHeight = TypeScale.MetaLine,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        // Never measured: the hero's historical "--".
+                        com.mallocgfw.app.model.LatencyDisplayState.Untested -> LatencyText(latencyMs = 0)
+                    }
                 }
             } else {
                 Text(
@@ -1483,7 +1528,9 @@ internal fun ServersScreen(
     downloadGroupId: String?,
     speedTestSizeMb: Int,
     onTestGroupDownload: (groupId: String, nodeIds: List<String>) -> Unit,
-    /** True until the first warmServerSections() lands (MallocGfwApp). */
+    /** Sections derive synchronously from live state (single-source
+     * latency, 2026-12-06), so this is normally false; kept for the
+     * first-frame state before any state has loaded. */
     serversLoading: Boolean = false,
     /**
      * The persisted download-run defaults from Settings → General →

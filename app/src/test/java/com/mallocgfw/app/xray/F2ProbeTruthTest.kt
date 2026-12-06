@@ -82,7 +82,14 @@ class F2ProbeTruthTest {
     }
 
     @Test
-    fun tcpResultNeverLandsInLatencyMsStableOrHistory() {
+    fun tcpResultIsDiscardedEntirely() {
+        // Adjusted for the single-source rework (2026-12-06): this test
+        // used to pin the F2 RC1 rule "a tcp result lands ONLY in
+        // tcpLatencyMs". TCP write-back has now stopped altogether — the
+        // bare-TCP producer is deleted and StateOps discards a "tcp"
+        // write completely, so neither field moves and nothing is
+        // stamped. (Stored legacy tcp values still parse; see the
+        // round-trip test below.)
         val base = node("a").copy(latencyMs = 120, stable = true, latencyTestedAtMs = 1_000L)
         val s = state(base)
         val next = StateOps.setNodeLatencies(
@@ -90,15 +97,15 @@ class F2ProbeTruthTest {
             mapOf("a" to 45),
             nowMs = 2_000L,
             startedAtMs = 1_500L,
-            methods = mapOf("a" to NodeLatencyTester.METHOD_TCP),
+            methods = mapOf("a" to "tcp"),
         )
         val written = next.servers.single()
         assertEquals(120, written.latencyMs)
         assertTrue(written.stable)
         assertEquals(1_000L, written.latencyTestedAtMs)
         assertTrue("a TCP result must not feed the learned quality history", written.qualityHistory.samples.isEmpty())
-        assertEquals(45, written.tcpLatencyMs)
-        assertEquals("tcp", written.latencyProbeMethod)
+        assertNull(written.tcpLatencyMs)
+        assertEquals("", written.latencyProbeMethod)
     }
 
     @Test

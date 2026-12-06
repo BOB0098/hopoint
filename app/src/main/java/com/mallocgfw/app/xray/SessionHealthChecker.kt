@@ -52,8 +52,17 @@ enum class SessionHealthState { Healthy, Suspect, Dead }
 
 /** One probe round's verdict. */
 sealed interface SessionProbeOutcome {
-    /** At least one target answered with an accepted status: the tunnel carries traffic. */
-    data object Alive : SessionProbeOutcome
+    /**
+     * At least one target answered with an accepted status: the tunnel
+     * carries traffic. [measuredMs] is that answering request's real
+     * round-trip time — the same calibre as the F2 real probe (a real GET,
+     * here through the running tunnel), so the checker writes it back to
+     * the node's one latency field instead of discarding it (single-source
+     * latency, 2026-12-06: a through-tunnel measurement IS a latency
+     * measurement; before this it only flipped a boolean and the node's
+     * saved value went stale until some unrelated test rewrote it).
+     */
+    data class Alive(val measuredMs: Int) : SessionProbeOutcome
 
     /** Every target failed: this round counts as a failure. */
     data class Failed(val reason: String) : SessionProbeOutcome
@@ -114,17 +123,26 @@ fun filterSessionDeadCandidates(
  * F2 multi-target rule): [TARGETS] are tried in order, the first one to
  * answer 200/204 proves the tunnel alive, and only all of them failing
  * is a failure — one blocked endpoint must not fake a dead node.
- * [fetch] returns the HTTP status for a target, or null when the
- * request itself failed; production fetches through the running tunnel's
- * authenticated SOCKS entry.
+ * [fetch] returns the HTTP status for a target (null when the request
+ * itself failed) plus the attempt's elapsed time; production fetches
+ * through the running tunnel's authenticated SOCKS entry. The answering
+ * target's elapsed time becomes the round's measured latency.
  */
-class DualTargetProbe(private val fetch: (String) -> Int?) {
+class DualTargetProbe(private val fetch: (String) -> TargetFetch) {
+    /** One target attempt: the HTTP status (null when the request itself failed) and how long it took. */
+    data class TargetFetch(val status: Int?, val elapsedMs: Long)
+
     fun probe(): SessionProbeOutcome {
         var lastStatus: Int? = null
         for (target in TARGETS) {
-            val status = fetch(target)
-            if (status == 200 || status == 204) return SessionProbeOutcome.Alive
-            if (status != null) lastStatus = status
+            val result = fetch(target)
+            if (result.status == 200 || result.status == 204) {
+                // The answering target's own round-trip is the round's
+                // measurement (at least 1 ms: a measured value of 0 is
+                // the field's "never measured" sentinel everywhere).
+                return SessionProbeOutcome.Alive(result.elapsedMs.coerceIn(1L, Int.MAX_VALUE.toLong()).toInt())
+            }
+            if (result.status != null) lastStatus = result.status
         }
         return SessionProbeOutcome.Failed(
             if (lastStatus != null) "探活目标均无有效响应（最后状态码 $lastStatus）" else "探活目标均无响应",
@@ -157,6 +175,16 @@ class SessionHealthChecker(
     interface Effects {
         /** Record a failed result on the node (null latency + [errorMessage]), the auto-select chokepoint write. */
         fun recordFailure(nodeId: String, errorMessage: String)
+
+        /**
+         * Record a successful through-tunnel measurement on the node:
+         * [measuredMs] from the answering probe target, [startedAtMs] the
+         * wall-clock moment this round's probe started (the write-back
+         * funnel's late-result guard judges against it). Same funnel as
+         * every other latency write — StateOps.setNodeLatency with the
+         * real-request tier method, never the TCP bucket.
+         */
+        fun recordMeasurement(nodeId: String, measuredMs: Int, startedAtMs: Long)
 
         /** Show [message] on the page-state channel (never a toast/snackbar). */
         fun present(message: String)
@@ -217,6 +245,10 @@ class SessionHealthChecker(
                 effects.log("会话健康检测跳过一轮：$nodeName（探针未运行）")
             }
             is SessionProbeOutcome.Alive -> {
+                // The round's probe really measured the tunnel: write its
+                // milliseconds back through the one funnel, stamped from
+                // the round's start ([now] was read before probing).
+                effects.recordMeasurement(nodeId, outcome.measuredMs, now)
                 if (state != SessionHealthState.Healthy) {
                     effects.log("会话健康检测：$nodeName 已恢复响应")
                 }

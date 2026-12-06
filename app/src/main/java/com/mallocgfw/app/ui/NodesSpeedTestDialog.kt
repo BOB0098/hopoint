@@ -130,7 +130,7 @@ internal fun selectSpeedTestScope(
 ): List<ServerNode> {
     val count = scope.count ?: return nodes
     val byLatency = nodes
-        .filter { it.latencyMs > 0 && it.stable && measurementAgeMs(it.latencyTestedAtMs, nowMs)?.let { age -> age <= freshMs } == true }
+        .filter { it.latencyMs > 0 && it.stable && com.mallocgfw.app.model.AutoSelectEngine.isFreshAge(measurementAgeMs(it.latencyTestedAtMs, nowMs), freshMs) }
         .sortedBy { it.latencyMs }
     return if (byLatency.isNotEmpty()) byLatency.take(count) else nodes.take(count)
 }
@@ -229,7 +229,7 @@ internal fun NodesSpeedTestDialog(
     // sort (A3/A4), passed in by the caller.
     val byLatency = remember(nodes, freshMs) {
         val nowMs = System.currentTimeMillis()
-        nodes.filter { it.latencyMs > 0 && it.stable && measurementAgeMs(it.latencyTestedAtMs, nowMs)?.let { age -> age <= freshMs } == true }.sortedBy { it.latencyMs }
+        nodes.filter { it.latencyMs > 0 && it.stable && com.mallocgfw.app.model.AutoSelectEngine.isFreshAge(measurementAgeMs(it.latencyTestedAtMs, nowMs), freshMs) }.sortedBy { it.latencyMs }
     }
     // Download-only since 2026-12-04 (user feedback): latency has its own
     // entry — the top-bar bolt tests the current group in one tap — so

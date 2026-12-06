@@ -582,7 +582,7 @@ internal fun AppTopBar(
  * (AutoSelect.kt: freshMs comes from checkIntervalMinutes), so 24h is the
  * stable, explainable rule. The row is the only place that needs it.
  */
-internal const val NodeLatencyStaleAfterMs = 24L * 60L * 60L * 1000L
+internal const val NodeLatencyStaleAfterMs = com.mallocgfw.app.model.LATENCY_DISPLAY_STALE_AFTER_MS
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -621,14 +621,18 @@ internal fun ServerCard(
         if (highlightedPreProxy) add(uiText("前置"))
         if (fallbackConfigured) add(uiText(if (fallbackUnsupported) "备用不可用" else "备用"))
     }.joinToString(" · ")
-    // Stale when a measurement exists but is older than the display rule
-    // above. latencyTestedAtMs == 0 (never stamped, e.g. a legacy save)
-    // counts as stale: its age is unknown, so it must not read as fresh.
-    // A stamp dated in the future counts as stale too (B-F4).
-    val isStaleLatency = server.latencyMs > 0 &&
-        (server.latencyError != null ||
-        (measurementAgeMs(server.latencyTestedAtMs, System.currentTimeMillis())
-            ?.let { it > NodeLatencyStaleAfterMs } ?: true))
+    // The display state comes from the ONE shared decision
+    // (latencyDisplayState, model layer) — the same function Home's hero
+    // and the grid card classify through. A measurement older than the
+    // display rule, an unknown/future stamp (latencyTestedAtMs == 0, e.g.
+    // a legacy save; B-F4) or a recorded failure all read as Stale.
+    val latencyState = com.mallocgfw.app.model.latencyDisplayState(
+        latencyMs = server.latencyMs,
+        latencyError = server.latencyError,
+        latencyTestedAtMs = server.latencyTestedAtMs,
+        testing = latencyTesting,
+        nowMs = System.currentTimeMillis(),
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -761,19 +765,19 @@ internal fun ServerCard(
             // "失败". Every state taps through to onTestLatency — the
             // whole trailing box is the tap target (min 48.dp).
             Column(horizontalAlignment = Alignment.End) {
-                when {
-                    latencyTesting -> LatencyText(
+                when (latencyState) {
+                    com.mallocgfw.app.model.LatencyDisplayState.Testing -> LatencyText(
                         latencyMs = server.latencyMs,
                         testing = true,
                         fontSize = TypeScale.SectionTitle,
                         lineHeight = TypeScale.SectionTitleLine,
                     )
-                    server.latencyMs > 0 && !isStaleLatency -> LatencyText(
+                    com.mallocgfw.app.model.LatencyDisplayState.Fresh -> LatencyText(
                         latencyMs = server.latencyMs,
                         fontSize = TypeScale.SectionTitle,
                         lineHeight = TypeScale.SectionTitleLine,
                     )
-                    server.latencyMs > 0 -> Row(
+                    com.mallocgfw.app.model.LatencyDisplayState.Stale -> Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(Spacing.XSmall),
                     ) {
@@ -795,7 +799,7 @@ internal fun ServerCard(
                             modifier = Modifier.size(IconSize.Small),
                         )
                     }
-                    server.latencyTestedAtMs > 0L -> Text(
+                    com.mallocgfw.app.model.LatencyDisplayState.Failed -> Text(
                         // B9: the grid card shows the reason (timeout /
                         // refused / DNS), not bare "failed" — same label
                         // here, so the manual-nodes list says why too.
@@ -806,7 +810,7 @@ internal fun ServerCard(
                         fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                     )
-                    else -> {
+                    com.mallocgfw.app.model.LatencyDisplayState.Untested -> {
                         Icon(
                             Icons.Rounded.Bolt,
                             contentDescription = uiText("测速", "Test latency", "Проверить"),

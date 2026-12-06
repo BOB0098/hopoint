@@ -1422,6 +1422,25 @@ class XrayVpnService : VpnService() {
 
     /** The service-side [SessionHealthChecker.Effects]: every write goes through an existing funnel. */
     private fun sessionHealthEffects(): SessionHealthChecker.Effects = object : SessionHealthChecker.Effects {
+        override fun recordMeasurement(nodeId: String, measuredMs: Int, startedAtMs: Long) {
+            // Single-source latency (2026-12-06): a through-tunnel real
+            // GET is a real latency measurement, so it lands in the same
+            // ServerNode.latencyMs every other writer uses, via the same
+            // StateOps funnel, with the tunnel tier method (a real-request
+            // tier — StateOps' only special case is "tcp", which this
+            // never is). startedAtMs is the probe round's start, so the
+            // funnel's late-result guard applies as for any other writer.
+            AppController.edit {
+                com.mallocgfw.app.core.StateOps.setNodeLatency(
+                    it,
+                    nodeId,
+                    measuredMs,
+                    startedAtMs = startedAtMs,
+                    method = NodeLatencyTester.METHOD_TUNNEL,
+                )
+            }
+        }
+
         override fun recordFailure(nodeId: String, errorMessage: String) {
             // The same chokepoint write as the Config branch of
             // noteConnectFailureForAutoSelect: a null latency plus the
@@ -1487,20 +1506,29 @@ class XrayVpnService : VpnService() {
         return probed ?: SessionProbeOutcome.Skipped
     }
 
-    /** One real GET through the tunnel; its HTTP status, or null when the request itself failed. */
-    private fun fetchTunnelTargetStatus(target: String): Int? = runCatching {
-        val connection = URL(target).openConnection(speedTestProxy()) as HttpURLConnection
-        connection.connectTimeout = SESSION_HEALTH_TARGET_TIMEOUT_MS
-        connection.readTimeout = SESSION_HEALTH_TARGET_TIMEOUT_MS
-        connection.instanceFollowRedirects = false
-        connection.useCaches = false
-        connection.requestMethod = "GET"
-        try {
-            connection.responseCode
-        } finally {
-            connection.disconnect()
-        }
-    }.getOrNull()
+    /**
+     * One real GET through the tunnel: its HTTP status (null when the
+     * request itself failed) and the attempt's elapsed time, which the
+     * probe reports as the round's measured latency.
+     */
+    private fun fetchTunnelTargetStatus(target: String): DualTargetProbe.TargetFetch {
+        val startedAtNs = System.nanoTime()
+        val status = runCatching {
+            val connection = URL(target).openConnection(speedTestProxy()) as HttpURLConnection
+            connection.connectTimeout = SESSION_HEALTH_TARGET_TIMEOUT_MS
+            connection.readTimeout = SESSION_HEALTH_TARGET_TIMEOUT_MS
+            connection.instanceFollowRedirects = false
+            connection.useCaches = false
+            connection.requestMethod = "GET"
+            try {
+                connection.responseCode
+            } finally {
+                connection.disconnect()
+            }
+        }.getOrNull()
+        val elapsedMs = (System.nanoTime() - startedAtNs) / 1_000_000L
+        return DualTargetProbe.TargetFetch(status, elapsedMs)
+    }
 
     private suspend fun probeAndMaybeFailback(
         activeNode: ServerNode,
@@ -1569,11 +1597,26 @@ class XrayVpnService : VpnService() {
     private suspend fun runHeartbeatProbeBatch(server: ServerNode): Boolean? {
         var lastError: Throwable? = null
         repeat(3) { attempt ->
+            // Single-source latency (2026-12-06): the heartbeat measures
+            // with the real probe, so its milliseconds are a real latency
+            // measurement — write them back through the one funnel with
+            // their real method instead of logging and discarding them
+            // (the caller used to keep only the boolean).
+            val attemptStartedAtMs = System.currentTimeMillis()
             val result = runCatching {
-                NodeLatencyTester.measureHeartbeat(applicationContext, server)
+                NodeLatencyTester.measureHeartbeatDetailed(applicationContext, server)
             }
-            result.onSuccess { latency ->
-                AppLogManager.append(applicationContext, "HEARTBEAT", "节点心跳成功：${server.name} -> ${latency} ms")
+            result.onSuccess { outcome ->
+                AppLogManager.append(applicationContext, "HEARTBEAT", "节点心跳成功：${server.name} -> ${outcome.latencyMs} ms")
+                AppController.edit {
+                    com.mallocgfw.app.core.StateOps.setNodeLatency(
+                        it,
+                        server.id,
+                        outcome.latencyMs,
+                        startedAtMs = attemptStartedAtMs,
+                        method = outcome.method,
+                    )
+                }
                 return true
             }.onFailure { error ->
                 if (error is SpeedTestSkippedException) {

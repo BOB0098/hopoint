@@ -1,15 +1,9 @@
 package com.mallocgfw.app.xray
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.Network
 import android.util.Log
 import com.mallocgfw.app.model.ServerNode
-import java.net.Inet4Address
-import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.Proxy
-import java.net.Socket
 import java.net.URL
 import java.net.HttpURLConnection
 import java.util.concurrent.atomic.AtomicBoolean
@@ -25,18 +19,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
-import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
 import com.mallocgfw.app.model.tr
 
 object NodeLatencyTester {
-    private const val CONNECT_TIMEOUT_MS = 5_000
     private const val TOTAL_TIMEOUT_MS = 10_000L
-    private const val MAX_TARGET_ATTEMPTS = 3
-    private const val MAX_PARALLEL_DIRECT_PROBES = 8
 
     /** F2 (peer §7 #1): the ecosystem-wide probe target, over HTTPS. */
     private const val PROBE_URL = "https://www.gstatic.com/generate_204"
@@ -46,7 +35,22 @@ object NodeLatencyTester {
     /** F2 (RC1): probe methods, recorded on the node as ServerNode.latencyProbeMethod. */
     const val METHOD_REAL = "real"
     const val METHOD_TEMP_CORE = "tempCore"
-    const val METHOD_TCP = "tcp"
+    // (Single-source latency, 2026-12-06: METHOD_TCP is gone with the
+    // bare-TCP fallback itself. StateOps still recognises the literal
+    // "tcp" and discards such writes entirely, so a value produced by an
+    // old build or a foreign caller can never land anywhere.)
+
+    /**
+     * Single-source latency (2026-12-06): a real GET through the RUNNING
+     * tunnel (the session health checker's dual-target probe) — the same
+     * real-request calibre as [METHOD_REAL], recorded distinctly so a
+     * saved value's provenance stays honest. It is a real-request tier:
+     * StateOps' only special case is "tcp" (verified by grepping every
+     * latencyProbeMethod reader: the StateOps guard, the persistence
+     * round-trip and tests — nothing else interprets the value), so a
+     * "tunnel" result writes latencyMs through the normal path.
+     */
+    const val METHOD_TUNNEL = "tunnel"
 
     /** A measured latency plus the method that produced it (F2, RC1: the tiers are no longer invisible). */
     data class MeasureOutcome(val latencyMs: Int, val method: String)
@@ -101,10 +105,7 @@ object NodeLatencyTester {
     /** See [probeFailureStreak]. */
     private const val PROBE_COOLDOWN_MS = 30_000L
     private const val PROBE_COALESCE_MS = 40L
-    private const val DIRECT_NETWORK_WAIT_MS = 1_500L
     private const val TAG = "NodeLatencyTester"
-    private val processBindingLock = Any()
-
     /** UDP-based protocols: a TCP connect to their port proves nothing. */
     private val UDP_PROTOCOLS = setOf("HYSTERIA", "HYSTERIA2", "TUIC", "WIREGUARD", "SHADOWQUIC", "MASQUE")
 
@@ -115,40 +116,8 @@ object NodeLatencyTester {
      */
     private val temporaryCoreMutex = Mutex()
 
-    /** Direct TCP probes at once; a whole group no longer opens hundreds of connections together. */
-    private val directProbePermits = Semaphore(MAX_PARALLEL_DIRECT_PROBES)
-
-    /**
-     * S7: one DNS answer per hostname per batch round. A subscription
-     * full of dead domains used to re-resolve the same hostname for every
-     * node and every attempt; inside a round the first lookup answers
-     * every repeat. Keyed by hostname + whether the direct network does
-     * the resolving (the two paths can answer differently). Only
-     * successful lookups are cached, and the cache never outlives the
-     * round — [beginDnsRound]/[endDnsRound] bracket one group test — so
-     * no stale answer can leak into a later test. Single tests and the
-     * heartbeat never open a round and resolve fresh, as before.
-     */
-    private data class DnsCacheKey(val host: String, val direct: Boolean)
-    private val dnsRoundCache = mutableMapOf<DnsCacheKey, List<InetAddress>>()
-    private var dnsRoundActive = false
-
-    /** S7: opens one batch round for [resolveTargets]. */
-    fun beginDnsRound() {
-        synchronized(dnsRoundCache) {
-            dnsRoundCache.clear()
-            dnsRoundActive = true
-        }
-    }
-
-    /** S7: closes the round opened by [beginDnsRound]. */
-    fun endDnsRound() {
-        synchronized(dnsRoundCache) {
-            dnsRoundCache.clear()
-            dnsRoundActive = false
-        }
-    }
-
+    // (S7's per-round DNS cache served only the deleted direct-TCP
+    // probe; it is gone with it, and so are beginDnsRound/endDnsRound.)
     /** S3: a probe that hasn't answered after this long is "no result yet", not silent. */
     private const val PROVISIONAL_AFTER_MS = 1_000L
 
@@ -160,10 +129,14 @@ object NodeLatencyTester {
      * accepts connections but no longer works shows as failed, and it works
      * while the VPN is connected, UDP-based nodes included.
      *
-     * Nodes the compatibility core runs, and any node when the probe can't be
-     * run, use the older tests: a TCP connection to the server, or a
-     * temporary core for UDP-like nodes (which needs the VPN off). Those are
-     * queued (see above); the time limit only counts once the probe starts.
+     * Nodes the compatibility core runs use a temporary core (which needs
+     * the VPN off). There is no weaker tier behind them: since the
+     * single-source latency rework (2026-12-06) the old bare-TCP connect
+     * test is gone — single tests use exactly the batch's calibre, so a
+     * node the real probe (or, for compatibility-core nodes, the temporary
+     * core) cannot measure is reported unmeasured/failed and produces NO
+     * latency value, instead of a TCP number that by construction could
+     * never be compared with a real request's.
      *
      * [allowTemporaryCore] is false for a whole group: starting and stopping
      * the core once per failing UDP node takes ten seconds each and a group
@@ -210,9 +183,9 @@ object NodeLatencyTester {
         // F2 (RC4): the probe config comes from the same generator as the
         // connection config. A config that can't be generated, or that
         // the final-config gate refuses, is not a verdict on the node:
-        // in batch mode the node is simply unmeasurable this round; a
-        // single test falls back to the older tests below, as it did
-        // when the probe couldn't run.
+        // the node is simply unmeasurable this round, in batch and single
+        // tests alike (single-source latency, 2026-12-06: the single
+        // test's old weaker fallbacks are gone — see the tail below).
         var gateRefused = false
         val config = try {
             probeConfig(context, node)
@@ -277,16 +250,23 @@ object NodeLatencyTester {
             // The outer bound follows the timeout (+12s slack, same rule as
             // the real probe's wait), never below the old 10s.
             val totalTimeoutMs = maxOf(TOTAL_TIMEOUT_MS, (timeoutSeconds + 12) * 1_000L)
-            MeasureOutcome(
+            return@withContext MeasureOutcome(
                 temporaryCoreMutex.withLock { withTimeout(totalTimeoutMs) { measureViaTemporaryXray(context, node, testUrl, timeoutSeconds) } },
                 METHOD_TEMP_CORE,
             )
-        } else {
-            MeasureOutcome(
-                directProbePermits.withPermit { withTimeout(TOTAL_TIMEOUT_MS) { measureViaDirectPort(context, node) } },
-                METHOD_TCP,
-            )
         }
+        // Single-source latency (2026-12-06): the last tier used to be a
+        // bare TCP connect to the node's port, recorded as method "tcp".
+        // A connect time says nothing about whether traffic flows, is not
+        // comparable with a real request's time, and fed a parallel field
+        // (tcpLatencyMs) no screen read — two calibres for one number is
+        // exactly the fork this rework removes. A single test now ends
+        // where the batch does: unmeasured, no latency value, and the
+        // caller records the failure (single) / leaves the node unstamped
+        // (batch) through the existing NodeUnmeasurableException path.
+        throw NodeUnmeasurableException(
+            tr("真探针不可用，本轮未测", "The real probe was unavailable; this node wasn't measured this round", "Настоящая проверка недоступна; в этом проходе узел не измерялся"),
+        )
     }
 
     /**
@@ -355,14 +335,18 @@ object NodeLatencyTester {
      * When any speed-test run holds the arbiter slot it throws
      * [SpeedTestSkippedException] and the heartbeat skips this round.
      */
-    suspend fun measureHeartbeat(context: Context, node: ServerNode): Int {
+    suspend fun measureHeartbeat(context: Context, node: ServerNode): Int =
+        measureHeartbeatDetailed(context, node).latencyMs
+
+    /** [measureHeartbeat] plus the producing method, for method-aware write-back (single-source latency, 2026-12-06). */
+    suspend fun measureHeartbeatDetailed(context: Context, node: ServerNode): MeasureOutcome {
         SpeedTestArbiter.bindRuntimeStore(context)
         return SpeedTestArbiter.withSlot(SpeedTestOwner.HEARTBEAT, ArbiterKind.LATENCY, background = true) {
             measureHeartbeatProbed(context, node)
         } ?: throw SpeedTestSkippedException("a speed test is already running; heartbeat skipped this round")
     }
 
-    private suspend fun measureHeartbeatProbed(context: Context, node: ServerNode): Int = withContext(Dispatchers.IO) {
+    private suspend fun measureHeartbeatProbed(context: Context, node: ServerNode): MeasureOutcome = withContext(Dispatchers.IO) {
         // UDP-like nodes still can't be heartbeat-checked reliably while
         // connected (the pre-F2 limitation, kept verbatim).
         if (requiresUdpLikeProbe(node) && VpnServiceController.isActuallyRunning(context)) {
@@ -385,7 +369,9 @@ object NodeLatencyTester {
         try {
             val latency = realProbe(context, config, state.settings.delayTestUrl, state.settings.delayTestTimeoutSeconds)
             probeFailureStreak = 0
-            latency
+            // The heartbeat only ever measures with the real probe (see
+            // above), so its method is honestly METHOD_REAL.
+            MeasureOutcome(latency, METHOD_REAL)
         } catch (error: LatencyProbeClient.ProbeUnavailable) {
             noteProbePipeFailure()
             throw SpeedTestSkippedException("heartbeat skipped: the real probe was unavailable (${error.message})")
@@ -621,114 +607,5 @@ object NodeLatencyTester {
             // longer the instance this probe started.
             XrayCoreManager.stopIfOwner(myGeneration)
         }
-    }
-
-    private suspend fun measureViaDirectPort(context: Context, node: ServerNode): Int {
-        val startedAt = System.nanoTime()
-        val host = node.address.trim().trim('[', ']')
-        val port = node.port.trim().toIntOrNull()?.takeIf { it in 1..65535 }
-            ?: error(tr("节点端口无效：${node.port}", "Invalid node port: ${node.port}", "Неверный порт узла: ${node.port}"))
-        val vpnRunning = VpnServiceController.isActuallyRunning(context)
-        val directNetwork = if (vpnRunning) findDirectNetwork(context) else null
-        val targets = resolveTargets(context, host, directNetwork, vpnRunning)
-        var lastError: Throwable? = null
-
-        for (target in targets.take(MAX_TARGET_ATTEMPTS)) {
-            runCatching {
-                Log.d(
-                    TAG,
-                    "Testing ${node.name} via ${target.hostAddress}:$port, " +
-                        "directNetwork=${directNetwork != null}, vpnRunning=$vpnRunning",
-                )
-                val socket = if (vpnRunning && directNetwork != null) {
-                    directNetwork.socketFactory.createSocket()
-                } else {
-                    Socket().apply {
-                        if (vpnRunning && !VpnServiceController.protectSocket(this)) {
-                            error(tr("无法绕过当前 VPN 进行节点检测。", "Couldn't bypass the current VPN to test the node.", "Не удалось обойти текущий VPN для проверки узла."))
-                        }
-                    }
-                }
-                socket.use {
-                    socket.connect(
-                        InetSocketAddress(target, port),
-                        CONNECT_TIMEOUT_MS,
-                    )
-                }
-            }.onSuccess {
-                val elapsedMs = ((System.nanoTime() - startedAt) / 1_000_000L).toInt()
-                Log.d(TAG, "Latency success for ${node.name}: ${elapsedMs}ms")
-                return elapsedMs.coerceAtLeast(1)
-            }.onFailure {
-                Log.w(TAG, "Latency attempt failed for ${node.name} via ${target.hostAddress}:${node.port}", it)
-                lastError = it
-            }
-        }
-        throw (lastError ?: IllegalStateException(tr("无法建立到节点的 TCP 连接。", "Couldn't open a TCP connection to the node.", "Не удалось установить TCP-соединение с узлом.")))
-    }
-
-    private suspend fun findDirectNetwork(context: Context): Network? {
-        val connectivityManager = context.getSystemService(ConnectivityManager::class.java) ?: return null
-        return snapshotDirectNetworks(connectivityManager, DIRECT_NETWORK_WAIT_MS).firstOrNull()
-    }
-
-    private fun resolveTargets(
-        context: Context,
-        address: String,
-        directNetwork: Network?,
-        vpnRunning: Boolean,
-    ): List<InetAddress> {
-        if (looksLikeIpLiteral(address)) {
-            return listOf(InetAddress.getByName(address))
-        }
-        if (vpnRunning && directNetwork == null) {
-            error(tr("当前未找到可用于直连的底层网络，无法在 VPN 开启时直连解析节点域名。", "No underlying network for direct connections, so the node domain can't be resolved while VPN is on.", "Нет базовой сети для прямого подключения: при включённом VPN домен узла разрешить нельзя."))
-        }
-        // S7: inside a batch round, a hostname resolved once answers
-        // every repeat from the cache.
-        val dnsKey = DnsCacheKey(address, directNetwork != null)
-        synchronized(dnsRoundCache) {
-            if (dnsRoundActive) dnsRoundCache[dnsKey]?.let { return it }
-        }
-        val resolved = runCatching {
-            (directNetwork?.getAllByName(address) ?: InetAddress.getAllByName(address)).toList()
-        }.recoverCatching { error ->
-            if (!vpnRunning || directNetwork == null) throw error
-            Log.w(TAG, "Direct network DNS lookup failed for $address, retrying with process binding", error)
-            resolveByTemporarilyBindingProcess(context, directNetwork, address)
-        }.getOrThrow()
-        if (resolved.isEmpty()) error(tr("无法解析节点域名。", "Couldn't resolve the node domain.", "Не удалось разрешить домен узла."))
-        return resolved.sortedByDescending { it is Inet4Address }.also { sorted ->
-            synchronized(dnsRoundCache) {
-                if (dnsRoundActive) dnsRoundCache[dnsKey] = sorted
-            }
-        }
-    }
-
-    private fun resolveByTemporarilyBindingProcess(
-        context: Context,
-        network: Network,
-        address: String,
-    ): List<InetAddress> {
-        val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
-            ?: error(tr("无法访问系统网络服务。", "Couldn't access the system network service.", "Нет доступа к сетевой службе системы."))
-        synchronized(processBindingLock) {
-            val originalNetwork = connectivityManager.boundNetworkForProcess
-            val changed = originalNetwork != network
-            try {
-                if (changed && !connectivityManager.bindProcessToNetwork(network)) {
-                    error(tr("无法切换到直连网络进行域名解析。", "Couldn't switch to the direct network to resolve the domain.", "Не удалось переключиться на прямую сеть для разрешения домена."))
-                }
-                return InetAddress.getAllByName(address).toList()
-            } finally {
-                if (changed) {
-                    connectivityManager.bindProcessToNetwork(originalNetwork)
-                }
-            }
-        }
-    }
-
-    private fun looksLikeIpLiteral(value: String): Boolean {
-        return value.contains(':') || value.all { it.isDigit() || it == '.' }
     }
 }

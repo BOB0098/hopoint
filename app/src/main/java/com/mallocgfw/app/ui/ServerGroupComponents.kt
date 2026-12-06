@@ -224,13 +224,20 @@ internal fun ServerGridCard(
     // The avatar already shows a leading flag; don't repeat it in the name.
     val flag = leadingFlagEmoji(server.name)
     val displayName = flag?.let { server.name.removePrefix(it).trimStart() }?.ifBlank { null } ?: server.name
-    // G: with the last good value preserved across failures, a node whose
-    // latest attempt failed (latencyError set) reads as stale too — the
-    // faded number + clock, never a fresh-looking number, never "--".
-    val isStaleLatency = server.latencyMs > 0 &&
-        (server.latencyError != null ||
-            (measurementAgeMs(server.latencyTestedAtMs, System.currentTimeMillis())
-                ?.let { it > NodeLatencyStaleAfterMs } ?: true))
+    // G + single-source latency (2026-12-06): the display state comes
+    // from the ONE shared decision (latencyDisplayState, model layer) —
+    // the same function Home's hero and the manual-nodes row classify
+    // through, so a value/failure/stamp can never read differently on
+    // two surfaces. With the last good value preserved across failures,
+    // a node whose latest attempt failed (latencyError set) reads as
+    // Stale: the faded number + clock, never fresh-looking, never "--".
+    val latencyState = com.mallocgfw.app.model.latencyDisplayState(
+        latencyMs = server.latencyMs,
+        latencyError = server.latencyError,
+        latencyTestedAtMs = server.latencyTestedAtMs,
+        testing = testing,
+        nowMs = System.currentTimeMillis(),
+    )
     SurfaceCard(
         // Cards on the 8dp tier (DESIGN.md §3.3, phase 2 radius consolidation).
         shape = Radius.MediumShape,
@@ -347,10 +354,10 @@ internal fun ServerGridCard(
                     .padding(horizontal = 2.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center,
             ) {
-                when {
-                    testing -> LatencyText(latencyMs = server.latencyMs, testing = true, provisional = provisional)
-                    server.latencyMs > 0 && !isStaleLatency -> LatencyText(latencyMs = server.latencyMs)
-                    server.latencyMs > 0 -> Row(
+                when (latencyState) {
+                    com.mallocgfw.app.model.LatencyDisplayState.Testing -> LatencyText(latencyMs = server.latencyMs, testing = true, provisional = provisional)
+                    com.mallocgfw.app.model.LatencyDisplayState.Fresh -> LatencyText(latencyMs = server.latencyMs)
+                    com.mallocgfw.app.model.LatencyDisplayState.Stale -> Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(Spacing.TightGap),
                     ) {
@@ -368,7 +375,7 @@ internal fun ServerGridCard(
                             modifier = Modifier.size(14.dp),
                         )
                     }
-                    server.latencyTestedAtMs > 0L -> Text(
+                    com.mallocgfw.app.model.LatencyDisplayState.Failed -> Text(
                         // F3: the stored probe reason in human words
                         // ("超时" / "握手被拒" / "DNS 失败"), not bare "失败".
                         text = latencyFailureShortLabel(server.latencyError),
@@ -379,7 +386,7 @@ internal fun ServerGridCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    else -> Icon(
+                    com.mallocgfw.app.model.LatencyDisplayState.Untested -> Icon(
                         Icons.Rounded.Bolt,
                         contentDescription = uiText("测速", "Test latency", "Проверить"),
                         tint = Primary,

@@ -19,6 +19,7 @@ class SessionHealthCheckerTest {
 
     private class RecordingEffects : SessionHealthChecker.Effects {
         val recorded = mutableListOf<Pair<String, String>>()
+        val measurements = mutableListOf<Triple<String, Int, Long>>()
         val presented = mutableListOf<String>()
         val logs = mutableListOf<String>()
         var checkRequests = 0
@@ -26,6 +27,10 @@ class SessionHealthCheckerTest {
 
         override fun recordFailure(nodeId: String, errorMessage: String) {
             recorded += nodeId to errorMessage
+        }
+
+        override fun recordMeasurement(nodeId: String, measuredMs: Int, startedAtMs: Long) {
+            measurements += Triple(nodeId, measuredMs, startedAtMs)
         }
 
         override fun present(message: String) {
@@ -102,7 +107,7 @@ class SessionHealthCheckerTest {
         checker.runRound()
         assertEquals(SessionHealthState.Suspect, checker.state)
         now += SessionHealthChecker.SUSPECT_RETRY_MS
-        outcomes += SessionProbeOutcome.Alive
+        outcomes += SessionProbeOutcome.Alive(120)
         val wait = checker.runRound()
         assertEquals(SessionHealthState.Healthy, checker.state)
         assertEquals(0, checker.consecutiveFailures)
@@ -112,7 +117,7 @@ class SessionHealthCheckerTest {
     @Test
     fun healthySuccessKeepsSteadyCadence() = runBlocking {
         val checker = checker()
-        outcomes += SessionProbeOutcome.Alive
+        outcomes += SessionProbeOutcome.Alive(120)
         val wait = checker.runRound()
         assertEquals(SessionHealthState.Healthy, checker.state)
         assertEquals(SessionHealthChecker.ROUND_INTERVAL_MS, wait)
@@ -236,13 +241,13 @@ class SessionHealthCheckerTest {
         assertEquals(0, effects.checkRequests)
         // The node answers again before the interval lapses.
         now += SessionHealthChecker.ROUND_INTERVAL_MS
-        outcomes += SessionProbeOutcome.Alive
+        outcomes += SessionProbeOutcome.Alive(120)
         checker.runRound()
         assertEquals(SessionHealthState.Healthy, checker.state)
         assertNull(checker.pendingSwitchDue)
         // At the old due time nothing fires.
         now += SessionHealthChecker.MIN_SWITCH_INTERVAL_MS
-        outcomes += SessionProbeOutcome.Alive
+        outcomes += SessionProbeOutcome.Alive(120)
         checker.runRound()
         assertEquals(0, effects.checkRequests)
     }
@@ -296,10 +301,11 @@ class SessionHealthCheckerTest {
         val calls = mutableListOf<String>()
         val probe = DualTargetProbe { target ->
             calls += target
-            if (target.contains("cloudflare")) 200 else null
+            if (target.contains("cloudflare")) DualTargetProbe.TargetFetch(200, 321L) else DualTargetProbe.TargetFetch(null, 9_999L)
         }
-        // First target unreachable, second answers: alive.
-        assertEquals(SessionProbeOutcome.Alive, probe.probe())
+        // First target unreachable, second answers: alive, carrying the
+        // ANSWERING target's elapsed time (not the failed first attempt's).
+        assertEquals(SessionProbeOutcome.Alive(321), probe.probe())
         assertEquals(DualTargetProbe.TARGETS, calls)
     }
 
@@ -308,18 +314,68 @@ class SessionHealthCheckerTest {
         val calls = mutableListOf<String>()
         val probe = DualTargetProbe { target ->
             calls += target
-            204
+            DualTargetProbe.TargetFetch(204, 87L)
         }
-        assertEquals(SessionProbeOutcome.Alive, probe.probe())
+        assertEquals(SessionProbeOutcome.Alive(87), probe.probe())
         assertEquals(listOf(DualTargetProbe.TARGETS.first()), calls)
     }
 
     @Test
     fun dualTargetProbeAllDownIsFailure() {
-        val probe = DualTargetProbe { null }
+        val probe = DualTargetProbe { DualTargetProbe.TargetFetch(null, 5L) }
         assertTrue(probe.probe() is SessionProbeOutcome.Failed)
-        val redirectOnly = DualTargetProbe { 301 }
+        val redirectOnly = DualTargetProbe { DualTargetProbe.TargetFetch(301, 5L) }
         assertTrue(redirectOnly.probe() is SessionProbeOutcome.Failed)
+    }
+
+    @Test
+    fun aliveCarriesMsAndTriggersMeasurementWrite() = runBlocking {
+        // T2 (single-source latency): an Alive round must hand its
+        // measured milliseconds to the write-back effect, stamped with
+        // the round's start time — not just flip the state to Healthy.
+        val checker = checker()
+        val roundStart = now
+        outcomes += SessionProbeOutcome.Alive(432)
+        checker.runRound()
+        assertEquals(SessionHealthState.Healthy, checker.state)
+        assertEquals(listOf(Triple("n1", 432, roundStart)), effects.measurements)
+        assertTrue(effects.recorded.isEmpty())
+        // A suspect node that recovers also writes its recovery round's ms.
+        now += SessionHealthChecker.ROUND_INTERVAL_MS
+        outcomes += fail()
+        checker.runRound()
+        assertEquals(SessionHealthState.Suspect, checker.state)
+        now += SessionHealthChecker.SUSPECT_RETRY_MS
+        val recoveryStart = now
+        outcomes += SessionProbeOutcome.Alive(210)
+        checker.runRound()
+        assertEquals(SessionHealthState.Healthy, checker.state)
+        assertEquals(Triple("n1", 210, recoveryStart), effects.measurements.last())
+        assertEquals(2, effects.measurements.size)
+    }
+
+    @Test
+    fun failedRoundsNeverWriteAMeasurement() = runBlocking {
+        // T2 counterpart: Failed keeps the existing behaviour exactly —
+        // no measurement write on failure rounds; the Dead verdict still
+        // records null + error through recordFailure (the checker's own
+        // effect; StateOps preserves the last good value under it).
+        val checker = checker()
+        outcomes += fail()
+        checker.runRound()
+        now += SessionHealthChecker.SUSPECT_RETRY_MS
+        outcomes += fail()
+        checker.runRound()
+        assertEquals(SessionHealthState.Dead, checker.state)
+        assertTrue(effects.measurements.isEmpty())
+        assertEquals(1, effects.recorded.size)
+    }
+
+    @Test
+    fun dualTargetProbeClampsSubMillisecondToOne() {
+        // A measured 0 would read as "never measured" in the one field.
+        val probe = DualTargetProbe { DualTargetProbe.TargetFetch(204, 0L) }
+        assertEquals(SessionProbeOutcome.Alive(1), probe.probe())
     }
 
     @Test
