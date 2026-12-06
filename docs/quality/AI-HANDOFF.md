@@ -218,6 +218,23 @@ python3 scripts/qa-regression/check_release_metadata.py     # 预期：4×PASS, 
 | 回归验证 | 收紧断言后 `check_release_metadata.py` 重跑 **4×PASS / exit=0**；误导注释 grep 零命中。QA-H 三项为待修复 BUG（修复会改核心逻辑，本 PR 不擅自修），其回归测试列为待补 |
 | 结论 | M-003 属实且已在本 PR 内修正；QA-H-01/02/03 作为**待修复**代码 BUG 正式登记（非本 PR 修复范围）。PR #9 保持 open、未合并。 |
 
+## Issue #10 授权修复 QA-H-01/02/03（2026-12-06 21:26）
+
+| 项目 | 值 |
+|---|---|
+| 授权来源 | https://github.com/BOB0098/hopoint/issues/10 （仓库所有者正式授权，Muse 代登记） |
+| 分支 | `workbuddy/qa-code-bugs`，**从当前主线 `ea1e6fb`（PR #9 合并提交）切出**，未复用已合并的 `qa-bugfix-tooling`，未直改主线 |
+| 修复 Commit | `a69f1eb32c88c594cd9fb6862e7ee358a0785cbc`（`fix(qa): QA-H-01/02/03 生产代码修复 + 抗故障注入回归守卫`） |
+| 改动范围 | 仅 3 个 BUG 相关：`MainScreens.kt`（H01）、`LatencyRunController.kt`（H02/H03）、`LatencyRunLifecycleTest.kt`（新增 3 测试）、`test.yml`（guards 加步骤）、`check_code_bug_wiring.py`（新增）。**无无关代码/UI/业务改动** |
+| 测试层级（Issue #10 要求如实标注） | H01：源码扫描不变量（接线级）+ 已有纯函数单测；**未做 UI 手势级**（无模拟器）。H02：源码扫描不变量（守 write 在锁内）+ 接线级 JVM 语义测试（并发原子性无法 JVM 确定性复现，已标注）。H03：接线级 JVM 单测（直接调生产入口 claim，可确定性红→绿）+ 源码扫描 |
+| 红→绿证据 | `reports/qah-wiring-BEFORE-fix-20261206.log`（9 FAIL）→ `reports/qah-wiring-AFTER-fix-20261206.log`（9 PASS）。JVM 测试由 CI `unit-tests` job 背书，本机 JDK20/无 SDK 无法跑，如实标注 |
+| **故障注入自验**（Issue #10 核心验收标准） | `reports/qah-fault-injection-20261206.log`：逐个摘掉三处修复接线重跑，每次仅对应 BUG 变红、其余保持绿；恢复后全绿。这是"摘掉接线仍全绿不算数"标准的本地实证；Muse 验收时将独立复验 |
+| 未解决问题 | ① H01 的 UI 手势级测试未做（无 adb/emulator/SDK，x86_64 无法装 arm64 APK）；② QA-H 的 JVM 测试本地未跑，待本 PR CI 结果；③ 合并由仓库所有者决定，本 PR 不合并 |
+
+> 说明：Issue #10 的"故障注入验收标准"吸取自 L1–L4 教训（控制器级测试在接线被摘掉后仍全绿）。
+> 本次新增的源码扫描守卫正是为此设计：它不是控制器级模拟，而是静态守住生产代码里的修复接线，
+> 任一接线被摘除即 FAIL。Muse 可用同样方法独立复验。
+
 ## 诚实声明
 
 - 未伪造任何测试结果；nodes 失败项如实记录并附完整日志（存档，不修复）。

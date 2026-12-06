@@ -495,5 +495,69 @@ class LatencyRunLifecycleTest {
         assertEquals(groupB.toSet(), controller.inFlightPendingIds())
         controller.endRun(runB!!)
     }
+
+    // QA-H-03 (2026-12-06): a late worker from a retired run must not claim a
+    // node out from under the current run. This is a WIRING-LEVEL test — it
+    // calls the production entry LatencyRunController.claim directly, so
+    // removing the runId==currentRunId guard from claim() makes this test go
+    // RED (the stale claim wrongly succeeds). That is the fault-injection
+    // property Muse verifies in phase 4:摘掉修复接线后必须变红.
+    @Test
+    fun qaH03_staleRunClaimRejected_cannotOccupyCurrentRunsNode() {
+        val controller = LatencyRunController()
+        val stale = controller.startRun()
+        val current = controller.startRun() // stale is no longer current
+
+        assertFalse(
+            "a stale run must not claim (pre-fix this returned true — the QA-H-03 BUG)",
+            controller.claim(stale, "contended-node"),
+        )
+        assertTrue(
+            "the node is still free for the current run",
+            controller.claim(current, "contended-node"),
+        )
+        assertEquals("the mark is owned by the current run", current, controller.ownerOf("contended-node"))
+
+        // runId 0 (never started) must be rejected too.
+        assertFalse("runId 0 must not claim", controller.claim(0L, "another-node"))
+    }
+
+    // QA-H-03 follow-up: after invalidate(), a late worker of the invalidated
+    // run cannot re-claim a node. Wire-level: deleting the current-run guard
+    // makes this red as well.
+    @Test
+    fun qaH03_afterInvalidate_staleRunCannotReclaim() {
+        val controller = LatencyRunController()
+        val runId = controller.startRun()
+        assertTrue(controller.claim(runId, "n1"))
+        controller.invalidate() // retires runId, clears marks
+
+        assertFalse(
+            "invalidated run's late worker must not re-claim",
+            controller.claim(runId, "n1"),
+        )
+        assertTrue("marks were cleared by invalidate", controller.testingIds().isEmpty())
+    }
+
+    // QA-H-02 wiring-level semantics: publish refuses a run that is no longer
+    // current, and the write never runs. The atomicity (check+write under one
+    // lock) is enforced by scripts/qa-regression/check_code_bug_wiring.py —
+    // a pure JVM test cannot deterministically interleave invalidate() between
+    // the check and the write, so this test asserts the gate semantics that
+    // the atomic fix preserves, and the source scanner guards the wiring.
+    @Test
+    fun qaH02_publishRejectsStaleRun_writeNeverRuns() {
+        val controller = LatencyRunController()
+        val runId = controller.startRun()
+        var written = false
+        assertTrue("current run's publish lands", controller.publish(runId) { written = true })
+        assertTrue(written)
+
+        written = false
+        controller.startRun() // runId is now stale
+        val landed = controller.publish(runId) { written = true }
+        assertFalse("stale run's publish must be rejected", landed)
+        assertFalse("stale run's write must never run", written)
+    }
 }
 

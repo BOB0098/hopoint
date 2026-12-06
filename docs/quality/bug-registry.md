@@ -91,7 +91,8 @@
 > 以下三项由 Muse 按任务书独立审计确认。WorkBuddy 已于 2026-12-06 逐条**只读复核代码位置**，
 > 确认三处代码事实成立；但**未在本机运行复现**（本机 JDK 20 / 无 Android SDK，见 AI-HANDOFF 盲区声明），
 > 故复现证据以 Muse 审计意见为准，WorkBuddy 侧证据为源码位置核对。
-> 三项**尚未修复**（修复会改变核心逻辑，需用户决策，本 PR 不擅自修复）。
+> 三项已于 2026-12-06 经 **Issue #10 正式授权**修复，Commit `a69f1eb`（分支 `workbuddy/qa-code-bugs`，从主线 `ea1e6fb` 切出）。
+> 每个 BUG 附抗故障注入回归守卫（见各条"故障注入复验"字段）。以下只读复核记录保留作为审计证据。
 
 ### QA-H-01（中）
 
@@ -106,9 +107,12 @@
 | 预期结果 | 一次点击只触发一次滚动，页面重入不重放 |
 | 实际结果 | 页面重入重放滚动（Muse 审计意见） |
 | 证据 | Muse 独立 QA 审查评论（2026-12-06T12:05:06Z）；`MainScreens.kt:1771-1773` 源码 |
-| 修复建议 | 复用 `nonceShouldFire` + `rememberSaveable` 的 lastHandled 模式，与 latency/download nonce 对齐 |
-| 回归测试 | **缺失**（Muse 标注"无回归测试"）；待修复时补控制器级测试（`nonceShouldFire(locateNonce, lastHandled)`） |
-| 验证状态 | 已确认（代码事实已复核、未本机复现）；**待修复** |
+| 修复 | `MainScreens.kt` locateNonce effect 补 `var lastHandledLocateNonce by rememberSaveable` + `nonceShouldFire(locateNonce, lastHandledLocateNonce)` 守卫，与 latency/download nonce 对齐 |
+| 修复 Commit | `a69f1eb32c88c594cd9fb6862e7ee358a0785cbc`（`workbuddy/qa-code-bugs`，从主线 `ea1e6fb` 切出） |
+| 回归测试（测试层级） | **源码扫描不变量（接线级静态检查）**：`scripts/qa-regression/check_code_bug_wiring.py::check_qa_h01` 守 nonceShouldFire 守卫/lastHandled 声明/无裸 `>0` gate；纯函数语义单测 `LatencyRunLifecycleTest`（已有 nonceShouldFire 用例）。**未做 UI 手势级测试**——Compose effect 无模拟器环境无法跑，已如实标注 |
+| 红→绿证据 | `reports/qah-wiring-BEFORE-fix-20261206.log`（4 FAIL）→ `reports/qah-wiring-AFTER-fix-20261206.log`（4 PASS） |
+| 故障注入复验 | `reports/qah-fault-injection-20261206.log`：摘掉本处接线后仅 QA-H-01 变红（4 FAIL）、其余保持绿；恢复全绿 |
+| 验证状态 | ✅ 已修复待 Muse 复核（接线扫描本地红→绿 + 注入复验通过；UI 手势级未验证，如实标注） |
 
 ### QA-H-02（低-中）
 
@@ -123,9 +127,12 @@
 | 预期结果 | invalidate 后旧 run 的任何 write 都被丢弃 |
 | 实际结果 | 交错窗口内旧 write 可落地（Muse 审计意见） |
 | 证据 | Muse 独立 QA 审查评论；`LatencyRunController.kt:55-59,156-168` 源码 |
-| 修复建议 | 把检查与写入收进同一 `synchronized(lock)`，或抽单一可测原子函数 |
-| 回归测试 | **缺失**；待修复时补并发交错测试 |
-| 验证状态 | 已确认（代码事实已复核、未本机复现）；**待修复** |
+| 修复 | `publish` 改为 `= synchronized(lock) { ... }`，`isCurrent` 检查（直接读 `currentRunId`）与 `write()` 在同一临界区内；runId 0/非 current 仍拒绝，语义不变 |
+| 修复 Commit | `a69f1eb32c88c594cd9fb6862e7ee358a0785cbc`（`workbuddy/qa-code-bugs`） |
+| 回归测试（测试层级） | **源码扫描不变量（接线级静态检查）**：`check_code_bug_wiring.py::check_qa_h02` 守 `synchronized(lock)` 包裹 `write()`、无跨锁 `isCurrent` gate；**接线级 JVM 语义测试** `LatencyRunLifecycleTest::qaH02_publishRejectsStaleRun_writeNeverRuns`（旧 run 的 write 不落地）。并发交错无法在 JVM 确定性复现，故原子性由源码扫描守接线，已如实标注 |
+| 红→绿证据 | `reports/qah-wiring-BEFORE-fix-20261206.log`（2 FAIL）→ `reports/qah-wiring-AFTER-fix-20261206.log`（2 PASS）；JVM 测试由 CI `unit-tests` job 背书（本地 JDK20/无 SDK 无法跑） |
+| 故障注入复验 | `reports/qah-fault-injection-20261206.log`：摘掉本处接线后仅 QA-H-02 变红（2 FAIL）、其余保持绿；恢复全绿 |
+| 验证状态 | ✅ 已修复待 Muse 复核（接线扫描本地红→绿 + 注入复验；JVM 语义测试待 CI 结果） |
 
 ### QA-H-03（低）
 
@@ -140,9 +147,12 @@
 | 预期结果 | 非 current run 的 claim 一律拒绝 |
 | 实际结果 | 旧 run 可抢占标记（Muse 审计意见） |
 | 证据 | Muse 独立 QA 审查评论；`LatencyRunController.kt:73-78` 源码 |
-| 修复建议 | claim 入口增加 `isCurrent(runId)` 校验（与 publish 同一把锁内） |
-| 回归测试 | **缺失**；待修复时补"旧 run claim 被拒"测试 |
-| 验证状态 | 已确认（代码事实已复核、未本机复现）；**待修复** |
+| 修复 | `claim` 入口（已在 `synchronized(lock)` 内）加 `if (runId == 0L || runId != currentRunId) return false` |
+| 修复 Commit | `a69f1eb32c88c594cd9fb6862e7ee358a0785cbc`（`workbuddy/qa-code-bugs`） |
+| 回归测试（测试层级） | **接线级 JVM 单测（直接调生产入口 `claim`，可确定性红→绿）**：`LatencyRunLifecycleTest::qaH03_staleRunClaimRejected_cannotOccupyCurrentRunsNode` 与 `qaH03_afterInvalidate_staleRunCannotReclaim`；修复前旧 run claim 错误成功→测试红，修复后拒绝→绿。另有源码扫描 `check_code_bug_wiring.py::check_qa_h03` 守接线 |
+| 红→绿证据 | 源码扫描 `qah-wiring-BEFORE/AFTER-fix-20261206.log`（2 FAIL→2 PASS）；JVM 接线级测试红→绿由 CI `unit-tests` job 背书（修复前代码推断：旧 claim 返回 true 使 assertFalse 失败） |
+| 故障注入复验 | `reports/qah-fault-injection-20261206.log`：摘掉本处接线后仅 QA-H-03 变红（2 FAIL）、其余保持绿；恢复全绿 |
+| 验证状态 | ✅ 已修复待 Muse 复核（接线扫描本地红→绿 + 注入复验；JVM 接线级测试待 CI 结果） |
 
 ### 测试缺口条目（Muse 要求登记）
 
@@ -168,8 +178,8 @@
 | **故障注入实证（来源：Muse，WorkBuddy 未独立复现）** | Muse 按任务书第五阶段在隔离克隆（基底 `58d604ea`，InstaBox，计数取自 JUnit XML）完成两次无害注入：<br>1. 摘除删组接线 `MallocGfwApp.kt:1867 invalidate()` 与 `:1873 latencyRunProgress=null` 后，全量 **728 测试仍 0 失败**，L2/L3 未变红（未检出接线缺失）。<br>2. 摘除 nonce 消费接线 `MainScreens.kt:1669`（`lastHandledLatencyNonce = oneTapLatencyNonce`）后，全量 **728 测试仍 0 失败**，L1 未变红。<br>3. 两次注入后均已恢复并复跑全绿，克隆工作区干净。日志存于审查方 InstaBox `~/mut-*.log`。 |
 | WorkBuddy 独立核实范围 | 仅只读核对了代码位置与测试方法存在性（L1–L4 四方法、删组接线、nonce 接线均属实）；**未运行故障注入、未读取 Muse 的注入日志**，故上述结果以"Muse 提供、WorkBuddy 未独立复现"口径转述登记 |
 | 结论 | L1–L4 只守控制器语义，不守生产接线；注册表与发版门文档不得用"手势级回归守卫"表述本轮守卫 |
-| 接线补强方案（登记为未决，本 PR 不实现） | 方案 A：CI 模拟器真手势测试（需 adb/emulator，环境待补）；方案 B：把接线收口逻辑抽成单一可测函数 + 源码扫描不变量（如守卫脚本检查 `invalidate()`/`lastHandled` 接线仍存在）。待用户决策后单独立项 |
-| 状态 | 未决项（不计入已确认 BUG 数，不写成已通过证据） |
+| 接线补强方案（部分已落地） | 方案 B（源码扫描不变量）已随 Issue #10 落地：`scripts/qa-regression/check_code_bug_wiring.py` 守 QA-H-01/02/03 三处生产接线，并经本地故障注入复验（摘接线即变红）。方案 A（CI 模拟器真手势测试）仍需 adb/emulator，环境未满足，保持未决 |
+| 状态 | 部分解决（源码扫描守接线已落地；真手势测试仍待环境），不计入已确认 BUG 数 |
 
 ### U-002：QA-H 编号口径（错误映射已撤销）
 

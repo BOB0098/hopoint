@@ -33,6 +33,11 @@ jobs:
       - name: Run release-metadata regression guards
         run: python3 scripts/qa-regression/check_release_metadata.py
 
+      - name: Run QA-H code-bug wiring guards
+        # QA-H-01/02/03 fault-injection-resistant wiring checks. Complements
+        # the JVM unit tests: a removed production guard makes these FAIL.
+        run: python3 scripts/qa-regression/check_code_bug_wiring.py
+
   unit-tests:
     runs-on: ubuntu-latest
     timeout-minutes: 45
