@@ -33,8 +33,8 @@ android {
         applicationId = "io.github.bob0098.nodepick"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10005
-        versionName = "1.0.5"
+        versionCode = 10006
+        versionName = "1.0.6"
 
         // Keep only the languages this app actually ships (values / values-zh /
         // values-ru). AndroidX libraries pull in strings for dozens of locales;
