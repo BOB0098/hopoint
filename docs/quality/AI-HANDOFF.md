@@ -195,6 +195,16 @@ python3 scripts/qa-regression/check_release_metadata.py     # 预期：4×PASS, 
 
 > 结论：M-002 的入库缺口已修复；故障注入分歧按用户裁定如实记为未决项，未伪造。PR #9 保持 open、未合并。
 
+**M-002 修订落地记录**：
+
+| 项目 | 值 |
+|---|---|
+| 修订 Commit | `5a1a29ba7edcbea17dfdee0f546e6530f246f9e1`（`docs(qa): 落实 Muse M-002 复核意见`） |
+| 远端分支 HEAD | `5a1a29b`（已推送，PR #9 head 已更新） |
+| PR #9 文件数 | 10（新增 `docs/quality/AI-HANDOFF.md`、审计报告、工具核验报告、2 份回归日志） |
+| CI（head `5a1a29b`，实测） | `regression-guards` = **success**；`unit-tests` = **success**（GitHub Actions 两个 job 全部完成） |
+| Muse 复核清单 | ① AI-HANDOFF 进仓库 ✅ ② QA-H-01~03 映射已建 ✅ ③ 证据日志入库 ✅ ④ 新 CI 全绿 ✅ |
+
 ## 诚实声明
 
 - 未伪造任何测试结果；nodes 失败项如实记录并附完整日志（存档，不修复）。
